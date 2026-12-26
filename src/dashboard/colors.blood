@@ -1,0 +1,138 @@
+namespace purgatory
+
+/// The colours of the dashboard: one accent, and green, amber and red only where they mean something. Without colours,
+/// signs, marks and bold letters say the same.
+pub struct Colors {
+    theme: tui.Theme
+    accent: tui.InkPen
+    /// Where the user is: around a pane, and beside the chosen row.
+    focus: tui.Color
+    added: Tint
+    removed: Tint
+}
+
+/// The colours that the user can choose.
+@derive(Eq, Copy)
+pub enum Look {
+    /// Fits the terminal's own background, dark or light.
+    Terminal
+    /// Obsidian, like the website: black with a little violet, and warm white letters. The strong red only shows where the
+    /// user is. What is deleted has a lighter red, and everything else that isn't about a change is white.
+    Blood
+}
+
+const LOOKS: [(str, Look); 2] = [("terminal", .Terminal), ("blood", .Blood)]
+
+priv fn look_named(name: str) -> Option<Look> {
+    for (known, look) in LOOKS { if known == name { return .Some(look) } }
+    .None
+}
+
+pub fn Look.theme_on(look: Look, theme: tui.Theme) -> tui.Theme {
+    // The library's own accent is red, which looks like an error.
+    let plain = tui.Theme { border_focus: theme.link.foreground, ..theme.clone() }
+    // A terminal with 16 colours chooses them itself.
+    if look is .Terminal || theme.depth is .C16 || theme.depth is .Mono { return plain }
+    let depth = theme.depth
+    tui.Theme {
+        sunken: shade(depth, 0x040407, 232),
+        base: shade(depth, 0x040407, 232),
+        raised: shade(depth, 0x0D0D13, 233),
+        overlay: shade(depth, 0x15151C, 234),
+        selected: shade(depth, 0x202029, 235),
+        text: pen(shade(depth, 0xEFE9DB, 254)),
+        title: tui.InkPen { foreground: shade(depth, 0xF8F4EA, 255), ..theme.title },
+        quiet: pen(shade(depth, 0xB0ABA7, 248)),
+        faint: pen(shade(depth, 0x7F7C86, 243)),
+        link: pen(shade(depth, 0xF8F4EA, 255)),
+        ok: pen(shade(depth, 0xB4CC92, 150)),
+        warn: pen(shade(depth, 0xE8CF8E, 222)),
+        danger: pen(shade(depth, 0xFF6371, 203)),
+        border_focus: shade(depth, 0xFF394B, 197),
+        mode: .Dark,
+        ..plain
+    }
+}
+
+/// A colour, or the nearest one of the 256 when the terminal has no more.
+priv fn shade(depth: terminal.ColorDepth, rgb: u32, index: u8) -> tui.Color {
+    if depth is .C256 { return .palette(index) }
+    tui.Color.rgb((rgb >> 16 & 255).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8())
+}
+
+priv fn pen(color: tui.Color) -> tui.InkPen { tui.InkPen { foreground: color } }
+
+/// Whether the panes fade by their colours while a window is over them. The library only darkens, which would make them
+/// stand out on a light ground.
+priv fn fades_itself(theme: tui.Theme) -> bool { theme.mode is .Light && theme.depth is .Truecolor }
+
+/// The theme of the panes behind a window.
+priv fn faded(theme: tui.Theme) -> tui.Theme {
+    if !fades_itself(theme) { return theme.clone() }
+    tui.Theme {
+        text: fade(theme, theme.text),
+        quiet: fade(theme, theme.quiet),
+        faint: fade(theme, theme.faint),
+        link: fade(theme, theme.link),
+        ok: fade(theme, theme.ok),
+        warn: fade(theme, theme.warn),
+        danger: fade(theme, theme.danger),
+        border_focus: theme.raised.tint(theme.border_focus, 120),
+        ..theme.clone()
+    }
+}
+
+priv fn fade(theme: tui.Theme, ink: tui.InkPen) -> tui.InkPen {
+    tui.InkPen { foreground: theme.raised.tint(ink.foreground, 120), ..ink }
+}
+
+/// The background of a line that was added or removed, and that of the part which differs.
+@derive(Copy)
+pub struct Tint { line: tui.Color = tui.Color {}, part: tui.Color = tui.Color {}, part_attributes: u16 = 0 }
+
+pub fn Colors.of(theme: tui.Theme) -> Colors {
+    let is_dark = theme.mode is .Dark
+    let (added, removed) = match theme.depth {
+        .Truecolor if is_dark => (mix(theme, theme.ok, 38, 100), mix(theme, theme.danger, 38, 100))
+        .Truecolor => (mix(theme, theme.ok, 26, 72), mix(theme, theme.danger, 26, 72))
+        // A soft mix would become a grey here.
+        .C256 if is_dark => (indexed(22, 28), indexed(52, 88))
+        .C256 => (indexed(194, 157), indexed(224, 217))
+        .C16 | .Mono => (UNTINTED, UNTINTED),
+    }
+    Colors { theme: theme.clone(), accent: theme.link, focus: theme.border_focus, added, removed }
+}
+
+const UNTINTED: Tint = Tint { part_attributes: ui.tokens.ATTR_UNDERLINE }
+
+priv fn mix(theme: tui.Theme, ink: tui.InkPen, line: u8, part: u8) -> Tint {
+    Tint { line: theme.raised.tint(ink.foreground, line), part: theme.raised.tint(ink.foreground, part) }
+}
+
+priv fn indexed(line: u8, part: u8) -> Tint { Tint { line: .palette(line), part: .palette(part) } }
+
+pub fn Colors.of_status(colors: Colors, status: Status) -> tui.InkPen {
+    match status {
+        .Ready => colors.theme.ok,
+        .Conflict | .Diverged => colors.theme.warn,
+        .Running => colors.accent,
+        .Unreadable => colors.theme.danger,
+        .Unread | .Unchanged | .OnlyCommits => colors.theme.quiet,
+    }
+}
+
+pub fn Colors.of_letter(colors: Colors, letter: str) -> tui.InkPen {
+    match letter {
+        "A" => colors.theme.ok,
+        "D" => colors.theme.danger,
+        "M" => colors.accent,
+        "!" => colors.theme.warn,
+        _ => colors.theme.quiet,
+    }
+}
+
+priv fn written(ink: tui.InkPen) -> tui.TextOptions {
+    tui.TextOptions { foreground: ink.foreground, attributes: ink.attributes }
+}
+
+priv fn spanned(ink: tui.InkPen) -> tui.Style { tui.Style { foreground: ink.foreground, attributes: ink.attributes } }

@@ -1,0 +1,120 @@
+namespace purgatory
+
+/// Clones a file, or a folder with everything in it, to a place where nothing is yet. On macOS, one call for a whole tree
+/// is about ten times as fast as a call per file.
+priv fn clone_entry(from: str, to: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    if is_linux() { return copy_entry(from, to)? }
+    let fd = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    clone_open(fd, from, to)?
+}
+
+priv fn clone_open(source: std.os.Fd, from: str, to: str) needs { std.os.Libc } fails { Error, std.sys.IoError } {
+    let cloned = try { std.os.clone_file_fd_to_path(source, to)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, from) }
+    if !cloned { fail .OtherVolume(from.clone()) }
+}
+
+/// Clones a file that has to arrive somewhere else, and answers whether it was exactly the one that was reviewed. Both come
+/// from one open file, since a process that outlived its run could swap the names. A command can lock its files on macOS,
+/// and nobody could move or replace a clone that is locked, too.
+priv fn clone_reviewed(from: str, to: str, seen: std.sys.Stat) -> bool needs { FolderReading, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError } {
+    let source = open_file(from)?
+    defer std.sys.Fs.close_quiet(move source)
+    if is_linux() { copy_open(source, from, to, seen)? } else {
+        clone_open(source, from, to)?
+        unlock_file(to)?
+    }
+    let now = std.sys.Fs.stat_fd(source)?
+    now.inode == seen.inode && now.changed == seen.changed
+}
+
+/// Takes the locks of `chflags` from a file. Its other flags stay: one of them says that its content is compressed.
+priv fn unlock_file(path: str) needs { FolderReading, std.sys.Fs } fails { std.sys.IoError } {
+    // Written out, so that the compiler leaves it out on Linux.
+    if std.os.target() is .Linux { return }
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    let answer = std.bytes.Bytes.zeroed(8)
+    try {
+        FolderReading.read_entry(file.borrow().raw_fd(), WantedDetails { common: FLAGS, file: 0 }, mut answer.slice_mut(0, 8), 0)?
+        // The length of the answer comes first.
+        let details = std.bytes.Reader.new(answer.view_range(4, 8))
+        let flags = details.u32_le() ?? 0
+        if flags & LOCKS != 0 { let _ = FolderReading.set_flags(file.borrow().raw_fd(), flags ^ (flags & LOCKS))? }
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+/// `ATTR_CMN_FLAGS`
+const FLAGS: u32 = 0x4_0000
+/// `UF_IMMUTABLE | UF_APPEND`
+const LOCKS: u32 = 6
+
+/// Linux clones no folders, so this goes through them, several at once.
+priv fn copy_entry(from: str, to: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let entry = std.sys.Fs.lstat(from)?
+    if !(entry.kind is .Dir) { return copy_file(from, to, entry)? }
+    let made: Vec<str> = []
+    let folders: Vec<str> = [""]
+    while !folders.is_empty() {
+        let found = std.tasks.par_map_dynamic(folders, FOLDERS_AT_ONCE) { folder => try copy_folder("$from$folder", "$to$folder") }
+        let below: Vec<str> = []
+        while (try folders.pop()).ok() is .Some(folder) {
+            for name in (found.pop() ?? break)? { below.push("$folder/$name") }
+            made.push(folder)
+        }
+        folders = below
+    }
+    // A folder may be read-only, and what comes into it changes its time. So it gets both at the end.
+    while (try made.pop()).ok() is .Some(folder) {
+        let fd = std.sys.Fs.open("$to$folder", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        copy_details(std.sys.Fs.lstat("$from$folder")?, fd)?
+    }
+}
+
+/// Copies the files and links in a folder, and answers the names of the folders in it. Sockets and pipes stay behind.
+priv fn copy_folder(from: str, to: str) -> Vec<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(to, PRIVATE)?
+    let inner: Vec<str> = []
+    for entry in std.sys.Fs.list(from)? {
+        let (source, place) = ("$from/${entry.name}", "$to/${entry.name}")
+        match entry.kind {
+            .Dir => inner.push(entry.name.clone()),
+            .File => copy_file(source, place, std.sys.Fs.lstat(source)?)?,
+            .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link(source)?, place)?,
+            _ => {}
+        }
+    }
+    inner
+}
+
+/// Some file systems, such as Btrfs and XFS, only note that both files share their content.
+priv fn copy_file(from: str, to: str, details: std.sys.Stat) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let source = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move source)
+    copy_open(source, from, to, details)?
+}
+
+priv fn copy_open(source: std.os.Fd, from: str, to: str, details: std.sys.Stat) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let copy = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, PRIVATE)?
+    defer std.sys.Fs.close_quiet(move copy)
+    let copied = std.os.copy_file_range_all(source, copy) catch { std.os.Errno { code } => fail std.sys.io_of(code, from) }
+    if copied.is_none() {
+        let bytes = std.bytes.Bytes.new()
+        loop (at: u64 = 0) {
+            bytes.clear()
+            let read = std.sys.Fs.read_at(source, at, COMPARED_AT_ONCE, mut bytes)?
+            if read == 0 { break }
+            std.sys.Fs.write_all(copy, bytes)?
+            continue(at + read)
+        }
+    }
+    copy_details(details, copy)?
+}
+
+/// Gives a copy the mode of the original and the time of its last write.
+priv fn copy_details(details: std.sys.Stat, copy: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.set_file_mode(copy, (details.mode & PERMISSIONS).to_u32())?
+    let written = std.sys.FileTime.At(details.modified)
+    std.sys.Fs.set_times_fd(copy, written, written)?
+}

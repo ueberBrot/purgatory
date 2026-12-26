@@ -1,0 +1,71 @@
+namespace purgatory
+
+const KEPT_VARIABLES: [str; 5] = ["PATH", "LANG", "LC_ALL", "TERM", "COLORTERM"]
+const TEMP_VARIABLES: [str; 5] = ["TMPDIR", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", "XDG_RUNTIME_DIR"]
+// Curl reads only the small spelling of http_proxy.
+const PROXY_VARIABLES: [str; 4] = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]
+const NO_PROXY_VARIABLES: [str; 2] = ["NO_PROXY", "no_proxy"]
+const UNSIGNED: [str; 2] = ["commit.gpgsign", "tag.gpgsign"]
+
+/// Where Apple's developer tools can be, with the one that the user chose first.
+const APPLE_TOOLS: [str; 3] = ["/var/db/xcode_select_link", "/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools"]
+
+/// `PATH` with the folder of Apple's own git before `/usr/bin`. The git in `/usr/bin` only looks for that one. In a sandbox it
+/// can't remember where it was, so each call would take much longer and complain. The folder holds nothing but git, and
+/// no command can write to it. Apple's compilers do need the detour, which tells them where their headers are.
+priv fn with_apple_git(path: str) -> str needs { std.sys.Fs } {
+    if is_linux() { return path.clone() }
+    for tools in APPLE_TOOLS {
+        let folder = "$tools/usr/libexec/git-core"
+        if !is_there("$folder/git") { continue }
+        return std.text.join([if entry == "/usr/bin" { "$folder:/usr/bin" } else { entry.clone() } for entry in path.split(":")], ":")
+    }
+    path.clone()
+}
+
+/// The whole environment of a command, as `NAME=VALUE`. Everything else on the host may be a secret, so a command gets
+/// more only when the user `asked` for it: `NAME=VALUE`, or `NAME` for the host's value. The host's own home, temp folder
+/// and proxy are out of reach, so for those `NAME` changes nothing.
+priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: ProxyAddress, ssh: Option<SshDoor> = .None) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let values: Map<str, str> = Map.new()
+    values.insert("HOME", box.home())
+    for name in TEMP_VARIABLES { values.insert(name.clone(), box.temp()) }
+    for name in PROXY_VARIABLES { values.insert(name.clone(), proxy.url()) }
+    // An allowed local port is reached without the proxy.
+    for name in NO_PROXY_VARIABLES { values.insert(name.clone(), "localhost,127.0.0.1,::1") }
+    values.insert("NODE_USE_ENV_PROXY", "1")
+    // The user's signing keys are out of reach, so a project that asks for signatures couldn't have commits. These count
+    // more than its own settings.
+    let git_settings = [(name.clone(), "false") for name in UNSIGNED]
+    if ssh is .Some(door) {
+        values.insert("GIT_SSH_COMMAND", door.command.clone())
+        values.insert("GIT_SSH_VARIANT", "ssh")
+        git_settings.append_cloned(door.remotes)
+    }
+    values.insert("GIT_CONFIG_COUNT", "${git_settings.len()}")
+    for i in 0..git_settings.len() {
+        values.insert("GIT_CONFIG_KEY_$i", git_settings[i].0.clone())
+        values.insert("GIT_CONFIG_VALUE_$i", git_settings[i].1.clone())
+    }
+    // The macOS service that checks certificates is out of reach, because it fetches addresses outside the sandbox.
+    if !is_linux() { values.insert("SSL_CERT_FILE", "/etc/ssl/cert.pem") }
+    // Cargo from rustup does nothing without its toolchains. They can only be read, but a relative
+    // path would lead into the copy.
+    let toolchains = std.sys.Env.var("RUSTUP_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.rustup"
+    if toolchains.starts_with("/") && is_there(toolchains) { values.insert("RUSTUP_HOME", toolchains) }
+    for name in KEPT_VARIABLES { if std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) } }
+    if values.get_cloned("PATH") is .Some(path) { values.insert("PATH", with_apple_git(path)) }
+    for entry in asked {
+        match split_value(entry) {
+            (name, .Some(value)) => values.insert(name.clone(), value.clone()),
+            (name, .None) => if !is_own(name) && std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) },
+        }
+    }
+    ["$name=${values.get_cloned(name) ?? ""}" for name in values.keys_view()]
+}
+
+/// Whether the host's value of this variable would be wrong in every sandbox.
+priv fn is_own(name: str) -> bool {
+    name == "HOME" || name == "NODE_USE_ENV_PROXY" || TEMP_VARIABLES.any() { own => own == name }
+        || PROXY_VARIABLES.any() { own => own == name } || NO_PROXY_VARIABLES.any() { own => own == name }
+}

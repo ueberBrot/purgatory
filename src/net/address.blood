@@ -1,0 +1,31 @@
+namespace purgatory
+
+/// Networks for special use, from IANA's registries and Azure's own service address.
+const CLOSED_NETWORKS: [str; 16] = [
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12",
+    "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
+    "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+]
+
+/// Whether an address belongs to the public internet, rather than to this machine, its network or a special use.
+priv fn is_public_address(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => !(CLOSED_NETWORKS.any() { network => holds_address(network, v4.bits()) }),
+        .V6(v6) => is_public_v6(v6.hi / 4_294_967_296),
+    }
+}
+
+/// Judges the first 32 bits. Only 2000::/3 is public, without the parts for protocols, documentation and 6to4.
+priv fn is_public_v6(start: u64) -> bool {
+    start / 0x2000_0000 == 1 && start / 0x200 != 0x2001_0000 / 0x200 && start != 0x2001_0DB8 && start / 0x1_0000 != 0x2002
+        && start / 0x1000 != 0x3FFF_0000 / 0x1000
+}
+
+/// `network` is like `10.0.0.0/8`.
+priv fn holds_address(network: str, address: u32) -> bool {
+    let parts = network.split("/")
+    let start = std.sys.Ipv4Addr.parse(parts[0]) ?? return false
+    let length = std.num.parse_u64(parts[1]) ?? return false
+    let block = 1u64 << (32 - length)
+    start.bits().to_u64() / block == address.to_u64() / block
+}

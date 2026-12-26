@@ -1,0 +1,28 @@
+---
+import Foot from "../components/Foot.astro";
+import Page from "../components/Page.astro";
+import Top from "../components/Top.astro";
+import Agents from "../sections/agents/Agents.astro";
+import Commands from "../sections/commands/Commands.astro";
+import Hero from "../sections/hero/Hero.astro";
+import Install from "../sections/install/Install.astro";
+import Limits from "../sections/limits/Limits.astro";
+import Network from "../sections/network/Network.astro";
+import Review from "../sections/review/Review.astro";
+import Speed from "../sections/speed/Speed.astro";
+---
+
+<Page>
+  <Top />
+  <main id="main">
+    <Hero />
+    <Commands />
+    <Review />
+    <Limits />
+    <Network />
+    <Agents />
+    <Speed />
+    <Install />
+  </main>
+  <Foot />
+</Page>

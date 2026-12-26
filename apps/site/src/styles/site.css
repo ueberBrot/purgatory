@@ -1,0 +1,19 @@
+@layer base, parts;
+@import "./tokens.css";
+@import "./base.css" layer(base);
+@import "./parts.css" layer(parts);
+@import "./page-parts.css" layer(parts);
+
+/* less motion: colors and opacity still fade, nothing travels */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-property:
+      opacity, color, background-color, border-color !important;
+    animation: none !important;
+  }
+}

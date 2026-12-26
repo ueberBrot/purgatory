@@ -1,0 +1,3 @@
+e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  blood-0.0.24-linux-x86_64.tar.gz
+668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9  blood-0.0.24-linux-arm64.tar.gz
+092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7  blood-0.0.24-macos-arm64.tar.gz

@@ -1,0 +1,121 @@
+namespace purgatory
+
+/// Purgatory runs on macOS, and otherwise on Linux.
+priv fn is_linux() -> bool { std.os.target() is .Linux }
+
+priv fn own_path() -> str needs { std.os.Libc } fails { std.sys.IoError } {
+    std.os.self_path() catch { std.os.Errno { code } => fail std.sys.io_of(code, "purgatory") }
+}
+
+/// The folder with links resolved. None when it isn't one, or can't be opened.
+priv fn real_folder(path: str) -> Option<str> needs { std.sys.Fs } {
+    // On macOS, this is the kernel's own spelling. Seatbelt matches no other one when the path goes through
+    // /System/Volumes/Data.
+    if !is_linux() { return std.sys.pal_watch_darwin_canonical(path) }
+    let whole = (try std.sys.Fs.resolve(path)).ok()?
+    if (try std.sys.Fs.list(whole)).is_ok() { .Some(whole) } else { .None }
+}
+
+/// A path without links as the kernel of macOS spells it, which is what Seatbelt compares. One file can have several: with
+/// `/System/Volumes/Data` in front, or with other letters in upper case. What isn't there yet gets the spelling of its folder.
+priv fn kernel_path(path: str) -> str needs { std.sys.Fs } {
+    if is_linux() { return path.clone() }
+    if (try std.sys.Fs.stat(path)).ok() is .Some(entry) && entry.kind is .Dir && std.sys.pal_watch_darwin_canonical(path) is .Some(whole) { return whole }
+    let folder = std.path.parent(path) ?? return path.clone()
+    let name = std.path.file_name(path) ?? return path.clone()
+    if folder.is_empty() || folder == path { return path.clone() }
+    let whole = kernel_path(folder)
+    std.path.join(whole, spelled_name(whole, name))
+}
+
+/// The name of a file as its folder has it.
+priv fn spelled_name(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let entries = (try std.sys.Fs.list(folder)).ok() ?? return name.clone()
+    if (entries.any() { entry => entry.name == name }) { return name.clone() }
+    let wanted = (try std.sys.Fs.lstat("$folder/$name")).ok() ?? return name.clone()
+    for entry in entries {
+        // One file can have several names, but not every letter has a lower case that is known here.
+        let is_alike = std.text.ascii_lower_str(entry.name) == std.text.ascii_lower_str(name) || !std.bytes.is_ascii(std.bytes.of_str(name))
+        if is_alike && (try std.sys.Fs.lstat("$folder/${entry.name}")).ok() is .Some(there) && there.inode == wanted.inode { return entry.name.clone() }
+    }
+    name.clone()
+}
+
+/// Waits until a change in the file system gets a later time than those before. Linux counts these times in steps of up to
+/// 10 ms, and macOS in nanoseconds.
+priv fn let_file_times_pass() needs { std.os.Libc } { if is_linux() { let _ = std.os.term_poll(-1, 0, 11) } }
+
+/// The same path for the kernel, which then refuses it when a folder on the way is a link: a command that still runs, or a
+/// process that outlived its run on macOS, could put one there. Linux knows no such path. There, what reads the content of
+/// the copy goes through `open_file` and `link_target`, and an accept only begins when nothing runs any more.
+priv fn without_links(path: str) -> str { if is_linux() { path.clone() } else { "/.nofollow$path" } }
+
+/// Opens a file for reading, by a path from `without_links`. Fails when it is a link, or a folder on the way to it is one.
+priv fn open_file(path: str) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !is_linux() { return std.sys.Fs.open(path, .ReadNonBlockNoFollow)? }
+    let folder = folder_by_steps(folder_of(path))?
+    defer folder.close_quiet()
+    let flags = std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    folder.open_at_bytes(std.bytes.of_str(std.path.file_name(path) ?? "."), flags, 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+/// Where a link leads, by a path from `without_links`. Fails when a folder on the way to it is one, too.
+priv fn link_target(path: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !is_linux() { return std.sys.Fs.read_link(path)? }
+    let folder = folder_by_steps(folder_of(path))?
+    defer folder.close_quiet()
+    std.sys.Fs.read_link("${path_of_open(folder)}/${std.path.file_name(path) ?? ""}")?
+}
+
+/// Where the link leads that `seen` describes, by a path from `without_links`. None when something else has its name by now.
+/// All of it goes through the open folder, so nobody can put another folder in its place in between.
+priv fn seen_target(path: str, seen: std.sys.Stat) -> Option<str> needs { std.os.Libc } fails { std.sys.IoError } {
+    let above = folder_of(path)
+    let folder = if is_linux() { folder_by_steps(above)? } else {
+        std.os.DirFd.open_dir_nofollow(above) catch { std.os.Errno { code } => fail std.sys.io_of(code, above) }
+    }
+    defer folder.close_quiet()
+    let name = std.path.file_name(path) ?? ""
+    let into = std.bytes.Bytes.zeroed(LONGEST_TARGET)
+    try {
+        let is_seen = true
+        let length: u64 = 0
+        for _ in 0..2 {
+            let now = std.sys.stat_meta(folder.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+            is_seen = is_seen && now.kind is .Symlink && now.inode == seen.inode && now.changed == seen.changed
+            // Between the two looks, so that both are about what it read.
+            if is_seen && length == 0 { length = std.os.readlinkat(folder, name, mut into)? }
+        }
+        if is_seen { .Some(std.text.from_utf8_lossy(into.view_of()[0..length])) } else { .None }
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+/// Neither system takes a longer path.
+const LONGEST_TARGET: u64 = 4_096
+
+/// On Linux, opens a folder from the root on, one part after another, and none of them may be a link. It is only good for
+/// what is in it: many a folder on the way to a home lets nobody read it.
+priv fn folder_by_steps(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.sys.IoError } {
+    let flags = O_PATH | std.os.o_directory() | std.os.o_nofollow() | std.os.O_CLOEXEC
+    try {
+        let folder = std.os.DirFd.open_dir("/")?
+        for name in path.split("/") {
+            if name.is_empty() { continue }
+            errdefer folder.close_quiet()
+            let next = folder.open_at_bytes(std.bytes.of_str(name), flags, 0)?
+            let above = std.mem.replace(mut folder, std.os.DirFd.from_raw(std.os.into_raw(move next)))
+            above.close_quiet()
+        }
+        folder
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+const O_PATH: i32 = 0x20_0000
+
+/// On Linux, a path to an open folder, whatever has its name by now.
+priv fn path_of_open(folder: std.os.DirFd) -> str { "/proc/self/fd/${folder.raw_fd()}" }
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() ?? false }
+
+/// What a file holds. Empty without one that can be read.
+priv fn text_at(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text(path)).ok() ?? "" }

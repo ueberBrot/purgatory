@@ -1,0 +1,97 @@
+namespace purgatory
+
+const CONNECT_SECONDS: u64 = 10
+const MOVED_AT_ONCE: u64 = 65_536
+
+/// A connection to the first address that answers. A name that leads to this machine or its network is refused, whatever the
+/// allowlist says about it. Most devices have a public address too, as with IPv6, so this looks where this computer is. One
+/// that isn't `named` by itself has to be on the way to the internet, and not in another network that this computer knows.
+priv fn connect_to(wanted: Destination, named: bool, mut waiter: Waiter) -> std.os.Fd from {}
+    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+{
+    let names = std.sys.Dns.resolve(wanted.host) catch {
+        _ => fail .Unreachable { host: wanted.host.clone(), reason: "its address can't be found" }
+    }
+    let addresses = std.sys.SocketAddr.from_dns(names, wanted.port) catch { std.Malformed => [] }
+    let near = neighborhood() catch { _ => fail .Unreachable { host: wanted.host.clone(), reason: "Purgatory can't tell which addresses are in your own network" } }
+    for address in addresses {
+        if !is_public_address(address.ip()) || (near.networks.any() { network => network.has_address(address.ip()) }) { fail .NotPublic(wanted.host.clone()) }
+    }
+    if !named && (addresses.any() { address => near.has_own_way(address.ip()) }) { fail .Routed(wanted.host.clone()) }
+    for address in addresses {
+        if move dial(address, mut waiter)? is .Some(server) { return server }
+    }
+    fail .Unreachable { host: wanted.host.clone(), reason: "it doesn't answer" }
+}
+
+/// None when this address doesn't answer in time.
+priv fn dial(address: std.sys.SocketAddr, mut waiter: Waiter) -> Option<std.os.Fd> from {}
+    needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let started = std.sys.Net.connect_start(address) catch { std.sys.IoError { .. } => return .None }
+    match move started {
+        .Connected { fd: server } => {
+            errdefer std.sys.Net.close_quiet(move server)
+            waiter.watch(server, .Server)?
+            .Some(server)
+        }
+        .InProgress { fd: server } => {
+            errdefer std.sys.Net.close_quiet(move server)
+            waiter.watch(server, .Server)?
+            let answered = loop {
+                if !waiter.wait(.Some(CONNECT_SECONDS)) { break false }
+                if waiter.can_write(.Server) { break (try std.sys.Net.connect_finish(server)).is_ok() }
+            }
+            if answered { return .Some(server) }
+            waiter.unwatch(server)
+            std.sys.Net.close_quiet(move server)
+            .None
+        }
+    }
+}
+
+/// Bytes on their way in one direction.
+priv struct Flow {
+    bytes: std.bytes.Bytes
+    sent: u64 = 0
+    ended: bool = false
+}
+
+/// Moves bytes both ways until both ends are done or the run is over, first those that `early` came from the client.
+priv fn relay(client: std.os.Fd, server: std.os.Fd, early: std.bytes.Bytes, mut waiter: Waiter)
+    needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let up = Flow { bytes: early.clone() }
+    let down = Flow { bytes: std.bytes.Bytes.new() }
+    while !(up.ended && down.ended) && !is_cancelled() {
+        let moved_up = up.step(client, server)?
+        let moved_down = down.step(server, client)?
+        if !moved_up && !moved_down && !waiter.wait(.None) { return }
+    }
+}
+
+/// Reads or writes once. False when the sockets aren't ready for it.
+priv fn Flow.step(mut flow: Flow, source: std.os.Fd, sink: std.os.Fd) -> bool
+    needs { std.sys.Net } fails { std.sys.IoError }
+{
+    if flow.sent < flow.bytes.len() {
+        let sent = std.sys.Net.send_from(sink, flow.bytes, flow.sent) catch {
+            std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
+            _ => ?,
+        }
+        flow.sent += sent
+        return sent > 0
+    }
+    if flow.ended { return false }
+    flow.bytes.clear()
+    flow.sent = 0
+    let read = std.sys.Net.recv_upto(source, mut flow.bytes, MOVED_AT_ONCE) catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
+        _ => ?,
+    }
+    if read == 0 {
+        flow.ended = true
+        std.sys.Net.shutdown_write(sink)?
+    }
+    true
+}

@@ -1,0 +1,217 @@
+namespace purgatory
+
+/// What the server answers at once, or nothing.
+priv fn answer_to(message: str, options: ServerOptions = ServerOptions {}) -> str {
+    match understand(message, options) {
+        .Answer(response) => jsonrpc.encode_response(response) ?? "",
+        _ => "",
+    }
+}
+
+priv fn request_text(method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+}
+
+test "a client learns which revisions the server speaks" {
+    assert answer_to(request_text("server/discover", "{}")).contains("\"supportedVersions\":[\"2026-07-28\"]")
+    let from_the_future = "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\"}}"
+    let refusal = answer_to(request_text("tools/list", from_the_future))
+    assert refusal.contains("-32022") && refusal.contains("\"supported\":[\"2026-07-28\"]")
+    assert answer_to(request_text("initialize", "{\"protocolVersion\":\"2025-06-18\"}")).contains("\"protocolVersion\":\"2025-06-18\"")
+    assert answer_to(request_text("initialize", "{\"protocolVersion\":\"2024-01-01\"}")).contains("\"protocolVersion\":\"2025-11-25\"")
+}
+
+test "a message that asks for nothing known gets an error, and a notification gets no answer" {
+    assert answer_to("not json").contains("-32700")
+    assert answer_to("[${request_text("ping", "{}")}]").contains("-32600")
+    assert answer_to(request_text("accept", "{}")).contains("-32601")
+    assert answer_to(request_text("tools/call", "{\"name\":\"publish\"}")).contains("-32602")
+    // The model has to read what is wrong with its arguments.
+    for (arguments, reason) in [
+        ("{}", "It needs command."),
+        ("[]", "Its arguments have to be an object."),
+        ("{\"command\":\"ls\",\"sandbox\":1}", "sandbox has to be a string."),
+        ("{\"command\":\"ls\",\"timeout_seconds\":\"5\"}", "timeout_seconds has to be a whole number."),
+        ("{\"command\":\"ls\",\"timeout_seconds\":0}", "timeout_seconds has to be at least 1."),
+        ("{\"command\":\"ls\",\"timeout\":5}", "It has no argument timeout. It takes command, cwd, sandbox, timeout_seconds."),
+    ] {
+        let answer = answer_to(request_text("tools/call", "{\"name\":\"run\",\"arguments\":$arguments}"))
+        assert answer.contains("\"isError\":true") && answer.contains(reason)
+    }
+    for (paths, reason) in [("\"a\"", "paths has to be a list of strings."), ("[\"a\",1]", "paths has to be a list of strings."), ("[]", "Leave it out for everything.")] {
+        assert answer_to(request_text("tools/call", "{\"name\":\"accept\",\"arguments\":{\"paths\":$paths}}")).contains(reason)
+    }
+    assert answer_to(request_text("tools/call", "{\"name\":\"create\",\"arguments\":{\"project\":\"x\"}}")).contains("It takes none.")
+    assert answer_to("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == ""
+}
+
+test "a long output keeps the part that counts" {
+    let output = std.bytes.Bytes.new()
+    output.push_str("start")
+    for _ in 0..LONGEST_OUTPUT { output.push_str("x") }
+    output.push_str("end")
+    let beginning = output.clone()
+    assert shorten(mut output, false) == 8 && output.to_str()?.ends_with("xend")
+    assert shorten(mut beginning, true) == 8 && beginning.to_str()?.starts_with("startx")
+}
+
+test "the user's options come before the client's command" {
+    let arguments = "{\"sandbox\":\"ab12\",\"command\":\"npm test\",\"cwd\":\"src\",\"timeout_seconds\":5}"
+    let call: ToolCall = std.json.decode("{\"name\":\"run\",\"arguments\":$arguments}")?
+    let wish = wish_of(call, ServerOptions {})?
+    assert wish.sandbox == .Some("ab12")
+    let args: Vec<str> = ["exec", "ab12", "--allow", "npm", "--cwd", "src", "--", "/bin/sh", "-c", "npm test"]
+    let options = ServerOptions { launch: ["--allow", "npm"], log: ["--log-output"] }
+    let expected = PurgatoryCall { args, seconds: 5 }
+    assert wish.tool.call("ab12", options) == .Some(expected)
+    let create: Vec<str> = ["create", "--json", "--log-output"]
+    assert create_call(options) == PurgatoryCall { args: create }
+}
+
+/// What Purgatory runs for a tool.
+priv fn command_line(tool: Tool) -> str { if tool.call("ab12", ServerOptions {}) is .Some(call) { std.text.join(call.args, " ") } else { "" } }
+
+test "a client accepts everything, or only what it names" {
+    for (arguments, expected) in [
+        ("{}", "accept ab12 --digest=last"),
+        ("{\"merge\":true}", "accept ab12 --digest=last --merge"),
+        ("{\"paths\":[\"src\",\"-x\"]}", "accept ab12 --digest=last -- src -x"),
+        ("{\"paths\":[\"--merge\"],\"merge\":true}", "accept ab12 --digest=last --merge -- --merge"),
+        ("{\"branch\":\"feat/a\"}", "accept ab12 --branch=feat/a --digest=last"),
+    ] {
+        let wish = wish_of(ToolCall { name: "accept", arguments: .Some(std.json.decode(arguments)?) }, ServerOptions {})?
+        assert command_line(wish.tool) == expected
+    }
+}
+
+test "a client looks at everything, or only at what it names" {
+    for (arguments, expected) in [
+        ("{}", "diff ab12 --digest"),
+        ("{\"only_list\":true}", "diff ab12 --digest --list"),
+        ("{\"paths\":[\"src\",\"-x\"],\"only_list\":true}", "diff ab12 --digest --list -- src -x"),
+    ] {
+        let wish = wish_of(ToolCall { name: "diff", arguments: .Some(std.json.decode(arguments)?) }, ServerOptions {})?
+        assert command_line(wish.tool) == expected
+    }
+}
+
+test "a client that only reads gets no other tool" {
+    let reading = ServerOptions { read_only: true }
+    let all: Vec<str> = ["run", "write", "edit", "accept", "create", "discard", "read", "diff", "logs"]
+    let few: Vec<str> = ["read", "diff", "logs"]
+    assert tool_names(ServerOptions {}) == all && tool_names(reading) == few
+    assert !answer_to(request_text("tools/list", "{}"), reading).contains("\"run\"")
+    for name in ["run", "write", "edit", "accept", "create", "discard"] {
+        let arguments = if name == "run" { "{\"command\":\"ls\"}" } else { "{}" }
+        let answer = answer_to(request_text("tools/call", "{\"name\":\"$name\",\"arguments\":$arguments}"), reading)
+        assert answer.contains("There is no tool $name. There are read, diff, logs.")
+    }
+}
+
+test "the log comes in the format that the client asks for" {
+    for (format, option) in [("text", ""), ("json", "--json"), ("otel", "--otel")] {
+        let wish = wish_of(ToolCall { name: "logs", arguments: .Some(std.json.decode("{\"format\":\"$format\"}")?) }, ServerOptions {})?
+        assert command_line(wish.tool) == "logs ab12 $option".trim()
+    }
+}
+
+/// Which sandbox a tool gets, or why none.
+priv fn choice(ids: Vec<str>, wish: ToolWish, earlier: Vec<Description> = []) -> str {
+    let made = [Description { id: id.clone(), original: "", project: "", home: "", temp: "" } for id in ids]
+    try { if chosen(made, earlier, wish)? is .Some(box) { box.id } else { "new" } } catch { Unfulfilled { reason } => reason }
+}
+
+test "a tool finds its sandbox by itself, unless there are several" {
+    let run = ToolWish { tool: .Run { command: "ls", cwd: .None, seconds: 1 }, sandbox: .None }
+    let diff = ToolWish { tool: .Diff { only_list: false }, sandbox: .None }
+    assert choice([], run) == "new" && choice(["ab12"], run) == "ab12" && choice(["ab12"], diff) == "ab12"
+    assert choice([], diff).contains("Call run first")
+    let read = ToolWish { tool: .File { path: "a", work: .Read { first: 1, most: .None } }, sandbox: .None }
+    assert choice([], read) == "new" && choice(["ab12"], read) == "ab12"
+    assert choice(["ab12", "cd34"], run).contains("ab12, cd34")
+    assert choice(["ab12", "cd34"], ToolWish { sandbox: .Some("cd34"), ..run.clone() }) == "cd34"
+    assert choice(["ab12"], ToolWish { sandbox: .Some("ef56"), ..run }).contains("There is ab12")
+}
+
+test "a sandbox that is made while another call looks for its own isn't forgotten" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        std.sys.write_text(agent_mark(box.project()), "")?
+        // The call reads every record to find the named sandbox, and waits at this one.
+        let slow = "$home/.purgatory/slow"
+        std.sys.Fs.make_dir_all(slow)?
+        run_program(["/usr/bin/mkfifo", "$slow/record.json"])?
+        let state = std.sync.Mutex.new<CallState>(CallState { original: "$home/work", home: home.clone() })
+        let making = std.sync.Mutex.new<()>(())
+        let options = ServerOptions { project: .Some("$home/work") }
+        let wish = ToolWish { tool: .File { path: "a", work: ALL }, sandbox: .Some(box.id.clone()) }
+        let answer = scope {
+            let call = fork { try { fulfil(wish, jsonrpc.Id.null(), options, state, making)?.content[0].text.clone() } catch { Unfulfilled { reason } => reason, std.sys.IoError { .. } => "failed" } }
+            // Opens only once the call reads there.
+            let gate = try std.sys.Fs.open("$slow/record.json", .WriteOnly)
+            state.with { mut now => now.made.push(Description { id: "new1", original: "", project: "", home: "", temp: "" }) }
+            if move gate is .Ok(open) { std.sys.Fs.close_quiet(move open) }
+            std.tasks.Task.join_ok(move call)
+        }
+        std.sync.Mutex.into_inner(move making)
+        let made = [known.id.clone() for known in std.sync.Mutex.into_inner(move state).made]
+        assert answer == "original\n" && made == ["new1", box.id.clone()]
+    }
+}
+
+test "a write that the client took back while it waited changes nothing" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        std.sys.write_text(agent_mark(box.project()), "")?
+        let state = std.sync.Mutex.new<CallState>(CallState { original: "$home/work", home: home.clone(), cancelled: [jsonrpc.Id.null()] })
+        let making = std.sync.Mutex.new<()>(())
+        let wish = ToolWish { tool: .File { path: "a", work: .Write("late\n") }, sandbox: .Some(box.id.clone()) }
+        let answer = try { fulfil(wish, jsonrpc.Id.null(), ServerOptions { project: .Some("$home/work") }, state, making)?.content[0].text.clone() } catch { Unfulfilled { reason } => reason, std.sys.IoError { .. } => "failed" }
+        std.sync.Mutex.into_inner(move making)
+        let _ = std.sync.Mutex.into_inner(move state)
+        assert answer.contains("Nobody waits") && std.sys.Fs.read_text("${box.project()}/a")? == "original\n"
+    }
+}
+
+test "an earlier sandbox is only used when the client names it" {
+    let earlier: Vec<Description> = [Description { id: "old1", original: "", project: "", home: "", temp: "" }]
+    let run = ToolWish { tool: .Run { command: "ls", cwd: .None, seconds: 1 }, sandbox: .None }
+    assert choice([], run, earlier) == "new"
+    assert choice([], ToolWish { sandbox: .Some("old1"), ..run }, earlier) == "old1"
+    assert mention(earlier).contains("old1") && mention([]) == ""
+}
+
+test "the tools say what they take, each argument with one type and an explanation" {
+    for tool in tools_for(ServerOptions {}) {
+        let schema: InputSchema = std.json.decode(std.json.encode(tool.input_schema))?
+        let text = std.json.encode(tool.input_schema)
+        let explained = text.split("\"description\":").len() - 1
+        assert !text.contains("null") && text.contains("\"additionalProperties\":false") && explained == schema.properties.len()
+    }
+}
+
+test "a model can leave an argument out with null, and learns what fits when it is wrong" {
+    let run: ToolCall = std.json.decode("{\"name\":\"run\",\"arguments\":{\"command\":\"ls\",\"cwd\":null,\"timeout_seconds\":null}}")?
+    assert wish_of(run, ServerOptions {})?.tool == .Run { command: "ls", cwd: .None, seconds: DEFAULT_SECONDS }
+    for (name, arguments, reason) in [
+        ("logs", "{\"format\":\"xml\"}", "format can't be xml. It can be text, json, otel."),
+        ("run", "{\"command\":null}", "It needs command."),
+        ("diff", "{\"only_list\":1}", "only_list has to be a boolean."),
+        ("create", "{\"name\":\"a\"}", "It has no argument name. It takes none."),
+        ("run", "[]", "Its arguments have to be an object."),
+    ] {
+        let told = try { wish_of(ToolCall { name: name.clone(), arguments: .Some(std.json.decode(arguments)?) }, ServerOptions {})?
+            "nothing" } catch { Unfulfilled { reason } => reason, _ => ? }
+        assert told == "The tool $name did nothing. $reason"
+    }
+}
+
+test "the settings for a client are valid JSON" {
+    let server = ServerOptions { launch: ["--env", "A=\"b\""], project: .Some("/my work") }
+    let _: std.json.Value = std.json.decode(mcp_settings("/bin/purgatory", server))?
+    assert server_args(server) == ["mcp", "--project", "/my work", "--env", "A=\"b\""]
+}

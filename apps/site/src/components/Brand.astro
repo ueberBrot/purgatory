@@ -1,0 +1,11 @@
+---
+import Mark from "../assets/art/mark.svg";
+import Name from "../assets/art/name.svg";
+import { home } from "../links.ts";
+---
+
+<a class="brand" href={home} aria-label="Purgatory home">
+  <Mark class="mark" aria-hidden="true" />
+  <Name class="name" aria-hidden="true" />
+  <slot />
+</a>

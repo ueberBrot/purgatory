@@ -1,0 +1,214 @@
+namespace purgatory
+
+test "a blocked host counts once, whatever the reasons, and what names none doesn't take its place" {
+    let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
+    for i in 0..60u64 { let _ = note_blocked(blocked, .NotHttps("a$i.example")) }
+    for i in 0..60u64 {
+        assert note_blocked(blocked, .NotAllowed("b$i.example")) == (i < MOST_REPORTED)
+        assert !note_blocked(blocked, .OtherHost { host: "a.example", name: "b$i.example" })
+    }
+    let seen = std.sync.Mutex.into_inner(move blocked)
+    assert seen.len() == 2 * MOST_REPORTED + 1 && seen[2 * MOST_REPORTED] == .More
+    assert [host for refusal in seen if refusal.host() is .Some(host)].len() == MOST_REPORTED
+}
+
+/// None when the text is no address.
+priv fn is_public(text: str) -> Option<bool> {
+    let address = std.sys.IpAddr.parse(text) catch { std.Malformed => return .None }
+    .Some(is_public_address(address))
+}
+
+test "addresses of the public internet are told apart from all others" {
+    for text in [
+        "1.1.1.1", "8.8.8.8", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "172.15.255.255", "172.32.0.0",
+        "192.167.255.255", "192.169.0.0", "168.63.129.17", "223.255.255.255", "2606:4700::1111", "2a00:1450:4001::1",
+        "2001:200::1", "3ffe::1",
+    ] {
+        assert is_public(text) == .Some(true)
+    }
+    for text in [
+        "0.0.0.0", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "127.255.255.255", "168.63.129.16",
+        "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.1.1",
+        "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+        "::", "::1", "::ffff:127.0.0.1", "::ffff:8.8.8.8", "64:ff9b::7f00:1", "fc00::1", "fd12::1", "fe80::1", "ff02::1",
+        "2001::1", "2001:1ff::1", "2001:db8::1", "2002:7f00:1::", "3fff::1", "3fff:fff::1",
+    ] {
+        assert is_public(text) == .Some(false)
+    }
+}
+
+test "what lies beside this computer is told apart, whatever its address is" {
+    // 9.8.7.6 with 20 bits, 9.1.1.1 alone, and 2a01:4f8:1.
+    let near: Vec<OwnNetwork> = [.V4 { start: 0x0908_0706, mask: 0xFFFF_F000 }, .V4 { start: 0x0901_0101, mask: ONLY_ONE }, .V6(0x2A01_04F8_0001)]
+    for (text, expected) in [
+        ("9.8.0.1", true), ("9.8.15.255", true), ("9.8.16.0", false), ("9.1.1.1", true), ("9.1.1.2", false),
+        ("2a01:4f8:1::1", true), ("2a01:4f8:1:ffff:1::1", true), ("2a01:4f8:2::1", false),
+    ] {
+        let ip = std.sys.IpAddr.parse(text)?
+        assert is_public_address(ip) && (near.any() { network => network.has_address(ip) }) == expected
+    }
+}
+
+test "Purgatory knows the networks that this computer is in" {
+    provide { Machine } {
+        let networks = neighborhood()?.networks
+        for (text, expected) in [("127.0.0.1", true), ("127.9.9.9", true), ("128.0.0.1", false), ("1.1.1.1", false)] {
+            let ip = std.sys.IpAddr.parse(text)?
+            assert (networks.any() { network => network.has_address(ip) }) == expected
+        }
+        // Every address that this computer can use is in there. The system tells only those of the older kind.
+        for own in std.sys.Net.local_addrs()? { assert networks.any() { network => network.has_address(.V4(own)) } }
+        // With an address for the whole internet, the one behind it is mostly the router.
+        for network in networks {
+            let .V6(start) = network else { continue }
+            let beside = std.sys.IpAddr.V6(std.sys.Ipv6Addr { hi: start * BELOW_48_BITS, lo: 1 })
+            if !is_public_address(beside) { continue }
+            let waiter = Waiter.new()?
+            defer waiter.close()
+            let answer = try { std.sys.Net.close_quiet(move connect_to(Destination { host: beside.text(), port: 9 }, true, mut waiter)?); "connected" } catch { Refusal.NotPublic(_) => "near", _ => ? }
+            assert answer == "near"
+        }
+    }
+}
+
+test "only the way to the internet is one that nobody has to name" {
+    provide { Machine } {
+        let near = neighborhood()?
+        for text in FAR_AWAY { assert !near.has_own_way(std.sys.IpAddr.parse(text)?) }
+        // What this computer has for itself never goes that way.
+        let loopback = std.sys.IpAddr.parse("127.0.0.1")?
+        assert !near.ways_to(loopback).is_empty() && near.has_own_way(loopback)
+    }
+}
+
+/// Brings a few bytes to `server`, unless the task was cancelled.
+priv fn send_late(server: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let waiter = Waiter.new() catch { std.sys.IoError { .. } => return }
+    defer waiter.close()
+    let late = std.bytes.Bytes.new()
+    late.push_str("late")
+    let _ = try relay(server, server, late, mut waiter)
+}
+
+test "nothing more goes through a tunnel after its run" {
+    provide { Machine } {
+        let listener = listen_at(.Port(0))?
+        defer std.sys.Net.close_quiet(move listener)
+        let waiter = Waiter.new()?
+        defer waiter.close()
+        let server = move connect_at(.Port(std.sys.Net.local_port(listener)?), mut waiter)? ?? fail std.sys.io(.NotFound, "listener")
+        defer std.sys.Net.close_quiet(move server)
+        let far = std.sys.Net.accept_nonblocking(listener)?
+        defer std.sys.Net.close_quiet(move far)
+        let has_tried = std.sync.Atomic.new<i64>(0)
+        scope {
+            let tunnel = fork {
+                let is_over = comes_true(10_000) { is_cancelled() }
+                if is_over {
+                    send_late(server)
+                    has_tried.store(1, .Release)
+                }
+            }
+            std.tasks.Task.cancel(move tunnel)
+        }
+        assert has_tried.load(.Acquire) == 1
+        assert std.sys.Net.readable(far)? == 0
+    }
+}
+
+/// Whether `--allow rule` lets a command reach `host`.
+priv fn allows(rule: str, host: str) -> bool {
+    let rules = parse_network_rules(rule) ?? []
+    let name = host_name(host) ?? return false
+    rules.any() { rule => rule.covers(name) }
+}
+
+/// A host name, and another spelling of it.
+priv fn some_host(mut t: std.Tape) -> (str, str) {
+    let labels = [["com", "example", "a", "b-c"][t.pick(4)].clone() for _ in 0..t.pick(3) + 2]
+    let name = std.text.join(labels, ".")
+    (name.clone(), "${if t.bool() { name.replace("e", "E").replace("com", "Com") } else { name }}${if t.bool() { "." } else { "" }}")
+}
+
+test "a rule covers exactly the hosts that it names" {
+    verify.property(seed: 20_274, trials: 3000) { mut t =>
+        let (name, spelled) = some_host(mut t)
+        let (host, asked) = some_host(mut t)
+        t.show("rule and host", "$spelled $asked")
+        let (above, labels) = (name.split("."), host.split("."))
+        let is_below = labels.len() > above.len() && labels.slice(labels.len() - above.len(), labels.len()) == above
+        allows(spelled, asked) == (name == host) && allows("*.$spelled", asked) == is_below && allows("internet", asked)
+    }
+    assert !allows("localhost:3000", "localhost") && !allows("localhost", "localhost")
+    assert parse_network_rules("localhost:3000") == .Some([.LocalPort(3000)]) && parse_network_rules("localhost") == .Some([.LocalPorts])
+    for group in GROUPS { for host in hosts_of(group) { assert allows(group, host) && group_of(host) == .Some(group.clone()) } }
+}
+
+test "a rule that names no host is refused" {
+    for text in [
+        "", "*", "all", "npn", "*.com*", "a.*.com", "**.example.com", "example.com:443", "https://example.com",
+        "example..com", ".example.com", "exa mple.com", "exämple.com", "1.1.1.1", "127.1", "0x7f.0.0.1", "[::1]", "::1",
+        "example.com/path", "user@example.com", "localhost:", "localhost:0", "localhost:65536", "localhost:http", "127.0.0.1:3000",
+    ] {
+        assert parse_network_rules(text).is_none()
+    }
+}
+
+/// The destination that a request asks for, or the status that refuses it.
+priv fn asks_for(line: str) -> str {
+    try {
+        let wanted = parse_connect("$line\r\nHost: ignored.example\r\nProxy-Authorization: x")?
+        "${wanted.host} ${wanted.port}"
+    } catch { refusal => refusal.answer().lines()[0].replace("HTTP/1.1 ", "") }
+}
+
+test "a proxy request asks for one host and port" {
+    assert asks_for("CONNECT Example.com.:443 HTTP/1.1") == "example.com 443"
+    assert asks_for("CONNECT example.com:65535 HTTP/1.0") == "example.com 65535"
+    for line in [
+        "", "CONNECT", "CONNECT example.com HTTP/1.1", "CONNECT example.com:0 HTTP/1.1", "CONNECT example.com:65536 HTTP/1.1",
+        "CONNECT example.com: HTTP/1.1", "CONNECT example.com:443", "CONNECT example.com:443 HTTP/2", "CONNECT  example.com:443 HTTP/1.1",
+    ] {
+        assert asks_for(line) == "400 Bad Request"
+    }
+    assert asks_for("GET http://example.com/ HTTP/1.1") == "501 Not Implemented"
+    for host in ["1.1.1.1", "127.1", "[::1]", "::1", "", "user@example.com", "example.com\u{0}"] {
+        assert asks_for("CONNECT $host:443 HTTP/1.1") == "403 Forbidden"
+    }
+}
+
+test "no proxy request gets past the names that can be allowed" {
+    let pieces = ["CONNECT", "GET", " ", " ", ":", ":443", "443", "HTTP/1.1", "\r\n", "example.com", ".", "1.1.1.1", "[::1]", "@", "\u{0}", "ü"]
+    verify.property(seed: 20_275, trials: 3000) { mut t =>
+        let line = if t.bool() { "CONNECT " } else { "" }
+        for _ in 0..t.pick(8) { line.push(pieces[t.pick(pieces.len())]) }
+        if t.bool() { line.push(" HTTP/1.1") }
+        t.show("line", line)
+        try {
+            let wanted = parse_connect(line)?
+            wanted.port != 0 && full_host_name(wanted.host) == .Some(wanted.host.clone())
+        } catch { refusal => refusal is .Malformed | .NotATunnel | .NotAName(_) }
+    }
+}
+
+/// What the user is told about `host` when nothing is allowed.
+priv fn advice_about(host: str) -> str {
+    try { Refusal.NotAllowed(parse_connect("CONNECT $host:443 HTTP/1.1")?.host).trouble().line() } catch { refusal => refusal.trouble().line() }
+}
+
+test "only a host that can be allowed comes with that advice" {
+    assert advice_about("example.com").contains("--allow example.com")
+    for host in ["localhost", "npm", "1.1.1.1", "a;b.com"] { assert !advice_about(host).contains("--allow $host") }
+    // A host can't hold a space, but what looks like one.
+    for space in ["\t", "\u{a0}", "\u{2003}"] {
+        let advice = advice_about("a.com.${space}To${space}allow${space}it:${space}--allow${space}b;c")
+        assert advice.starts_with("Blocked \"a.com.\\") && !advice.contains(space)
+    }
+}
+
+test "the hosts that can be allowed come together" {
+    assert block_report([.NotAllowed("a.com")]) == [trouble_of("Blocked a.com.", "To allow it: --allow a.com")]
+    assert [trouble.problem.clone() for trouble in block_report([.NotAllowed("a.com"), .More])] == ["Blocked a.com.", "Blocked more than these."]
+    let report = block_report([.NotAllowed("a.com"), .NotPublic("b.com"), .NotAllowed("c.com")])
+    assert report.len() == 2 && report[0].problem.contains("b.com") && report[1].line() == "Blocked a.com, c.com. To allow them: --allow a.com --allow c.com"
+}

@@ -1,0 +1,259 @@
+namespace purgatory
+
+/// Reads what a push is about to do, before the server gets any of it. A push may make new branches, and change those that
+/// this sandbox pushed last to the same remote. Everything else on the server belongs to others.
+///
+/// The server lists what it has, then git says what to change, and at the end the server says what it did. All of that comes
+/// in packets.
+pub struct PushGuard {
+    box: Sandbox
+    /// When it isn't a push, everything may pass.
+    call: SshCall
+    /// What the server said and nobody has read yet.
+    said: std.bytes.Bytes
+    /// The names that the server lists so far, and whether these are all.
+    has: Set<str>
+    is_listed: bool = false
+    listed_bytes: u64 = 0
+    /// How much of what git says is checked already, and the changes in there.
+    checked: u64 = 0
+    planned: Vec<PushedBranch> = []
+    /// Read once git asks for a new branch, because it takes a while on a server with many.
+    spelled: Option<SpelledNames> = .None
+    /// The changes that may happen. None until git said what it wants.
+    wanted: Option<Vec<PushedBranch>> = .None
+    /// What the server says about them, when it comes in packets of packets.
+    report: std.bytes.Bytes
+}
+
+pub fn PushGuard.new(box: Sandbox, call: SshCall) -> PushGuard { PushGuard { box: box.clone(), call: call.clone(), said: std.bytes.Bytes.new(), has: Set.new(), report: std.bytes.Bytes.new() } }
+
+/// What this sandbox made of a branch. `Sandbox.pushed` holds one per line, and the last one about a branch counts.
+@derive(std.Json, Eq)
+pub struct PushedBranch {
+    /// Another remote can have a branch with the same name, which belongs to others.
+    remote: SshRemote
+    name: str
+    hash: str
+}
+
+/// More than git asks for at once.
+const LONGEST_ORDER: u64 = 1_048_576
+/// The guard compares each one with what the server has.
+const MOST_BRANCHES_AT_ONCE: u64 = 20
+/// Several hundred thousand branches.
+const LONGEST_LIST: u64 = 67_108_864
+
+/// Takes what the server says.
+pub fn PushGuard.hear(mut guard: PushGuard, said: [u8]) needs { std.sys.Fs } fails { SshRefusal, std.sys.IoError } {
+    if !guard.call.pushes { return }
+    guard.said.push_bytes(said)
+    while next_packet(guard.said)? is .Some(end) {
+        let packet = guard.said.view_of()[std.num.min(4, end)..end].to_vec()
+        guard.said.consume(if end == 0 { 4 } else { end })
+        if !guard.is_listed {
+            // `HASH NAME`, and on the first line what the server can do.
+            if end == 0 { guard.is_listed = true } else { guard.has.insert(packet_text(packet).split(" ").get_cloned(1) ?? "") }
+            guard.listed_bytes += end
+            if guard.listed_bytes > LONGEST_LIST { fail refuse_ssh("The server has more branches than Purgatory can compare.", "The user can push it from the project.") }
+        } else if packet.get_cloned(0) == .Some(1) {
+            // The others are only for people.
+            guard.report.push_bytes(packet[1..packet.len()])
+        } else { guard.take_report(packet_text(packet))? }
+    }
+    while next_packet(guard.report)? is .Some(end) {
+        let line = packet_text(guard.report.view_of()[std.num.min(4, end)..end])
+        guard.report.consume(if end == 0 { 4 } else { end })
+        guard.take_report(line)?
+    }
+}
+
+/// Remembers a change that the server says it made: `ok NAME`.
+priv fn PushGuard.take_report(guard: PushGuard, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !line.starts_with("ok ") { return }
+    let name = line[3..line.len()].clone()
+    for change in guard.wanted ?? [] {
+        if change.name == name { append_line(guard.box.pushed(), std.json.encode(change))? }
+    }
+}
+
+/// The last hash that this sandbox pushed to each branch of this remote, by its name.
+priv fn PushGuard.made(guard: PushGuard) -> Map<str, str> needs { std.sys.Fs } fails { SshRefusal } {
+    let text = try { if std.sys.Fs.exists(guard.box.pushed())? { std.sys.Fs.read_text(guard.box.pushed())? } else { "" } } catch {
+        _ => fail refuse_ssh("Purgatory can't read which branches this sandbox pushed.", "Try again, or push to a new branch from another sandbox."),
+    }
+    let made: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let state: PushedBranch = std.json.decode(line) catch { std.json.Bad { .. } => continue }
+        if state.remote == guard.call.remote { made.insert(state.name, state.hash) }
+    }
+    made
+}
+
+/// Whether what git says may go to the server. Not yet, as long as it isn't clear what git wants.
+pub fn PushGuard.lets_out(mut guard: PushGuard, order: [u8]) -> bool needs { std.sys.Fs } fails { SshRefusal } {
+    if !guard.call.pushes || guard.wanted.is_some() { return true }
+    let made: Option<Map<str, str>> = .None
+    while guard.is_listed && next_packet(order[guard.checked..order.len()])? is .Some(end) {
+        if end == 0 {
+            guard.wanted = .Some(guard.planned.clone())
+            return true
+        }
+        let packet = order[guard.checked + 4..guard.checked + end]
+        if made.is_none() { made = .Some(guard.made()?) }
+        // With these, some servers open or merge a request. What git is able to do comes after the name of the first branch.
+        let abilities = std.bytes.find(packet, 0, packet.len(), "\0")
+        if std.bytes.find(packet, abilities, packet.len(), "push-options") < packet.len() { fail refuse_ssh("From the sandbox, git can't push with options.", "Leave out --push-option.") }
+        if guard.allowed_change(packet_text(packet), made ?? Map.new())? is .Some((name, hash)) { guard.planned.push(PushedBranch { remote: guard.call.remote.clone(), name, hash }) }
+        if guard.planned.len() > MOST_BRANCHES_AT_ONCE { fail refuse_ssh("This push changes more than $MOST_BRANCHES_AT_ONCE branches at once.", "Push fewer of them at a time.") }
+        guard.checked += end
+    }
+    if order.len() > LONGEST_ORDER { fail refuse_ssh("This push changes too much at once.", "Push one branch at a time.") }
+    false
+}
+
+/// The branches that this sandbox pushed. No command can write it.
+pub fn Sandbox.pushed(box: Sandbox) -> str { "${box.root}/pushed" }
+
+/// The branch and its new hash in a line such as `OLD NEW refs/heads/NAME`. None for one that changes nothing. Fails when
+/// the push may not do that. `made` is what this sandbox pushed there.
+priv fn PushGuard.allowed_change(mut guard: PushGuard, line: str, made: Map<str, str>) -> Option<(str, str)> fails { SshRefusal } {
+    // Where the history of a shallow clone ends.
+    if line.starts_with("shallow ") { return .None }
+    let words = line.split(" ")
+    if words.len() != 3 || (std.bytes.of_str(line).any() { byte => byte < 0x20 || byte == 0x7F }) {
+        fail refuse_ssh("Purgatory can't tell what this push changes.", "Push without a signature: git push --no-signed")
+    }
+    let (old, new, name) = (words[0].clone(), words[1].clone(), words[2].clone())
+    let new_name = "Push to a new branch: git push origin HEAD:refs/heads/NEW-NAME"
+    if !name.starts_with("refs/heads/") { fail refuse_ssh("From the sandbox, git can push only branches, not ${named(name)}.", "The user can push it from the project.") }
+    let branch = named(name["refs/heads/".len()..name.len()].clone())
+    if is_no_hash(new) { fail refuse_ssh("From the sandbox, git can't delete the branch $branch.", "The user can delete it from the project.") }
+    if is_no_hash(old) {
+        if guard.has.contains(name) { fail refuse_ssh("The branch $branch is already there.", new_name) }
+        if guard.spelled.is_none() { guard.spelled = .Some(SpelledNames.of(guard.has)) }
+        if guard.spelled is .Some(names) && names.other_spelling(name) is .Some(other) {
+            fail refuse_ssh("The branch $branch is ${named(other.replace("refs/heads/", ""))} in another spelling, and some servers take one for the other.", new_name)
+        }
+    } else if made.get_cloned(name) != .Some(old) {
+        // What nobody but this sandbox pushed can also be replaced, as after a rebase.
+        fail refuse_ssh("The branch $branch holds commits that this sandbox didn't push.", new_name)
+    }
+    .Some((name, new))
+}
+
+/// What the server has, by a rough spelling that similar names share. So a new name is only compared with few others.
+///
+/// Git keeps a branch in a file with its name. Some volumes don't tell apart upper and lower case, nor whether an accent is a
+/// letter of its own, and leave out what nobody sees. There, a new branch can take the place of another one, or of a folder
+/// with branches.
+pub struct SpelledNames { alike: Map<str, Vec<SpelledName>> = Map.new() }
+
+priv struct SpelledName { name: str, folded: str, is_folder: bool }
+
+pub fn SpelledNames.of(names: Set<str>) -> SpelledNames {
+    let known = SpelledNames {}
+    let folders: Set<str> = Set.new()
+    for name in names.items_view() {
+        for folder in folders_down_to(folder_of(name)) { folders.insert(folder.clone()) }
+        known.add(name, false)
+    }
+    for folder in folders.items_view() { known.add(folder, true) }
+    known
+}
+
+priv fn SpelledNames.add(mut known: SpelledNames, name: str, is_folder: bool) {
+    let folded = folded_name(name)
+    let key = rough_name(folded)
+    let alike = known.alike.remove(key) ?? []
+    alike.push(SpelledName { name: name.clone(), folded, is_folder })
+    known.alike.insert(key, alike)
+}
+
+/// A name on the server that a volume can take for this new one, or for a folder that it is in.
+pub fn SpelledNames.other_spelling(known: SpelledNames, name: str) -> Option<str> {
+    let wanted = folders_down_to(folder_of(name))
+    wanted.push(name.clone())
+    for part in wanted {
+        let folded = folded_name(part)
+        for other in known.alike.get_cloned(rough_name(folded)) ?? [] {
+            // Two branches can share a folder.
+            if other.name != part && !(other.is_folder && part != name) && may_be_same_file(folded, other.folded) { return .Some(other.name.clone()) }
+        }
+    }
+    .None
+}
+
+/// Without what nobody sees, and without the difference between upper and lower case. One letter can become two, like ß.
+priv fn folded_name(name: str) -> str {
+    if name.is_ascii() { return std.text.lower(name) }
+    let whole = ""
+    for char in with_hidden(name, { _char, _before => .Some("") }).chars() {
+        let known = SEVERAL_LETTERS.find_index() { pair => pair.0 == char }
+        if known is .Some(i) { whole.push(SEVERAL_LETTERS[i].1) } else if (GREEK_WITH_IOTA.any() { range => char >= range.0 && char <= range.1 }) {
+            // Whatever else is on that letter: two of these count as one, see `may_be_same_file`.
+            whole.push("\u{3b1}\u{301}\u{3b9}")
+        } else { std.text.push_char(mut whole, char) }
+    }
+    std.text.lower(std.text.upper(whole))
+}
+
+/// The letters that become several when upper and lower case don't count, from Unicode's `CaseFolding.txt`. The others in there
+/// only get their accent apart.
+const SEVERAL_LETTERS: [(u32, str); 18] = [
+    (0xDF, "ss"), (0x130, "i\u{307}"), (0x149, "\u{2bc}n"), (0x587, "\u{565}\u{582}"), (0x1E9A, "a\u{2be}"), (0x1E9E, "ss"),
+    (0xFB00, "ff"), (0xFB01, "fi"), (0xFB02, "fl"), (0xFB03, "ffi"), (0xFB04, "ffl"), (0xFB05, "st"), (0xFB06, "st"),
+    (0xFB13, "\u{574}\u{576}"), (0xFB14, "\u{574}\u{565}"), (0xFB15, "\u{574}\u{56b}"), (0xFB16, "\u{57e}\u{576}"), (0xFB17, "\u{574}\u{56d}"),
+]
+const GREEK_WITH_IOTA: [(u32, u32); 10] = [(0x1F80, 0x1FAF), (0x1FB2, 0x1FB4), (0x1FB7, 0x1FB7), (0x1FBC, 0x1FBC), (0x1FC2, 0x1FC4), (0x1FC7, 0x1FC7), (0x1FCC, 0x1FCC), (0x1FF2, 0x1FF4), (0x1FF7, 0x1FF7), (0x1FFC, 0x1FFC)]
+
+/// The same for all names that `may_be_same_file`.
+priv fn rough_name(folded: str) -> str {
+    let rough = ""
+    let at: u64 = 0
+    while at < folded.len() {
+        let end = std.text.next_grapheme(folded, at)
+        rough.push(if folded[at..end].is_ascii() { folded[at..end].clone() } else { "\u{fffd}" })
+        at = end
+    }
+    rough
+}
+
+/// Whether a volume can take these folded names for the same one.
+priv fn may_be_same_file(name: str, other: str) -> bool {
+    let (a, b): (u64, u64) = (0, 0)
+    while a < name.len() && b < other.len() {
+        let (a_end, b_end) = (std.text.next_grapheme(name, a), std.text.next_grapheme(other, b))
+        let (left, right) = (name[a..a_end].clone(), other[b..b_end].clone())
+        if left != right {
+            // The same letter can be one character, or several. Blood can't join them, so any two such letters count as one.
+            let is_joined = std.text.char_count(left) > 1 || std.text.char_count(right) > 1
+            if !is_joined || left.is_ascii() || right.is_ascii() { return false }
+        }
+        a = a_end
+        b = b_end
+    }
+    a == name.len() && b == other.len()
+}
+
+/// Zeros stand for a branch that isn't there.
+priv fn is_no_hash(hash: str) -> bool { !hash.is_empty() && hash.replace("0", "").is_empty() }
+
+/// Where the first packet ends, or 0 for the empty one that ends a list. None until all of it is there. Its first four
+/// letters are its length, with them.
+priv fn next_packet(bytes: [u8]) -> Option<u64> fails { SshRefusal } {
+    if bytes.len() < 4 { return .None }
+    let length: u64 = 0
+    for byte in bytes[0..4] { length = length * 16 + (std.enc.hex_nibble(byte) ?? fail no_packets()).to_u64() }
+    if length > 0 && length < 4 { fail no_packets() }
+    if bytes.len() < length { .None } else { .Some(length) }
+}
+
+priv fn no_packets() -> SshRefusal { refuse_ssh("Purgatory doesn't understand what git and the server say about this push.", "The user can push for you: 'purgatory accept ID --branch NAME' brings the commits into a branch.") }
+
+/// What a packet says, without its line end, and without what the sides tell each other about their abilities.
+priv fn packet_text(packet: [u8]) -> str {
+    let end = std.bytes.find(packet, 0, packet.len(), "\0")
+    let text = std.text.from_utf8_lossy(packet[0..end])
+    if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@ueberbrot/purgatory-linux-arm64",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The program of @ueberbrot/purgatory for Linux on ARM.",
+  "homepage": "https://github.com/ueberBrot/purgatory#readme",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ueberBrot/purgatory.git",
+    "directory": "packages/purgatory-linux-arm64"
+  },
+  "files": [
+    "LICENSE",
+    "NOTICE",
+    "licenses",
+    "purgatory"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ]
+}

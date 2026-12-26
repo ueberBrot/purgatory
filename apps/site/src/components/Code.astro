@@ -1,0 +1,21 @@
+---
+import "./code.css";
+
+interface Props {
+  label: string;
+  text: string;
+}
+
+const { label, text } = Astro.props;
+---
+
+<div class="code" data-code>
+  <pre><code>{text}</code></pre>
+  <button class="copy" type="button" aria-label={`Copy ${label}`}>
+    Copy
+  </button>
+  <span class="sr" role="status"></span>
+</div>
+<script>
+  import "../scripts/copy.ts";
+</script>

@@ -1,0 +1,28 @@
+{
+  "name": "purgatory-site",
+  "private": true,
+  "description": "The website and the documentation of Purgatory.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.4",
+    "@fontsource-variable/alumni-sans": "^5.3.1",
+    "@fontsource-variable/spline-sans-mono": "^5.3.1",
+    "astro": "^7.5.3"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@types/bun": "^1.5.0",
+    "typescript": "6"
+  },
+  "engines": {
+    "bun": ">=1.5.0"
+  },
+  "packageManager": "bun@1.5.0"
+}

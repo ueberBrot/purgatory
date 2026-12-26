@@ -1,0 +1,47 @@
+---
+import { drawn } from "../../city.ts";
+
+import "./gate.css";
+
+const [wall, far, grid] = await Promise.all([
+  drawn("gate", 960),
+  drawn("gate-far", 344),
+  drawn("gate-grid", 344),
+]);
+---
+
+<div class="gate">
+  <div
+    class="yard"
+    role="img"
+    aria-label="A city gate with a portcullis. Behind it, a road leads to the host."
+  >
+    <div class="opening">
+      <img class="far" loading="lazy" src={far.src} alt="" draggable="false" />
+      <img
+        class="grid"
+        loading="lazy"
+        src={grid.src}
+        alt=""
+        draggable="false"
+      />
+    </div>
+    <img
+      class="wall"
+      loading="lazy"
+      src={wall.src}
+      width={wall.width}
+      height={wall.height}
+      alt=""
+      draggable="false"
+    />
+    <div class="hand"></div>
+  </div>
+  <div class="yard deep" aria-hidden="true">
+    <div class="opening">
+      <img class="far" loading="lazy" src={far.src} alt="" />
+      <img class="grid" loading="lazy" src={grid.src} alt="" />
+    </div>
+    <img class="wall" loading="lazy" src={wall.src} alt="" />
+  </div>
+</div>

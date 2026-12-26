@@ -1,0 +1,33 @@
+---
+import Measures from "./Measures.astro";
+
+import "./speed.css";
+---
+
+<section class="part" id="speed">
+  <h2>Race it against Docker</h2>
+  <p class="race-note">The bars run in real time.</p>
+  <div class="race">
+    <Measures of="files" />
+    <button class="press" type="button" data-race>
+      Start the race
+    </button>
+  </div>
+  <p>
+    Docker is fastest on its container disk, but your project is on your
+    machine. To work on it, Docker needs a shared folder, and that takes the
+    longest. In this test, Purgatory takes about as long as no sandbox.
+  </p>
+  <div class="starts">
+    <Measures of="start" />
+  </div>
+  <p>
+    Purgatory's start time is for a sandbox that already exists.{" "}
+    <code>purgatory run</code> copies the project first, which takes 1.5&nbsp;s
+    for 50,000 files. All times are medians on an M1 Max with macOS 26.6 and
+    Docker Desktop 29.
+  </p>
+</section>
+<script>
+  import "./speed.ts";
+</script>

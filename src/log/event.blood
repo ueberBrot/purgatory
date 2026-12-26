@@ -1,0 +1,85 @@
+namespace purgatory
+
+/// What a log tells about a sandbox.
+@derive(Eq, std.Json)
+@std.Json(tag: "event", rename_all: "snake_case")
+pub enum LogEvent {
+    Created { project: str }
+    Started {
+        command: Vec<str>
+        cwd: str
+        /// As after `--allow`, with the hosts of a group one by one.
+        allow: Vec<str>
+        listen: Vec<u16>
+        /// Only the names, since the values can be secret.
+        env: Vec<str>
+    }
+    Output { stream: OutputStream, text: str }
+    /// A host that the command didn't get to, as soon as it asked for it.
+    Blocked { host: str }
+    /// Git in the sandbox asked for the user's ssh. `call` is the other side and what git wanted there.
+    Ssh { call: str, refused: bool }
+    /// Those of the `blocked` that no `--allow` helps, because they lead to this machine or its network, are in `not_public`, too.
+    /// With `more_blocked`, there were others.
+    /// `left_out` counts the bytes of output that the log didn't take any more.
+    Ended { status: u8, ms: u64, blocked: Vec<str>, @std.Json(omit_empty) not_public: Vec<str> = [], @std.Json(omit_empty) more_blocked: Option<bool> = .None, @std.Json(omit_empty) left_out: Option<u64> = .None }
+    /// With `stays`, the user took only these, and the sandbox is still there. With `branch`, they went there as commits.
+    Accepted { changes: u64, stays: bool = false, @std.Json(omit_empty) branch: Option<str> = .None }
+    Discarded
+}
+
+/// Where a command wrote something. A command with a terminal has only that.
+@derive(Eq, Copy, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum OutputStream { Stdout, Stderr, Terminal }
+
+/// An event, and what it belongs to.
+@derive(Eq)
+pub struct LogEntry {
+    pub of: LogOrigin
+    pub event: LogEvent
+}
+
+@derive(Eq, std.Json)
+pub struct LogOrigin {
+    /// In UTC, as in RFC 3339.
+    pub time: str
+    pub sandbox: str
+    /// Tells the commands of a sandbox apart, since several can run at once.
+    @std.Json(omit_empty)
+    pub run: str = ""
+}
+
+/// The entry as one JSON object on one line.
+pub fn LogEntry.line(entry: LogEntry) -> str {
+    let origin = json_line(entry.of)
+    let event = json_line(entry.event)
+    "${origin[0..origin.len() - 1]},${event[1..event.len()]}"
+}
+
+/// The value as JSON on one line. A terminal can't mistake anything in it: what `is_hidden` is an escape there, which means
+/// the same to a program.
+priv fn json_line<T: std.Json>(value: T) -> str {
+    with_hidden(std.json.encode(value)) { char, _before => .Some(json_escape(char)) }
+}
+
+/// Beyond U+FFFF, JSON needs the two halves of UTF-16.
+priv fn json_escape(char: u32) -> str {
+    if char <= 0xFFFF { return "\\u${std.text.fmt_hex_u64(char.to_u64(), 4)}" }
+    let rest = char - 0x1_0000
+    "${json_escape(0xD800 + rest / 0x400)}${json_escape(0xDC00 + rest % 0x400)}"
+}
+
+/// None for a line that was cut off, or that a newer Purgatory wrote.
+pub fn parse_entry(line: str) -> Option<LogEntry> {
+    let of: Option<LogOrigin> = try std.json.decode<LogOrigin>(line)
+    let event: Option<LogEvent> = try std.json.decode<LogEvent>(line)
+    .Some(LogEntry { of: of?, event: event? })
+}
+
+const MILLISECOND_NS: i64 = 1_000_000
+
+/// The time in the logs, to the millisecond.
+priv fn log_time(at: std.time.Timestamp) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns: at.ns - at.ns % MILLISECOND_NS })
+}

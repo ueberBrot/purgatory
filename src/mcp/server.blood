@@ -1,0 +1,405 @@
+namespace purgatory
+
+/// The revision in which every request stands alone and says which one it speaks.
+const MCP_VERSION: str = "2026-07-28"
+/// Older revisions, which begin with `initialize`. Tools look the same in all of them.
+const OLDER_MCP_VERSIONS: [str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"]
+const ERR_UNSUPPORTED_VERSION: i32 = -32022
+
+const LONGEST_MESSAGE: u64 = 4_194_304
+const READ_AT_ONCE: u64 = 65_536
+/// How long a signal to the server can go unnoticed.
+const SERVER_CHECK_SECONDS: u64 = 1
+/// More than an agent needs, and few enough for one machine.
+const MOST_CALLS: u64 = 64
+
+/// What the calls that are under way share.
+priv struct CallState {
+    /// The project that every sandbox copies, as `Sandbox.original` spells it.
+    original: str
+    home: str
+    /// The sandboxes that this server made. A client that can change something has no business in those of the user.
+    made: Vec<Description> = []
+    /// The digests of the changes that the client saw last, by sandbox. An accept only takes those.
+    read: Map<str, str> = Map.new()
+    /// The calls that have no answer yet, and those of them that nobody waits for any more.
+    running: Vec<jsonrpc.Id> = []
+    cancelled: Vec<jsonrpc.Id> = []
+    /// Whether the client is gone.
+    is_over: bool = false
+}
+
+@derive(std.Json)
+priv struct RequestMeta {
+    @std.Json(rename: "io.modelcontextprotocol/protocolVersion")
+    version: Option<str>
+}
+
+@derive(std.Json)
+priv struct RequestParams {
+    @std.Json(rename: "_meta")
+    meta: Option<RequestMeta>
+    /// Only `initialize` has it here.
+    @std.Json(rename: "protocolVersion")
+    older_version: Option<str>
+}
+
+@derive(std.Json)
+priv struct CancelledParams {
+    @std.Json(rename: "requestId")
+    request: jsonrpc.Id
+}
+
+@derive(std.Json)
+priv struct ServerInfo { name: str = "purgatory", version: str = VERSION }
+
+@derive(std.Json, Copy)
+priv struct NoSettings {}
+
+@derive(std.Json, Copy)
+priv struct Capabilities { tools: NoSettings = NoSettings {} }
+
+@derive(std.Json)
+priv struct ResultMeta {
+    @std.Json(rename: "io.modelcontextprotocol/serverInfo")
+    server: ServerInfo = ServerInfo {}
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Discovered {
+    result_type: str = "complete"
+    supported_versions: Vec<str> = [MCP_VERSION]
+    capabilities: Capabilities = Capabilities {}
+    @std.Json(rename: "_meta")
+    meta: ResultMeta = ResultMeta {}
+    instructions: str
+    ttl_ms: u64 = 3_600_000
+    cache_scope: str = "public"
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Initialized {
+    protocol_version: str
+    capabilities: Capabilities = Capabilities {}
+    server_info: ServerInfo = ServerInfo {}
+    instructions: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolList {
+    result_type: str = "complete"
+    tools: Vec<KnownTool>
+    ttl_ms: u64 = 3_600_000
+    cache_scope: str = "public"
+}
+
+@derive(std.Json)
+priv struct TextContent { type: str = "text", text: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolResult {
+    result_type: str = "complete"
+    content: Vec<TextContent>
+    is_error: bool
+}
+
+@derive(std.Json)
+priv struct SupportedVersions { supported: Vec<str>, requested: str }
+
+/// A tool call that has no answer yet.
+priv struct Call { id: jsonrpc.Id, wish: ToolWish }
+
+/// What a message asks of the server.
+priv enum Asked {
+    Nothing
+    Answer { response: jsonrpc.Response }
+    Call { wanted: Call }
+    Cancel { id: jsonrpc.Id }
+}
+
+/// Serves the Model Context Protocol on standard input and output, until the client closes them or a signal comes.
+/// Every command gets the user's `options`.
+priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoError } {
+    let input = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move input) }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer signals.close()?
+    let waiter = Waiter.new()?
+    defer waiter.close()
+    // /dev/null can't be watched, and there is nothing to read in it.
+    waiter.watch(input, .Listener) catch { std.sys.IoError { kind: .Invalid, .. } => return, _ => ? }
+
+    let state = std.sync.Mutex.new<CallState>(CallState {
+        original: real_folder(options.project ?? ".") ?? "",
+        home: std.sys.Env.var("HOME") ?? "/",
+    })
+    let output = std.sync.Mutex.new<()>(())
+    let making = std.sync.Mutex.new<()>(())
+    let waiting = std.sync.Channel.new<Call>(0)
+    defer std.sync.Channel.release(move waiting)
+    // More than MOST_CALLS, because without a free place `fork` waits, and then nobody reads what the client sends.
+    scope(max_concurrency = 128) {
+        let calls = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let received = std.bytes.Bytes.new()
+        while !is_told_to_stop(signals) {
+            if !waiter.wait(.Some(SERVER_CHECK_SECONDS)) { continue }
+            let read = received.read_from_borrowed_fd_upto(input.borrow(), READ_AT_ONCE) catch { std.os.Errno { .. } => 0 }
+            if read == 0 || received.len() > LONGEST_MESSAGE { break }
+            while next_line(mut received) is .Some(line) {
+                match understand(line, options) {
+                    .Nothing => {}
+                    .Answer(response) => send(output, response),
+                    // A call that has its answer can't be cancelled, and the client may use its id again.
+                    .Cancel(id) => state.with { mut now => if now.running.contains(id) { now.cancelled.push(id.clone()) } },
+                    .Call(wanted) => {
+                        if state.with({ now => now.running.len() }) >= MOST_CALLS {
+                            send(output, jsonrpc.Response.ok(wanted.id.clone(), failure("$MOST_CALLS calls are running. Wait until one ends.")))
+                            continue
+                        }
+                        state.with { mut now => now.running.push(wanted.id.clone()) }
+                        let _ = waiting.try_send(wanted)
+                        calls.push_linear(fork { answer_next(waiting, options, state, making, output) })
+                    }
+                }
+            }
+        }
+        // Nobody is left to read the answers, so the commands stop too.
+        state.with { mut now => now.is_over = true }
+        Vec.drain_with(move calls) { move task => std.tasks.Task.join_ok(move task) }
+    }
+    std.sync.Mutex.into_inner(move state)
+    std.sync.Mutex.into_inner(move output)
+    std.sync.Mutex.into_inner(move making)
+}
+
+priv fn is_told_to_stop(signals: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let signal = std.sys.Signals.try_recv(signals) catch { std.sys.IoError { .. } => return true }
+    signal.is_some()
+}
+
+/// Takes one whole line off `received`.
+priv fn next_line(mut received: std.bytes.Bytes) -> Option<str> {
+    let end = std.bytes.find(received, 0, received.len(), "\n")
+    if end == received.len() { return .None }
+    let line = std.text.from_utf8_lossy(received.view_of()[0..end])
+    received.consume(end + 1)
+    .Some(line)
+}
+
+priv fn understand(line: str, options: ServerOptions) -> Asked {
+    if line.trim().is_empty() { return .Nothing }
+    let incoming = jsonrpc.parse_incoming(line) catch { jsonrpc.Error { .. } => return .Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.parse_error())) }
+    match incoming {
+        .Single(.Request(request)) => asked_by(request, options) catch { wrong => .Answer(refused(request.id, wrong)) },
+        .Single(.Notification(note)) => {
+            if note.method != "notifications/cancelled" { return .Nothing }
+            let cancelled: CancelledParams = note.decode_params() catch { jsonrpc.RpcError { .. } => return .Nothing }
+            .Cancel(cancelled.request)
+        }
+        .Single(.Invalid { id, error }) => .Answer(refused(id, error)),
+        // The protocol has no batches.
+        .Batch(_) => .Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.invalid_request())),
+    }
+}
+
+priv fn asked_by(request: jsonrpc.Request, options: ServerOptions) -> Asked fails { jsonrpc.RpcError } {
+    let params: RequestParams = if request.params.is_some() { request.decode_params()? } else { RequestParams { meta: .None, older_version: .None } }
+    let version = params.meta.and_then({ move meta => meta.version })
+    if version is .Some(requested) && requested != MCP_VERSION {
+        fail jsonrpc.RpcError.with_data(ERR_UNSUPPORTED_VERSION, "Unsupported protocol version", SupportedVersions { supported: [MCP_VERSION], requested })
+    }
+    let id = request.id.clone()
+    match request.method {
+        "server/discover" => .Answer(jsonrpc.Response.ok(id, Discovered { instructions: instructions_for(options) })),
+        "initialize" => {
+            let wanted = params.older_version ?? ""
+            let known = [version.clone() for version in OLDER_MCP_VERSIONS if version == wanted]
+            let protocol_version = known.pop() ?? OLDER_MCP_VERSIONS[0].clone()
+            .Answer(jsonrpc.Response.ok(id, Initialized { protocol_version, instructions: instructions_for(options) }))
+        }
+        "ping" => .Answer(jsonrpc.Response.ok(id, NoSettings {})),
+        "tools/list" => .Answer(jsonrpc.Response.ok(id, ToolList { tools: tools_for(options) })),
+        "tools/call" => {
+            // The model reads the answer of a tool, but not every client shows it an error of the protocol.
+            let wish = wish_of(request.decode_params()?, options) catch {
+                Unfulfilled { reason } => return .Answer(jsonrpc.Response.ok(id, failure(reason))),
+                _ => ?,
+            }
+            .Call(Call { id, wish })
+        }
+        _ => fail jsonrpc.RpcError.method_not_found_name(request.method),
+    }
+}
+
+priv fn refused(id: jsonrpc.Id, error: jsonrpc.RpcError) -> jsonrpc.Response { jsonrpc.Response.err(id.clone(), error.clone()) }
+
+/// Does what the client asked for and answers, unless the client no longer waits for it.
+priv fn answer_next(
+    waiting: std.sync.Channel<Call>, options: ServerOptions, state: std.sync.Mutex<CallState>, making: std.sync.Mutex<()>,
+    output: std.sync.Mutex<()>,
+)
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+{
+    let Call { id, wish } = waiting.recv() catch { std.sync.ChannelClosed => return }
+    let result = try { fulfil(wish, id, options, state, making)? } catch {
+        Unfulfilled { reason } => failure(reason),
+        std.sys.IoError { kind, path } => failure(system_trouble(kind, path).text()),
+    }
+    let is_wanted = !is_unwanted(state, id)
+    state.with { mut now =>
+        now.running = [other.clone() for other in now.running if other != id]
+        now.cancelled = [other.clone() for other in now.cancelled if other != id]
+    }
+    if is_wanted { send(output, jsonrpc.Response.ok(id.clone(), result)) }
+}
+
+priv fn fulfil(
+    wish: ToolWish, id: jsonrpc.Id, options: ServerOptions, state: std.sync.Mutex<CallState>, making: std.sync.Mutex<()>,
+) -> ToolResult
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Unfulfilled, std.sys.IoError }
+{
+    let folder = options.project ?? "."
+    if !is_there(folder) { fail Unfulfilled { reason: "The project $folder is gone. The user has to connect this server to another folder." } }
+    if wish.tool is .Create { return result(ready(make_sandbox(id, folder, options, state)?), false) }
+
+    let is_new = false
+    let earlier: Vec<Description> = []
+    // Two first commands at once share one sandbox.
+    let box = making.with { mut _held =>
+        // The user may have accepted or discarded some meanwhile.
+        let made = if options.read_only { sandboxes_here(state, .All)? } else { [box.clone() for box in state.with({ now => now.made.clone() }) if std.sys.Fs.exists(box.project)?] }
+        if options.read_only && made.is_empty() { fail Unfulfilled { reason: "There is no sandbox of this project." } }
+        let is_known = wish.sandbox is .Some(named) && made.any() { box => box.id == named }
+        if !is_known && (made.is_empty() || wish.sandbox.is_some()) { earlier = [box.clone() for box in sandboxes_here(state, .OfAgents)? if !(made.any() { own => own.id == box.id })] }
+        let box = chosen(made, earlier, wish)? ?? {
+            is_new = true
+            make_sandbox(id, folder, options, state)?
+        }
+        // An earlier one that the client named belongs to it from now on. The others stay as they are, because a create can
+        // have added one meanwhile.
+        state.with { mut now => if !(now.made.any() { own => own.id == box.id }) { now.made.push(box.clone()) } }
+        box
+    }
+    let read = state.with { now => now.read.get_cloned(box.id) }
+    let outcome = if wish.tool.call(box.id, options, read) is .Some(call) { run_purgatory(call, folder, { => is_unwanted(state, id) })? } else {
+        // One after the other, because two edits of a file at once would lose one of them.
+        making.with { mut _held =>
+            // The client may have given up while this waited for its turn.
+            if is_unwanted(state, id) { fail Unfulfilled { reason: "Nobody waits for it any more." } }
+            file_outcome(box, wish.tool, state)?
+        }
+    }
+    if wish.tool is .Diff && outcome.status == 0 && (try outcome.output.find("\n")).ok() is .Some(end) && end == 64 && std.enc.is_lower_hex(outcome.output[0..end]) {
+        let digest = outcome.output[0..end].clone()
+        outcome.output = outcome.output[end + 1..outcome.output.len()].clone()
+        // A list tells no content. The digest of a part doesn't stand for the rest, so Purgatory puts the parts together.
+        if wish.tool is .Diff { paths, only_list: false } {
+            state.with { mut now => if paths.is_empty() { now.read.insert(box.id.clone(), digest) } else { let _ = now.read.remove(box.id) } }
+        }
+    }
+    // What is left was read, too, but it has another digest.
+    if wish.tool is .Accept && outcome.status == 0 { state.with { mut now => { let _ = now.read.remove(box.id) } } }
+    if wish.tool is .Discard && outcome.status == 0 { state.with { mut now => now.made = [other.clone() for other in now.made if other.id != box.id] } }
+    let text = if wish.tool is .File {
+        // Every space of a file counts.
+        outcome.output.clone()
+    } else if outcome.output.trim().is_empty() { "[No output.]" } else { outcome.output.clone() }
+    if outcome.status != 0 { text.push("\n[Exit status ${outcome.status}]") }
+    if wish.tool is .Run && ((try read_record(std.path.parent(box.project) ?? "")).ok() is .Some(known) && known.ends_leftovers()?) { text.push("\n[$ABOUT_LEFTOVERS]") }
+    if is_new { text.push("\n[${ready(box)}${mention(earlier)}]") }
+    result(text, outcome.status != 0)
+}
+
+priv fn file_outcome(box: Description, tool: Tool, state: std.sync.Mutex<CallState>) -> CallOutcome
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Unfulfilled, std.sys.IoError }
+{
+    let .File { path, work } = tool else { fail Unfulfilled { reason: "This tool does nothing with a file." } }
+    let home = std.sys.Fs.resolve(state.with({ now => now.home.clone() }))?
+    let known = (try read_record(std.path.parent(box.project) ?? "")).ok() ?? fail Unfulfilled { reason: "The sandbox ${box.id} is gone." }
+    let output = work_on_file(known, home, path, work) catch {
+        Unfulfilled { reason } => fail Unfulfilled { reason },
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        e => fail Unfulfilled { reason: e.trouble().text() },
+    }
+    CallOutcome { status: 0, output }
+}
+
+priv fn make_sandbox(id: jsonrpc.Id, folder: str, options: ServerOptions, state: std.sync.Mutex<CallState>) -> Description
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Unfulfilled, std.sys.IoError }
+{
+    let made = run_purgatory(create_call(options), folder, { => is_unwanted(state, id) })?
+    if made.status != 0 { fail Unfulfilled { reason: made.output.clone() } }
+    let (original, home) = state.with { now => (now.original.clone(), now.home.clone()) }
+    let purgatory = purgatory_folder(std.sys.Fs.resolve(home)?)?
+    // A warning can stand beside it, with a name in it that a command chose. So only the id counts.
+    let found: Vec<Description> = []
+    for line in made.output.lines() {
+        let .Some(Description { id: own, .. }) = (try std.json.decode<Description>(line)).ok() else { continue }
+        if is_id(own) && (try read_record("$purgatory/$own")).ok() is .Some(known) && known.original == original { found.push(known.described()) }
+    }
+    let box = found.pop() ?? fail Unfulfilled { reason: made.output.clone() }
+    std.sys.Fs.write_atomic(agent_mark(box.project), "")?
+    state.with { mut now => now.made.push(box.clone()) }
+    box
+}
+
+/// The file that tells the sandboxes of agents from those of the user.
+priv fn agent_mark(project: str) -> str { "${std.path.parent(project) ?? project}/agent" }
+
+/// Whose sandboxes a client gets to see. One that only reads can do no harm in those of the user. Any other one is
+/// started again before it may reach another host, and then goes on in one that an agent made.
+@derive(Eq, Copy)
+priv enum Makers { All, OfAgents }
+
+/// The sandboxes of this project.
+priv fn sandboxes_here(state: std.sync.Mutex<CallState>, makers: Makers) -> Vec<Description>
+    needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let (original, home) = state.with { now => (now.original.clone(), now.home.clone()) }
+    let found: Vec<Description> = []
+    for box in list_sandboxes(std.sys.Fs.resolve(home)?)? {
+        if box.original == original && (makers is .All || std.sys.Fs.exists(agent_mark(box.project()))?) { found.push(box.described()) }
+    }
+    found
+}
+
+/// A sentence about sandboxes of earlier sessions, or nothing.
+priv fn mention(earlier: Vec<Description>) -> str {
+    if earlier.is_empty() { return "" }
+    let ids = std.text.join([box.id.clone() for box in earlier], ", ")
+    ". Earlier sessions left $ids. To go on in one of them, pass its id as sandbox"
+}
+
+/// The sandbox that the wish is for. None when it needs a new one.
+priv fn chosen(made: Vec<Description>, earlier: Vec<Description>, wish: ToolWish) -> Option<Description> fails { Unfulfilled } {
+    let ids = std.text.join([box.id.clone() for box in made], ", ")
+    if wish.sandbox is .Some(id) {
+        let named = [box.clone() for box in made if box.id == id]
+        named.append_move([box.clone() for box in earlier if box.id == id])
+        let others = if made.is_empty() { "Leave the id out, and run makes one${mention(earlier)}." } else { "There ${if made.len() == 1 { "is" } else { "are" }} $ids." }
+        return .Some(named.pop() ?? fail Unfulfilled { reason: "This server has no sandbox $id. It may be accepted or discarded already. $others" })
+    }
+    if made.len() > 1 { fail Unfulfilled { reason: "There are several sandboxes, so say which one: $ids" } }
+    if made.is_empty() && !(wish.tool is .Run | .File) { fail Unfulfilled { reason: "There is no sandbox yet. Call run first${mention(earlier)}." } }
+    made.get_cloned(0)
+}
+
+priv fn ready(box: Description) -> str { "Sandbox ${box.id} is ready. The copy of the project is ${box.project}" }
+
+priv fn result(text: str, is_error: bool) -> ToolResult { ToolResult { content: [TextContent { text: text.clone() }], is_error } }
+
+priv fn failure(text: str) -> ToolResult { result(text, true) }
+
+priv fn is_unwanted(state: std.sync.Mutex<CallState>, id: jsonrpc.Id) -> bool {
+    state.with({ now => now.is_over || now.cancelled.contains(id) })
+}
+
+/// One line per message, whole even when several calls end at once. A client that is gone reads nothing.
+priv fn send(output: std.sync.Mutex<()>, response: jsonrpc.Response) needs { std.sys.Stdio } {
+    let line = jsonrpc.encode_response(response) catch { jsonrpc.Error { .. } => return }
+    output.with { mut _held => std.sys.Stdio.write_out("$line\n") ?? () }
+}

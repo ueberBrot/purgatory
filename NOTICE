@@ -1,0 +1,12 @@
+Purgatory
+Copyright 2026 Maurice de Bruyn
+
+The system rules for the macOS sandbox follow @anthropic-ai/sandbox-runtime, and were changed and rewritten in Blood.
+Copyright 2025 Anthropic
+Licensed under the Apache License, Version 2.0
+https://github.com/anthropics/sandbox-runtime
+
+The program contains parts of Blood and its packages. The folder licenses/blood holds their licenses.
+Copyright (c) 2026 Anomaly
+Licensed under the MIT License
+https://github.com/anomalyco/blood

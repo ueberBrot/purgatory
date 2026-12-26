@@ -1,0 +1,369 @@
+namespace purgatory
+
+/// Shows the sandboxes until the user quits.
+priv fn show_dashboard(home: str, look: Look) needs { Machine } fails { Error } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { fail .NoTerminal }
+    let wakes = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wakes)
+    let messages = std.sync.Channel.new<Message>(0)
+    defer std.sync.Channel.release(move messages)
+    let wishes = std.sync.Channel.new<Wish>(0)
+    defer std.sync.Channel.release(move wishes)
+    let here = real_folder(".") ?? ""
+    let dashboard = Dashboard { home: home.clone(), here, look }
+    let status = scope {
+        let waker = wakes.waker()
+        let reading = fork { answer_wishes(Reader { home: home.clone() }, wishes, messages, waker) }
+        let status = run_dashboard(mut dashboard, wakes, wishes, messages)
+        // An accept that began still ends.
+        std.sync.Channel.close(wishes)
+        std.tasks.Task.join_ok(move reading)
+        status
+    }
+    if status != 0 { fail .NoTerminal }
+}
+
+priv fn run_dashboard(
+    mut dashboard: Dashboard, wakes: terminal.WakeChannel, wishes: std.sync.Channel<Wish>,
+    messages: std.sync.Channel<Message>,
+) -> i32 needs { Machine } {
+    let config = tui.RunConfig { title: "Purgatory" }
+    let runtime = tui.Runtime.new<Message>(80, 24, .Dark, terminal.caps_from_env(), config)
+    runtime.set_ground_follow(true)
+    tui.run(mut runtime, mut dashboard, config, wakes, messages,
+        |mut shown, mut v| {
+            shown.fit(v.width().to_u64(), v.height().to_u64(), v.width_method)
+            if shown.asked.is_none() && shown.wish() is .Some(wish) {
+                shown.asked = .Some(wish.clone())
+                let _ = wishes.try_send(wish)
+            }
+            draw_dashboard(mut v, shown)
+        },
+        |mut shown, move message| if shown.hear(message) { tui.Action.Redraw } else { tui.Action.Quit },
+        |mut shown, event, _bytes| shown.answer_event(event))
+}
+
+priv fn Dashboard.answer_event(mut dashboard: Dashboard, event: terminal.Event) -> tui.Action {
+    match event {
+        .Key { code, mods, kind, .. } if kind != terminal.KEY_RELEASE && mods & terminal.MOD_CTRL == 0 => {
+            if dashboard.press(key_for(code, mods & terminal.MOD_SHIFT != 0)) { .Redraw } else { .Quit }
+        }
+        .Mouse { kind, col, row, .. } if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN => {
+            dashboard.turn_wheel(kind == terminal.MOUSE_SCROLL_DOWN, col.to_u64(), row.to_u64())
+            .Redraw
+        }
+        .Background => {
+            dashboard.ground = .Told
+            .Redraw
+        }
+        // Every terminal answers this one, and it is asked last.
+        .DeviceAttrs if dashboard.ground is .Unknown => {
+            dashboard.ground = .Silent
+            .Redraw
+        }
+        _ => .None,
+    }
+}
+
+priv fn key_for(code: u32, is_shifted: bool) -> Key {
+    if code == terminal.KEY_UP { return .Up }
+    if code == terminal.KEY_DOWN { return .Down }
+    if code == terminal.KEY_LEFT { return .Left }
+    if code == terminal.KEY_RIGHT { return .Right }
+    if code == terminal.KEY_PAGE_UP { return .PageUp }
+    if code == terminal.KEY_PAGE_DOWN { return .PageDown }
+    if code == terminal.KEY_HOME { return .Top }
+    if code == terminal.KEY_END { return .Bottom }
+    if code == terminal.KEY_TAB { return if is_shifted { .PreviousPane } else { .NextPane } }
+    if code == terminal.KEY_ENTER { return .Enter }
+    if code == terminal.KEY_ESCAPE { return .Escape }
+    match code {
+        'k' => .Up,
+        'j' => .Down,
+        'h' => .Left,
+        'l' => .Right,
+        'g' => .Top,
+        'G' => .Bottom,
+        ' ' => .PageDown,
+        'n' => .NextFile,
+        'p' => .PreviousFile,
+        'o' => .Log,
+        'a' => .Accept,
+        'f' => .AcceptFile,
+        'b' => .AcceptBranch,
+        'd' => .Discard,
+        'r' => .Refresh,
+        'y' => .Yes,
+        '?' => .Help,
+        'q' => .Quit,
+        _ => .Other,
+    }
+}
+
+const WHEEL_ROWS: u64 = 3
+
+/// Scrolls the pane under the pointer, whichever has the focus.
+pub fn Dashboard.turn_wheel(mut dashboard: Dashboard, is_down: bool, col: u64, row: u64) {
+    match dashboard.window {
+        .None => {},
+        .Help(_) | .Failed => {
+            let _ = dashboard.press(if is_down { .Down } else { .Up })
+            return
+        }
+        _ => return,
+    }
+    let .Some(pane) = dashboard.layout().pane_at(col, row) else { return }
+    let .Some(entry) = dashboard.chosen() else { return }
+    let top = match pane {
+        .Sandboxes => dashboard.at.top,
+        .Files => entry.at.top,
+        .Diff => entry.diff_top,
+        .Log => dashboard.log.top,
+    }
+    let step = if pane is .Sandboxes { 1 } else { WHEEL_ROWS }
+    dashboard.scroll_to(pane, if is_down { top + step } else { top.saturating_sub(step) })
+}
+
+/// The panes, what just happened, the keys, and a window over them if there is one.
+priv fn draw_dashboard(mut v: tui.View<Message>, dashboard: Dashboard) {
+    let theme = dashboard.look.theme_on(v.theme())
+    // On a light terminal that doesn't tell its background, the light letters would be hard to read.
+    let ground = if dashboard.look is .Blood { theme.base } else if dashboard.ground is .Silent { tui.Theme.dark(theme.depth).base } else { tui.Color {} }
+    v.with_theme(if dashboard.window is .None { theme.clone() } else { faded(theme) }) { v =>
+        v.col(width: .Fill, height: .Fill, background: ground) { v => draw_panes(mut v, dashboard) }
+    }
+    draw_window(mut v, dashboard, Colors.of(theme))
+}
+
+priv fn draw_panes(mut v: tui.View<Message>, dashboard: Dashboard) {
+    let colors = Colors.of(v.theme())
+    let layout = dashboard.layout()
+    v.row(width: .Fill, height: .Fill) { v =>
+        if dashboard.entries.is_empty() { draw_welcome(mut v, dashboard, colors) } else {
+            if layout.sandboxes.h > 0 { draw_sandboxes(mut v, dashboard, layout, colors) }
+            v.col(width: .Fill, height: .Fill) { v =>
+                if layout.files.h > 0 { draw_files(mut v, dashboard, layout, colors) }
+                if layout.diff.h > 0 { draw_diff(mut v, dashboard, layout, colors) }
+                if layout.log.h > 0 { draw_log(mut v, dashboard, layout, colors) }
+            }
+        }
+    }
+    if !dashboard.note.is_empty() {
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1) { v =>
+            let plain = written(colors.theme.text)
+            v.text("•", tui.TextOptions { bold: true, ..written(colors.accent) })
+            v.text_untrusted(dashboard.note, tui.TextOptions { width: .Fill, cut: .Middle, ..plain })
+        }
+    }
+    draw_hints(mut v, hints_of(dashboard), colors)
+}
+
+/// A pane with its title in the frame. `at_end` stands at the right of the title.
+@inline
+priv fn draw_pane(
+    mut v: tui.View<Message>, area: ui.tokens.Area, layout: Layout, colors: Colors, has_focus: bool, title: str,
+    at_end: str, body: (mut tui.View<Message>) -> (),
+) {
+    let ink = if has_focus { colors.focus } else { colors.theme.faint.foreground }
+    let title_ink = if has_focus { colors.accent } else { colors.theme.quiet }
+    // Without colours, a thick frame shows the focus.
+    let focused: tui.Border = if colors.theme.depth is .Mono { .Thick } else { .Rounded }
+    let line: tui.Border = if !layout.is_framed { .None } else if has_focus { focused } else { .Rounded }
+    let inside: u8 = if layout.is_framed { 1 } else { 0 }
+    v.box(width: .fixed(area.w), height: .fixed(area.h), clip: true) { v =>
+        v.col(width: .Fill, height: .Fill, border: line, border_color: ink, padding: .x(inside), clip: true) { v =>
+            body(mut v)
+        }
+        if layout.is_framed {
+            v.row(width: .Fill, height: .fixed(1), padding: .x(2)) { v =>
+                let free = area.w.to_u64().saturating_sub(at_end.len() + 10)
+                let name = ui.tokens.fit_with(title, free, .Middle, v.width_method)
+                v.text_untrusted(" $name ", tui.TextOptions { bold: has_focus, ..written(title_ink) })
+                v.spacer(.Fill, .fixed(1))
+                if !at_end.is_empty() { v.text(" $at_end ", written(colors.theme.quiet)) }
+            }
+        }
+    }
+}
+
+/// "3 of 12", or nothing when all of it is on the screen.
+priv fn position(first: u64, page: u64, count: u64) -> str {
+    if count <= page { "" } else { "${first + 1}–${std.num.min(first + page, count)} of $count" }
+}
+
+priv fn draw_sandboxes(mut v: tui.View<Message>, dashboard: Dashboard, layout: Layout, colors: Colors) {
+    let page = layout.rows_in(.Sandboxes)
+    let count = dashboard.entries.len()
+    let has_focus = dashboard.focus is .Sandboxes
+    // Beside the frame, the marker and the spaces.
+    let width = layout.sandboxes.w.to_u64().saturating_sub(if layout.is_framed { 7 } else { 3 })
+    let at_end = position(dashboard.at.top, page, count)
+    let title = tui.TextOptions { width: .Fill, cut: .Middle, bold: true, ..written(colors.theme.text) }
+    draw_pane(mut v, layout.sandboxes, layout, colors, has_focus, "Sandboxes", at_end) { v =>
+        for i in dashboard.at.top..std.num.min(dashboard.at.top + page, count) {
+            let entry = dashboard.entries[i]
+            let is_chosen = i == dashboard.at.chosen
+            v.row(width: .Fill, height: .fixed(2), background: row_ground(colors, is_chosen), gap: 1) { v =>
+                draw_marker(mut v, colors, is_chosen, has_focus, 2)
+                v.col(width: .Fill, height: .Fill, padding: .{ right: 1 }) { v =>
+                    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+                        v.text_untrusted(project_name(entry.box), title)
+                        if entry.review is .Some(review) { draw_total(mut v, Total.of(review), colors) }
+                    }
+                    draw_state_of(mut v, entry, dashboard, width, colors)
+                }
+            }
+            v.on_click(.ChooseSandbox { at: i })
+            if layout.sandbox_rows == 3 { v.spacer(.Fill, .fixed(1)) }
+        }
+    }
+}
+
+/// The age, the short id and the status.
+priv fn draw_state_of(mut v: tui.View<Message>, entry: Entry, dashboard: Dashboard, width: u64, colors: Colors) {
+    let status = entry.status()
+    let state = "${status.mark()} ${status.word()}"
+    let free = width.saturating_sub(ui.tokens.str_width_with(state, .Unicode) + 1)
+    v.row(width: .Fill, height: .fixed(1), gap: 1) { v =>
+        let origin = origin_of(entry.box, dashboard.now, free)
+        v.text_untrusted(origin, tui.TextOptions { width: .Fill, ..written(colors.theme.quiet) })
+        v.text(state, written(colors.of_status(status)))
+    }
+}
+
+priv fn row_ground(colors: Colors, is_chosen: bool) -> tui.Color {
+    if is_chosen { colors.theme.selected } else { tui.Color {} }
+}
+
+/// The bar beside the chosen row. It also shows on a terminal without colours.
+priv fn draw_marker(mut v: tui.View<Message>, colors: Colors, is_chosen: bool, has_focus: bool, rows: u64) {
+    let ink = pen(if has_focus { colors.focus } else { colors.theme.faint.foreground })
+    v.col(width: .fixed(1), height: .fixed(rows.to_u16())) { v =>
+        for _ in 0..rows { v.text(if is_chosen { "▌" } else { " " }, written(ink)) }
+    }
+}
+
+/// "~2 +1 -1"
+priv fn draw_total(mut v: tui.View<Message>, total: Total, colors: Colors) {
+    v.row(height: .fixed(1), gap: 1) { v =>
+        if total.changed > 0 { v.text("~${total.changed}", written(colors.accent)) }
+        if total.added > 0 { v.text("+${total.added}", written(colors.theme.ok)) }
+        if total.deleted > 0 { v.text("-${total.deleted}", written(colors.theme.danger)) }
+    }
+}
+
+priv fn draw_files(mut v: tui.View<Message>, dashboard: Dashboard, layout: Layout, colors: Colors) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    let page = layout.rows_in(.Files)
+    let has_focus = dashboard.focus is .Files
+    let at_end = position(entry.at.top, page, entry.files.len())
+    draw_pane(mut v, layout.files, layout, colors, has_focus, "Changes", at_end) { v =>
+        v.col(width: .Fill, padding: .{ left: HEADER_INDENT.to_u8(), right: 1 }) { v =>
+            for line in layout.header { draw_header_line(mut v, line, entry.status(), colors) }
+        }
+        for i in entry.at.top..std.num.min(entry.at.top + page, entry.files.len()) {
+            let file = entry.files[i]
+            let is_chosen = i == entry.at.chosen
+            let ground = row_ground(colors, is_chosen)
+            v.row(width: .Fill, height: .fixed(1), background: ground, gap: 1, padding: .{ right: 1 }) { v =>
+                draw_marker(mut v, colors, is_chosen, has_focus, 1)
+                draw_file(mut v, file, entry.counts.get_view(file.path), layout.files.w.to_u64(), colors)
+            }
+            v.on_click(.ChooseFile { at: i })
+        }
+    }
+}
+
+priv fn draw_header_line(mut v: tui.View<Message>, line: HeaderLine, status: Status, colors: Colors) {
+    let plain = tui.TextOptions { width: .Fill, ..written(colors.theme.text) }
+    match line.kind {
+        .Project => v.text_untrusted(line.text, tui.TextOptions { cut: .Middle, bold: true, ..plain }),
+        .Status => v.row(width: .Fill, height: .fixed(1)) { v =>
+            v.text(line.text, written(colors.of_status(status)))
+            v.text_untrusted(line.more, tui.TextOptions { width: .Fill, ..written(colors.theme.quiet) })
+        },
+        .Notice => v.text_untrusted(line.text, plain),
+    }
+}
+
+/// The cells of a file's row that its path leaves for the frame, the marker, the letter and the counts.
+const NOT_THE_PATH: u64 = 22
+
+/// The letter, the path, a note, and how many lines came and went.
+priv fn draw_file(mut v: tui.View<Message>, file: FileRow, counts: Option<view FileDiff>, width: u64, colors: Colors) {
+    let letter = if file.change is .Some(change) { change.letter() } else if file.refuses { "!" } else { "–" }
+    let note = if file.note.is_empty() && counts is .Some(known) { known.note.clone() } else { file.note.clone() }
+    v.text(letter, tui.TextOptions { bold: true, ..written(colors.of_letter(letter)) })
+    // The note goes before the path is cut to nothing.
+    let free = width.saturating_sub(NOT_THE_PATH + if note.is_empty() { 0 } else { note.len() + 1 })
+    let path = ui.tokens.fit_with(shown_path(file.path), std.num.max(free, 12), .Middle, v.width_method)
+    let name_at = path.len()
+    while name_at > 0 && path.byte(name_at - 1) != '/' { name_at -= 1 }
+    v.row(height: .fixed(1)) { v =>
+        v.text_untrusted(path[0..name_at], written(colors.theme.quiet))
+        v.text_untrusted(path[name_at..path.len()], written(colors.theme.text))
+    }
+    let note_ink = if file.refuses { colors.theme.warn } else { colors.theme.quiet }
+    v.text_untrusted(note, tui.TextOptions { width: .Fill, ..written(note_ink) })
+    if counts is .Some(known) {
+        if known.added > 0 { v.text("+${known.added}", written(colors.theme.ok)) }
+        if known.removed > 0 { v.text("-${known.removed}", written(colors.theme.danger)) }
+    }
+}
+
+priv fn draw_diff(mut v: tui.View<Message>, dashboard: Dashboard, layout: Layout, colors: Colors) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    let .Some(file) = entry.file() else { return }
+    let page = layout.rows_in(.Diff)
+    let rows = dashboard.diff_rows.len()
+    let has_focus = dashboard.focus is .Diff
+    let at_end = position(entry.diff_top, page, rows)
+    draw_pane(mut v, layout.diff, layout, colors, has_focus, shown_path(file.path), at_end) { v =>
+        if entry.diff() is .Some(diff) {
+            let digits = digits_in(diff)
+            for i in entry.diff_top..std.num.min(entry.diff_top + page, rows) {
+                draw_diff_row(mut v, diff.lines[dashboard.diff_rows[i].line], dashboard.diff_rows[i], digits, colors)
+            }
+        } else if file.change.is_none() {
+            v.row(width: .Fill, padding: .{ left: HEADER_INDENT.to_u8(), right: 1 }) { v =>
+                v.text(file.about, tui.TextOptions { width: .Fill, wrap: true, ..written(colors.theme.quiet) })
+            }
+        }
+    }
+    v.on_click(.Focus { pane: .Diff })
+}
+
+priv fn draw_diff_row(mut v: tui.View<Message>, line: DiffLine, row: DiffRow, digits: u64, colors: Colors) {
+    let faint = written(colors.theme.faint)
+    let (sign, ink, tint) = match line.kind {
+        .Added => ("+", colors.theme.ok, colors.added),
+        .Removed => ("-", colors.theme.danger, colors.removed),
+        _ => (" ", colors.theme.text, Tint {}),
+    }
+    let text: view str = line.text[row.from..row.to]
+    match line.kind {
+        .Remark => v.text_untrusted("  $text", tui.TextOptions { width: .Fill, ..written(colors.theme.quiet) }),
+        .Gap => v.text("${std.text.repeat(" ", digits - 1)}⋯  $text", tui.TextOptions { width: .Fill, ..faint }),
+        _ => v.row(width: .Fill, height: .fixed(1), background: tint.line) { v =>
+            let is_first = row.from == 0
+            let numbers = "${number(line.old, digits, is_first)} ${number(line.new, digits, is_first)} "
+            // On a tint, the faint ones would be hard to read.
+            v.text(numbers, if line.kind is .Same { faint } else { written(colors.theme.quiet) })
+            v.text(if is_first { "$sign " } else { "  " }, tui.TextOptions { bold: true, ..written(ink) })
+            // The part that differs may begin or end in another row.
+            let from = std.num.clamp(line.from, row.from, row.to)
+            let to = std.num.clamp(line.to, row.from, row.to)
+            let plain = written(colors.theme.text)
+            let part = tui.TextOptions { background: tint.part, attributes: tint.part_attributes, ..plain }
+            v.text_untrusted(line.text[row.from..from], plain)
+            v.text_untrusted(line.text[from..to], part)
+            v.text_untrusted(line.text[to..row.to], plain)
+        },
+    }
+}
+
+priv fn number(line: u64, digits: u64, is_shown: bool) -> str {
+    let text = ""
+    std.text.push_pad_start(mut text, if line > 0 && is_shown { "$line" } else { "" }, digits, std.text.Char(' '))
+    text
+}

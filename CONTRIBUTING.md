@@ -1,0 +1,74 @@
+# Contribute to Purgatory
+
+## Layout
+
+- `src/`: Purgatory and its unit tests
+- `packages/`: the TypeScript package and per-platform binary packages
+- `scripts/`: packaging and version scripts
+- `e2e/`: end-to-end tests with real agents and [aimock](https://github.com/CopilotKit/aimock)
+- `bench/`: Docker comparison benchmark
+- `apps/site/`: Astro and Starlight website and docs
+- `.github/`: CI and release workflows
+
+## Build and test
+
+Install [Blood](https://github.com/anomalyco/blood) 0.0.24, [Vite+](https://viteplus.dev), and [Bun](https://bun.sh). On Linux, also install `bubblewrap`, `clang`, `lld`, and `netcat-openbsd`.
+
+The tasks are in `vite.config.ts`. Run them in the root of the repository:
+
+```sh
+vp install           # once
+vp run setup         # once, after vp install
+vp run build         # builds ./purgatory
+vp run check         # checks Purgatory, the TypeScript code, and the website
+vp run test          # runs both kinds of tests
+vp run test:blood    # only the tests of Purgatory itself
+vp run test:e2e      # only the end-to-end tests
+```
+
+`vp run` alone shows all tasks. What you write after the name of a task goes to its command, such as in `vp run test:e2e e2e/mcp.test.ts`.
+
+On Linux, build Purgatory first and pass it to the tests:
+
+```sh
+blood build purgatory.main -o ./purgatory
+PURGATORY_TESTED_PROGRAM=$PWD/purgatory vp run test:blood
+```
+
+End-to-end tests skip agents that are not installed. `vp run bench` needs `hyperfine` 2, Node.js 24, and Docker.
+
+If you update Blood, update `.github/blood-checksums.txt` and copy `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `UNICODE-LICENSE.txt` into `licenses/blood`.
+
+## Website
+
+```sh
+vp run site:dev        # shows it on http://localhost:4321, and updates it when you change a file
+vp run site:check
+vp run site:build
+vp run site:preview    # shows what the build made
+```
+
+Docs live in `apps/site/src/content/docs`, and screenshots in `apps/site/src/assets/screenshots`.
+
+## Packages and releases
+
+`vp run pack ARCHIVES TO` builds the npm packages from release archives. The folders in `packages/` are private, because only packed packages contain the program.
+
+For user-facing changes, run `vp exec changeset`. `GITHUB_TOKEN=$(gh auth token) vp run version` writes `CHANGELOG.md` and updates versions everywhere.
+
+Pushing a tag such as `v0.1.0` starts a release. Each step needs the one before it:
+
+1. CI builds and tests Purgatory for all systems.
+2. CI publishes the packages to npm.
+3. The release on GitHub appears with `purgatory-macos-arm64.tar.gz` (macOS 15), `purgatory-linux-arm64.tar.gz` (glibc 2.34), and `purgatory-linux-x86_64.tar.gz` (glibc 2.34 with AVX2). From now on, `install.sh` installs this version.
+4. The website goes online.
+
+If a step fails, run the failed jobs again. CI skips packages that are already on npm.
+
+For the first release, the secret `NPM_TOKEN` in the environment `npm` must hold an npm token that can publish without a second factor. After it, let npm trust the workflow, and delete the token:
+
+```sh
+for name in purgatory purgatory-darwin-arm64 purgatory-linux-arm64 purgatory-linux-x64; do
+  npm trust github "@ueberbrot/$name" --repo ueberBrot/purgatory --file ci.yml --env npm --allow-publish
+done
+```

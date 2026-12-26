@@ -1,0 +1,56 @@
+---
+import Gate from "./Gate.astro";
+
+import "./network.css";
+
+const host = "registry.npmjs.org";
+
+const answers = {
+  blocked: `$ purgatory run npm install
+purgatory: Blocked ${host}.
+   fix: To allow it: --allow npm`,
+  allowed: "$ purgatory run --allow npm npm install",
+};
+---
+
+<section class="part related" id="network">
+  <div>
+    <h2>The network starts closed</h2>
+    <p>
+      A command cannot reach any host or local port until you allow it. When
+      Purgatory blocks a host, it names the host and prints the option that
+      allows it. Pull the gate up to allow <code>{host}</code>.
+    </p>
+    <p>
+      With <code>--auth ssh</code>, git can fetch from the SSH remotes of your
+      project, and your keys stay outside the sandbox.{" "}
+      <code>--auth ssh-push</code> also lets it push new branches.
+    </p>
+    <p>
+      With <code>--listen 3000</code>, you can open a dev server from the
+      sandbox in your browser.
+    </p>
+    <div class="code turns" aria-live="polite">
+      {Object.entries(answers).map(([answer, text]) => (
+        <pre
+          data-net={answer}
+          hidden={answer !== "blocked"}
+        ><code>{text}</code></pre>
+      ))}
+    </div>
+  </div>
+  <div class="pull">
+    <Gate />
+    <div class="lift">
+      <p>
+        {host}: <span class="state">blocked</span>
+      </p>
+      <button class="stone" type="button">
+        <span data-act>Raise the gate</span>
+      </button>
+    </div>
+  </div>
+</section>
+<script>
+  import "./network.ts";
+</script>

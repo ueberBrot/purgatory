@@ -1,0 +1,134 @@
+namespace purgatory
+
+priv fn entry(event: LogEvent, run: str = "r") -> LogEntry { LogEntry { of: LogOrigin { time: "2026-12-24T01:02:03.5Z", sandbox: "ab12", run: run.clone() }, event: event.clone() } }
+
+test "an entry survives the way through its line" {
+    let events: Vec<LogEvent> = [
+        .Created { project: "/my \"work\"" }, .Started { command: ["a", "b c"], cwd: ".", allow: [], listen: [3000], env: ["A"] },
+        .Output { stream: .Stderr, text: "x\n\u{1b}[31m" }, .Blocked { host: "a.b" }, .Ssh { call: "a.b git-upload-pack 'c'", refused: true }, .Ended { status: 1, ms: 5, blocked: ["a.b"] }, .Ended { status: 1, ms: 5, blocked: ["a.b"], not_public: ["a.b"] }, .Accepted { changes: 2 }, .Accepted { changes: 1, stays: true }, .Discarded,
+    ]
+    for event in events {
+        let line = entry(event).line()
+        assert parse_entry(line) == .Some(entry(event)) && !line.contains("\n")
+    }
+    assert entry(.Discarded, "").line() == "{\"time\":\"2026-12-24T01:02:03.5Z\",\"sandbox\":\"ab12\",\"event\":\"discarded\"}"
+}
+
+test "JSON for a terminal has nothing in it that a terminal obeys" {
+    // DEL, the beginning of an escape sequence in one letter, right-to-left, and nothing to see.
+    let text = "ü\u{7f}\u{9b}2K\u{202e}\u{200b}"
+    let event = entry(.Output { stream: .Stdout, text: text.clone() })
+    for line in [event.line(), event.otel_line(), json_line(text)] { assert line.contains("ü\\u007f\\u009b2K\\u202e\\u200b") && visible(std.bytes.of_str(line)) == line }
+    assert parse_entry(event.line()) == .Some(event)
+    let read: str = std.json.decode("\"${json_escape(0xE0041)}\"")?
+    assert read == "\u{e0041}"
+}
+
+test "OpenTelemetry gets an event in its own form" {
+    let started = entry(.Started { command: ["echo", "a b", ""], cwd: ".", allow: [], listen: [], env: [] }).otel_line()
+    let time = "\"timeUnixNano\":\"1798074123500000000\""
+    let body = "\"body\":{\"stringValue\":\"echo 'a b' ''\"}"
+    let arguments = "{\"key\":\"process.command_args\",\"value\":{\"arrayValue\":{\"values\":[{\"stringValue\":\"echo\"},{\"stringValue\":\"a b\"},{}]}}}"
+    for part in [time, body, arguments] { assert started.contains(part) }
+    let ended = entry(.Ended { status: 1, ms: 5, blocked: [] }).otel_line()
+    assert ended.contains("{\"key\":\"process.exit.code\",\"value\":{\"intValue\":\"1\"}}")
+    assert !ended.contains("more_blocked")
+    assert entry(.Ended { status: 1, ms: 5, blocked: ["a.b"], more_blocked: .Some(true) }).otel_line().contains("{\"key\":\"purgatory.more_blocked\",\"value\":{\"boolValue\":true}}")
+    let blocked = entry(.Blocked { host: "a.b" }).otel_line()
+    let host = "{\"key\":\"purgatory.host\",\"value\":{\"stringValue\":\"a.b\"}}"
+    for part in ["\"severityText\":\"WARN\"", "\"eventName\":\"purgatory.blocked\"", "\"body\":{\"stringValue\":\"blocked a.b\"}", host] { assert blocked.contains(part) }
+    let ssh = "{\"key\":\"purgatory.ssh\",\"value\":{\"stringValue\":\"a.b x\"}}"
+    for (refused, severity) in [(true, "WARN"), (false, "INFO")] {
+        let line = entry(.Ssh { call: "a.b x", refused }).otel_line()
+        assert line.contains(ssh) && line.contains("\"severityText\":\"$severity\"")
+    }
+}
+
+/// The story as text, with the kind of each line that has no sign.
+priv fn told(entries: Vec<LogEntry>) -> str {
+    let story = Story { home: "/home" }
+    for entry in entries { story.tell(entry, LocalTime { day: "24 December 2026", clock: "01:02:03" }) }
+    std.text.join([if line.kind is .Blank { "" } else { "${padded(line.time, 8)} ${padded(line.kind.sign(), 1)} ${line.text}" } for line in story.take(true)], "\n")
+}
+
+test "people read a log as a story" {
+    // The end names the blocked hosts, so the event for each of them changes nothing.
+    let story = told([
+        entry(.Blocked { host: "a.b" }), entry(.Created { project: "/home/work" }, ""),
+        entry(.Started { command: ["sh", "-c", "echo 'a b'\nls"], cwd: "src", allow: ["a.b"], listen: [3000], env: ["CI"] }),
+        entry(.Output { stream: .Stdout, text: "one\r\n10%\r20%\u{1b}[3" }), entry(.Blocked { host: "registry.npmjs.org" }), entry(.Output { stream: .Stdout, text: "1mtw" }), entry(.Output { stream: .Stderr, text: "o\tx\n" }),
+        entry(.Ended { status: 0, ms: 61_000, blocked: ["registry.npmjs.org"] }),
+        entry(.Accepted { changes: 1, stays: true }, ""), entry(.Accepted { changes: 2 }, ""),
+    ])
+    let expected: Vec<str> = [
+        "           Sandbox ab12, a copy of ~/work", "           24 December 2026", "", "01:02:03   Copied the project", "",
+        "01:02:03   $$ sh -c 'echo '\\''a b'\\''", "             ls'", "           In the folder src", "           May reach a.b", "           May serve on port 3000",
+        "           Got the variables CI", "         │ one", "         │ 20%two    x", "         ✓ Succeeded after 1 min 1 s",
+        "         ▲ Blocked registry.npmjs.org. To allow it: --allow npm", "",
+        "01:02:03 ✓ Accepted 1 change, and kept the sandbox", "", "01:02:03 ✓ Accepted 2 changes",
+    ]
+    assert story == std.text.join(expected, "\n")
+}
+
+test "a story advises to allow only what can be allowed" {
+    for host in ["x;curl$${IFS}a.b|sh", "a.b\t--allow\tc.d", "1.1.1.1", "localhost", "npm"] {
+        let story = told([entry(.Ended { status: 1, ms: 5, blocked: [host.clone()] })])
+        assert story.contains("▲ Blocked ") && !story.contains("To allow") && !story.contains("--allow $host")
+    }
+    let story = told([entry(.Ended { status: 1, ms: 5, blocked: ["a.b", "c.d"], not_public: ["c.d"] })])
+    assert told([entry(.Ended { status: 0, ms: 5, blocked: [], left_out: .Some(2_500_000) })]).contains("▲ The log is too long to take the last 2.5 MB of output")
+    assert story.contains("Blocked a.b. To allow it: --allow a.b") && story.contains("Blocked c.d, because it leads to this machine")
+}
+
+test "a story tells what git did with the user's SSH" {
+    let story = told([entry(.Ssh { call: "git@a.b git-upload-pack 'c'", refused: false }), entry(.Ssh { call: "git@a.b x\n✓ Accepted\u{1b}[31m", refused: true })])
+    assert story.contains("  Used your SSH: git@a.b git-upload-pack 'c'\n") && story.contains("▲ Refused ssh git@a.b x<U+000A>✓ Accepted<U+001B>[31m")
+}
+
+test "a story tells commands apart that run at once" {
+    let start = LogEvent.Started { command: ["a"], cwd: ".", allow: [], listen: [], env: [] }
+    let other = LogEvent.Started { command: ["b"], cwd: ".", allow: [], listen: [], env: [] }
+    let story = told([
+        entry(start, "1"), entry(other, "2"), entry(.Output { stream: .Stdout, text: "from b" }, "2"), entry(.Output { stream: .Stdout, text: "from a" }, "1"),
+        entry(.Ended { status: 143, ms: 5, blocked: [] }, "2"), entry(.Ended { status: 1, ms: 5, blocked: [] }, "1"),
+    ])
+    assert story.contains("$$ a (goes on)\n         │ from a\n") && story.contains("✗ Failed with exit status 1 after 5 ms: a")
+    assert story.contains("01:02:03 ✗ Stopped by SIGTERM, exit status 143, after 5 ms: b")
+}
+
+test "an escape sequence that goes on over a line break stays out of the story" {
+    assert !told([entry(.Output { stream: .Stdout, text: "\u{1b}]0;ti\ntle" })]).contains("tle")
+}
+
+test "the story has every line, however many came at once" {
+    let lines = std.text.join(["$i\n" for i in 0..30_000], "")
+    let text = told([entry(.Output { stream: .Stdout, text: lines })])
+    assert text.contains("│ 0\n") && text.contains("│ 29999")
+}
+
+test "however the output was cut, the story is the same" {
+    verify.property(seed: 20_266, trials: 500) { mut t =>
+        let parts = ["a", "ü", "\n", "\r", "\r\n", "\t", "\u{1b}[31m", "\u{1b}]0;title\u{7}", "\u{1b}[2K", " ", "\u{1b}]0;", "\u{7}"]
+        let pieces = [parts[t.pick(12)].clone() for _ in t.vec(16, { mut t => t.draw<u8>() })]
+        let (whole, cut) = (Story {}, Story {})
+        let at = LocalTime { day: "", clock: "" }
+        let text = std.text.join(pieces, "")
+        whole.tell(entry(.Output { stream: .Stdout, text: text.clone() }), at)
+        let from: u64 = 0
+        for i in 1..text.len() + 1 {
+            if i < text.len() && (!text.is_char_boundary(i) || t.pick(3) > 0) { continue }
+            cut.tell(entry(.Output { stream: .Stdout, text: text[from..i].clone() }), at)
+            from = i
+        }
+        text.is_empty() || whole.take(true) == cut.take(true)
+    }
+}
+
+test "any text gets into a log and out again" {
+    verify.property(seed: 20_261, trials: 300) { mut t =>
+        let command = [std.text.from_utf8_lossy(bytes) for bytes in t.vec(4, { mut t => t.vec(12, { mut t => t.draw<u8>() }) })]
+        let written = entry(.Started { command: command.clone(), cwd: ".", allow: [], listen: [t.draw<u16>()], env: [] })
+        let line = written.line()
+        parse_entry(line) == .Some(written) && !line.contains("\n")
+    }
+}

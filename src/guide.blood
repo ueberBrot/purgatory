@@ -1,0 +1,292 @@
+namespace purgatory
+
+/// What `purgatory` alone prints, for people.
+const HELP: str = """
+    Purgatory runs a command, such as a coding agent, in a sandboxed copy of your project.
+    You review what it changed, and decide what comes back.
+
+    Start here
+      purgatory run npm test                    run in a new copy of this folder
+      purgatory run --allow claude claude       let a program reach its hosts
+      purgatory run --accept npm run format     accept the changes unseen if the command succeeds
+      purgatory ui [--theme blood]              review every sandbox: read, follow, accept, discard
+
+    Review
+      purgatory diff [ID] [PATH...] [--list]    what changed, as a patch or only as a list.
+                                                --json is for programs, with or without --list.
+                                                --digest also prints a digest of the changes on the first line
+      purgatory accept [ID] [PATH...]           copy the changes into the project. With paths, only those,
+                                                and the sandbox stays with the others.
+                                                --merge keeps what you changed there meanwhile.
+                                                --branch NAME brings the commits into this branch instead,
+                                                and leaves your files as they are.
+                                                --digest DIGEST accepts only what a diff with this digest showed.
+                                                Without it, only what 'purgatory diff' showed last, if it showed any
+      purgatory discard [ID...]                 delete sandboxes and their changes
+
+    Sandboxes step by step
+      purgatory create [--json]                 make a copy without running anything
+      purgatory exec ID [OPTION...] COMMAND     run one more command in it
+      purgatory list [--json]                   show all sandboxes
+
+    Look back
+      purgatory logs [ID] [--follow]            what ran, what was blocked, what you accepted, also in
+                                                sandboxes that are gone. Without an ID, all logs.
+                                                --follow goes on live, --json and --otel are for programs
+
+    Settings
+      purgatory config                          show them
+      purgatory config init [--json]            make a file for them: purgatory.blood, or purgatory.json
+
+    For agents
+      purgatory mcp add claude|codex|pi [OPTION...]   let the agent use sandboxes: run, review, accept, discard
+                                                      --read-only lets it only see files, changes and logs
+      purgatory mcp remove claude|codex|pi            undo that
+      purgatory mcp config [OPTION...]                print the settings for any other agent
+      purgatory guide                                 how to use Purgatory, written for agents
+
+    Options for run, exec and mcp
+      --allow HOST             a host it may reach: example.com, *.example.com, internet for all of them,
+                               or a group: claude, codex, github, npm, python, rust, go
+      --allow localhost:PORT   a local port it may reach. On macOS, localhost stands for every local port
+      --listen PORT            a port it may serve on, such as a dev server's
+      --env NAME[=VALUE]       a variable for it, with your own value if you give none
+      --auth codex             lend Codex your ChatGPT login, and allow its hosts
+      --auth ssh               let git fetch from the project's SSH remotes. Your keys stay outside
+      --auth ssh-push          also let it push new branches there
+      --cwd FOLDER             where it starts, relative to the project (not for mcp)
+      --project FOLDER         the project to copy (only for mcp)
+      --macos-certificates     let macOS check certificates, for programs that need it. Linux doesn't need this
+
+    Options for the log of a new sandbox, with run, create and mcp
+      --log, --no-log                 whether to log what happens in it
+      --log-output, --no-log-output   whether to log what the commands print, too. With exec, --no-log-output
+                                      keeps the output of this one command out of the log
+
+    Options for run and exec count for that one command. Give them again for the next one.
+
+    Without an ID, a command uses the only sandbox of the project that you are in.
+    A path is relative to the project, as 'purgatory diff --list' shows it. Put -- before one such as 'cafe' that
+    could be an ID.
+    """
+
+/// The lines of `HELP` about this command, or all of it when it says nothing about it.
+priv fn help_on(command: str) -> str {
+    let lines: Vec<str> = []
+    let is_about_it = false
+    for line in HELP.lines() {
+        // A line that begins further in goes on with the one before it.
+        if !line.starts_with("     ") { is_about_it = line == "  purgatory $command" || line.starts_with("  purgatory $command ") }
+        if is_about_it { lines.push(line.clone()) }
+    }
+    if lines.is_empty() { return HELP }
+    for part in HELP.split("\n\n") {
+        let commands: Vec<str> = if part.starts_with("Options for run, exec") { ["run", "exec", "mcp"] }
+            else if part.starts_with("Options for the log") { ["run", "exec", "create", "mcp"] }
+            else if part.starts_with("Options for run and exec count") { ["run", "exec"] }
+            else { [] }
+        if commands.contains(command) { lines.push("\n${part.trim()}") }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn name_and_version(ink: Ink) -> str { "${ink.paint(STRONG, "purgatory")} ${ink.paint(QUIET, VERSION)}" }
+
+/// Longer lines are hard to read, however wide the terminal is.
+const WIDEST_HELP: u64 = 107
+/// In less than that, what a command does goes below it, and not beside it.
+const NARROWEST_COLUMN: u64 = 36
+
+/// The help for a terminal with so many columns, or with 0 as it is.
+priv fn drawn_help(command: str, ink: Ink, terminal_cols: u64) -> str {
+    let help = help_on(command)
+    if terminal_cols == 0 { return "$help\n" }
+    let cols = std.num.min(terminal_cols, WIDEST_HELP)
+    let text = if help == HELP { "${name_and_version(ink)}\n${ink.paint(BAD, std.text.repeat("━", 5))}${ink.paint(QUIET, std.text.repeat("─", cols.saturating_sub(5)))}\n\n" } else { "" }
+    let lines = [line.clone() for line in help.lines()]
+    let at: u64 = 0
+    while at < lines.len() {
+        let line = lines[at]
+        at += 1
+        if line.starts_with("  ") {
+            let from = at
+            while at < lines.len() && lines[at].starts_with("     ") { at += 1 }
+            text.push(drawn_entry(line, lines.slice(from, at), ink, cols))
+        } else if at < lines.len() && lines[at].starts_with("  ") {
+            for row in wrapped(line, cols) { text.push("${ink.paint(STRONG, row)}\n") }
+        } else {
+            let words = line.clone()
+            while at < lines.len() && !line.is_empty() && !lines[at].is_empty() {
+                words.push(" ${lines[at]}")
+                at += 1
+            }
+            for row in wrapped(words, cols) { text.push("$row\n") }
+        }
+    }
+    text
+}
+
+/// A command or an option, and what it does.
+priv fn drawn_entry(line: str, more: Vec<str>, ink: Ink, cols: u64) -> str {
+    let entry = line.trim()
+    let end = entry.find("  ") ?? return "${ink.paint(ACCENT, line)}\n"
+    let about = entry[end..entry.len()].trim()
+    let beside = line.len() - about.len()
+    // Its options begin lines of their own.
+    let parts: Vec<str> = [about.clone()]
+    for next in more {
+        let words = next.trim()
+        if words.starts_with("--") { parts.push(words.clone()) } else { parts[parts.len() - 1].push(" $words") }
+    }
+    let is_beside = cols >= beside + NARROWEST_COLUMN
+    let indent = std.text.repeat(" ", if is_beside { beside } else { 6 })
+    let text = ""
+    if is_beside { text.push("  ${ink.paint(ACCENT, entry[0..end].clone())}${indent[end + 2..beside]}") } else {
+        for row in wrapped(entry[0..end], cols.saturating_sub(2)) { text.push("  ${ink.paint(ACCENT, row)}\n") }
+    }
+    let is_first = is_beside
+    for part in parts {
+        for row in wrapped(part, cols.saturating_sub(indent.len())) {
+            if !is_first { text.push(indent) }
+            is_first = false
+            let option: u64 = if row.starts_with("--") { row.find(" ") ?? row.len() } else { 0 }
+            text.push("${ink.paint(ACCENT, row[0..option].clone())}${row[option..row.len()]}\n")
+        }
+    }
+    text
+}
+
+/// What `purgatory guide` prints, for agents.
+const GUIDE: str = """
+    # Using Purgatory
+
+    Purgatory runs commands in a sandbox, on a copy of a project. The project itself never changes until the user accepts.
+    Use it for anything that you would not run on the user's files directly: installs, code generators, migrations,
+    untrusted scripts, risky refactorings.
+
+    ## The rules
+
+    1. Accepting changes the files of the user. If the user wants to review the changes first, leave it to them.
+    2. Never edit the project to get around the sandbox. Work in the copy.
+    3. When a host is blocked, tell the user which one and why you need it. Do not look for another way out.
+    4. Discard a sandbox that you made for yourself when nobody needs its changes.
+
+    ## With the command line
+
+        purgatory run npm test               # a new copy of the current folder, then the command
+        purgatory exec ID npm run build      # one more command in the same copy
+        purgatory diff ID --list             # which files changed
+        purgatory diff ID                    # the changes as a patch
+        purgatory diff ID src/a.ts docs      # only those in a file or a folder
+        purgatory diff ID --json             # one JSON object, also with what accept would refuse
+        purgatory discard ID                 # throw the copy away
+
+    `run` prints the id of the sandbox. Every `run` makes a new copy, so use `exec` to go on. For steps of your own,
+    `purgatory create --json` answers one line with `id`, `project` (the folder of the copy), `original`, `home` and `temp`.
+    `purgatory list --json` prints one such line per sandbox.
+
+    You can read and edit the files in the copy with your own tools, at the path in `project`. Mind the links there: a
+    command can make one that leads to a real file outside of the copy. The MCP tools below don't follow those.
+
+    Shell syntax needs a shell: `purgatory exec ID -- sh -c 'npm ci && npm test'`. Options of Purgatory come before the
+    command. Put `--` in front of a command that starts with a dash. `--allow`, `--env` and the others count for one
+    command only, so give them again with every `exec`.
+
+    ## With MCP
+
+    The tools `run`, `diff`, `logs`, `accept`, `create` and `discard` do the same. Begin with `run`: it makes a sandbox when
+    there is none, and goes on in it from then on. Use `create` only for a second sandbox beside the first, and then name
+    the sandbox in every call. The output is that of the command. `run` stops a command after 4 minutes, unless you set
+    `timeout_seconds`.
+
+    `read`, `write` and `edit` work on one file in the sandbox, and also make one when there is none. Give the path from the
+    top of the project. `edit` changes nothing unless `old_text` is in the file exactly once. Your own tools for files work
+    on the user's project instead.
+
+    If you have only `read`, `diff` and `logs`, the user lets you read, but not change anything.
+
+    ## Logs
+
+    `purgatory logs ID` shows which commands ran in a sandbox, how they ended and what was blocked, also after it was
+    accepted or discarded. `purgatory logs ID --json` prints one event per line. With `--follow` it goes on with what
+    happens next, until the sandbox is gone, so run that in the background. What the commands printed is
+    in there only if the user turned that on.
+
+    ## Network
+
+    A command has no network unless the user allowed the host. It works through `HTTPS_PROXY`, which
+    curl, git, npm, uv and Node's fetch use by themselves. Addresses with `http://` don't work. After a command, Purgatory names what it blocked:
+
+        purgatory: Blocked registry.npmjs.org.
+           fix: To allow it: --allow npm
+
+    On the command line, ask the user before you add an `--allow`. With MCP the user has to change the server, for
+    example with `purgatory mcp add claude --allow npm`, and then restart you. Note the id of your sandbox before that.
+    Afterwards, pass it as `sandbox` to `run` to go on where you were. A `run` without it begins with a new copy.
+
+    | --allow | reaches |
+    | --- | --- |
+    | example.com, *.example.com | this host, or every host below it |
+    | npm, python, rust, go | the registry for the packages of that language |
+    | github, claude, codex | the hosts of that service |
+    | internet | every public host |
+    | localhost:3000 | this port on the machine |
+    | localhost | on macOS, every port on the machine, also to serve on it |
+
+    `git fetch` and `git pull` from a remote like `git@github.com:me/project.git` need `--auth ssh`. It works only for the
+    remotes that the project itself has, without any `--allow`. With `--auth ssh-push`, you can also push new branches,
+    and push again to those that this sandbox made. Pushes to other branches, tags and deletions are refused. Do not look
+    for another way: tell the user, or leave them the commits with `purgatory accept ID --branch NAME`.
+
+    To serve something that the user can open, a command needs `--listen PORT`.
+
+    On macOS, `listen` and `connect` on localhost fail without that with "Operation not permitted" (EPERM), and Purgatory
+    cannot name the port. Tests that start servers on free ports need `--allow localhost`. Tell the user that this
+    also reaches their other local services, such as databases. When a program fails to check a certificate although its
+    host is allowed, it asks macOS to do that. Ask the user about `--macos-certificates`.
+
+    On Linux, a command has a localhost of its own. Servers and tests work there without any option, but a connection to a
+    service of the user is refused until its port is allowed.
+
+    ## What is different inside
+
+    - The home and temp folders are the sandbox's own and empty, so there are no logins and no global settings.
+    - Env files that git does not track, such as `.env`, are missing. Pass single values with `--env NAME=VALUE`.
+    - The original project, SSH keys and cloud logins are out of reach: "Operation not permitted" on macOS, "No such file
+      or directory" on Linux. There, the host's `/tmp` and `/run` are missing, too.
+    - Git works, with the user's name and email, but `.git` never comes back. Commits on the current branch arrive as
+      changed files, or as commits with `--branch`. What is only on another branch or in a stash stays behind, and `diff` lists it. Merge it into the
+      current branch before the end.
+    - `rustup` cannot install toolchains. The user has to do that outside.
+    - On macOS, a new `pip` fails to check certificates. Use `uv`, or pass `--env PIP_USE_DEPRECATED=legacy-certs`.
+    - On macOS, file watchers get no events. Let them poll, for example with `CHOKIDAR_USEPOLLING=1`.
+    - Swift and Xcode cannot build.
+    - Background processes end with the command that started them.
+
+    ## Exit status
+
+    The command's own. 128 plus the number when a signal ended it, 127 when there is no such program, and 125 when Purgatory
+    itself failed. The reason is then in a line that starts with `purgatory:`, and what to do about it below, after `fix:`.
+
+    ## Handing over
+
+    If you leave the review to the user, tell them what you changed, that the project is untouched so far, and how to go on:
+
+        purgatory diff ID      or  purgatory ui
+        purgatory accept ID    or  purgatory discard ID
+        purgatory accept ID src/a.ts docs    # only these, and the sandbox stays with the others
+
+    `accept` takes only what was read. It refuses when a command changed something after the last `diff`, or was running
+    during it. Then read the changes again, not only their list. Without any `diff` before, it takes everything. With MCP,
+    your own last `diff` of this sandbox counts, so call it right before `accept`. On the command line, `--json` and
+    `--digest` only count when you pass their digest: `purgatory accept ID --digest DIGEST`.
+
+    `accept` refuses when the project changed in the meantime, and names the files. `purgatory accept ID --merge` keeps both
+    sides. It refuses only what both sides changed in ways that do not fit together, such as the same lines.
+
+    To keep commits as commits, use a branch: `purgatory accept ID --branch feat/login`, or `branch` with MCP. It takes the
+    commits on the current branch of the copy, and adds one for what is not committed. The user's files stay as they are,
+    and the user can read, merge or push the branch. It has to be new, or not checked out anywhere.
+
+    `accept` never replaces the user's untracked env files. When a command wrote to one, tell the user what to add.
+    """

@@ -1,0 +1,86 @@
+namespace purgatory
+
+/// The diff as text: both line numbers, the sign, and the changed part in brackets.
+priv fn drawn_diff(shown: FileDiff) -> Vec<str> {
+    let rows: Vec<str> = []
+    for line in shown.lines {
+        let text = "${line.text[0..line.from]}[${line.text[line.from..line.to]}]${line.text[line.to..line.text.len()]}"
+        rows.push(match line.kind {
+            .Remark | .Gap => "(${line.text})",
+            .Same => "${line.old} ${line.new} ${line.text}",
+            .Removed => "${line.old} - ${if line.to > 0 { text } else { line.text.clone() }}",
+            .Added => "${line.new} + ${if line.to > 0 { text } else { line.text.clone() }}",
+        })
+    }
+    rows
+}
+
+/// The diffs of all changes that `script` makes in a sandbox of a project with a file `long` of ten lines.
+priv fn diffs_after(script: str) -> Map<str, Vec<str>>
+    needs { Machine } fails { Error, std.sys.IoError, std.NotFound, std.Malformed }
+{
+    let (temp, home) = temp_folder()?
+    defer temp.close_quiet()
+    put_file("$home/work/long", "1\n2\n3\n4\n5\nold word\n7\n8\n9\n10\n11\n")?
+    put_file("$home/work/bytes", "a\0b")?
+    let box = put_sandbox(home)?
+    run_script(box, home, script, [])?
+    let diffs: Map<str, Vec<str>> = Map.new()
+    for change in review_sandbox(box)?.changes { diffs.insert(change.path.clone(), drawn_diff(diff_of(box, change)?)) }
+    diffs
+}
+
+test "a diff shows the changed lines with some around them" {
+    provide { Machine } {
+        let script = "perl -pi -e 's/old/new/' long; printf 'x\\ty' > new; : > empty; mkdir folder; chmod 755 same"
+        let diffs = diffs_after(script)?
+        assert diffs.get_cloned("long") == .Some([
+            "(2 unchanged lines)", "3 3 3", "4 4 4", "5 5 5", "6 - [old] word", "6 + [new] word", "7 7 7", "8 8 8",
+            "9 9 9", "(2 unchanged lines)",
+        ])
+        assert diffs.get_cloned("new") == .Some(["1 + x    y", "(No newline at the end of the file.)"])
+        assert diffs.get_cloned("empty") == .Some(["(The file is empty.)"])
+        assert diffs.get_cloned("folder") == .Some(["(A new folder.)"])
+        assert diffs.get_cloned("same") == .Some(["(The mode changed from 600 to 755.)"])
+    }
+}
+
+test "a diff says what it can't show, and hides control characters" {
+    provide { Machine } {
+        let script = "printf 'a\\0bc' > bytes; ln -s /etc/hosts link; printf '\\033[2J\\n' > screen; rm gone"
+        let diffs = diffs_after(script)?
+        let sizes = "3 bytes before, 4 bytes after"
+        assert diffs.get_cloned("bytes") == .Some(["(Binary, so the content isn't shown: $sizes.)"])
+        assert diffs.get_cloned("link") == .Some(["(A link. The line is where it leads.)", "1 + /etc/hosts"])
+        assert diffs.get_cloned("screen") == .Some(["1 + <U+001B>[2J"])
+        assert diffs.get_cloned("gone") == .Some(["1 - original"])
+    }
+}
+
+test "a file that a command only wrote again isn't called empty" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "perl -pi -e '' edited", [])?
+        put_file("$home/work/edited", "mine\n")?
+        let review = review_sandbox(box)?
+        assert review.conflicts == ["edited"] && review.changes.len() == 1
+        assert drawn_diff(diff_of(box, review.changes[0])?) == ["(The commands left the content as it was copied.)"]
+    }
+}
+
+test "the changed part of a line holds whole words" {
+    assert changed_part("let total = 1", "let title = 1") == .Some(ChangedPart { from: 4, old_to: 9, new_to: 9 })
+    assert changed_part("sum(a)", "sum(a, b)") == .Some(ChangedPart { from: 5, old_to: 5, new_to: 8 })
+    assert changed_part("grün", "grau") == .None
+    assert changed_part("    return", "    break;") == .None
+}
+
+test "long lines go on in the next row" {
+    let lines: Vec<DiffLine> = [DiffLine { kind: .Added, text: "one two three" }, DiffLine { kind: .Same, text: "" }]
+    let texts = [lines[row.line].text[row.from..row.to].clone() for row in rows_of(lines, 9, .Unicode)]
+    assert texts == ["one two ", "three", ""]
+    // A letter may be wider than the screen.
+    assert rows_of([DiffLine { kind: .Added, text: "世界" }], 1, .Unicode).len() == 2
+}

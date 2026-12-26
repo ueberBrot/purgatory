@@ -1,0 +1,69 @@
+namespace purgatory
+
+/// What Purgatory says about a file with these settings. Empty when it likes them.
+priv fn complaint_about(text: str, is_json: bool) -> str {
+    try { config_of(if is_json { json_settings(text)? } else { blood_settings(text)? })?; "" } catch {
+        Mistake { line, problem, fix } => "$line: $problem $fix"
+    }
+}
+
+test "both kinds of settings files say the same" {
+    let wanted = Config { log: false, log_output: true, log_days: 1000 }
+    let blood = "// mine\nConfig {\n  log: false // no\n  log_output: true, log_days: 1_000,\n}\n"
+    assert config_of(blood_settings(blood)?)? == wanted
+    assert config_of(json_settings("{\"$$schema\": \"x\", \"log\": false, \"log_output\": true, \"log_days\": 1000}")?)? == wanted
+    assert config_of(blood_settings("Config {}")?)? == Config {}
+}
+
+test "a new settings file holds the defaults" {
+    assert config_of(blood_settings(BLOOD_CONFIG)?)? == Config {}
+    assert config_of(json_settings(JSON_CONFIG)?)? == Config {}
+    for name in SETTINGS { assert BLOOD_CONFIG.contains("$name: ") && JSON_CONFIG.contains("\"$name\"") && JSON_SCHEMA.contains("\"$name\"") }
+}
+
+test "a mistake in the settings is named with its line and the way out" {
+    assert complaint_about("Config {\n  logs: true\n}", false) == "2: There is no setting 'logs'. Did you mean 'log'? Use one of these: log, log_output, log_days."
+    assert complaint_about("Config {\n  log: yes\n}", false) == "2: log can't be yes. Write true or false."
+    assert complaint_about("Config {\n\n  log_days: \"x\"\n}", false) == "3: log_days can't be \"x\". Write a whole number, such as log_days: 30."
+    assert complaint_about("Config {\n  log: true log_days: 3\n}", false).ends_with("Put 'log_days' on a line of its own, or a comma in front of it.")
+    assert complaint_about("Config {\n  log true\n}", false) == "2: 'true' doesn't belong here. Purgatory expects ':' here."
+    assert complaint_about("Config {\n  log:\n}", false) == "3: '}' doesn't belong here. Purgatory expects a value for log here."
+    assert complaint_about("log: true", false) == "1: 'log' doesn't belong here. Purgatory expects Config { here."
+    assert complaint_about("Config {\n  log: true", false).starts_with("2: The file ends too early.")
+    assert complaint_about("Config {}\nmore", false).starts_with("2: 'more'")
+    assert complaint_about("Config {\n  log: true\n  log: true\n}", false) == "3: log is there twice. Delete one of them."
+    assert complaint_about("{\n  \"log\": \"yes\"\n}", true) == "2: log can't be \"yes\". Write true or false."
+    assert complaint_about("{\n  \"log\": true,\n}", true).starts_with("3: This isn't valid JSON.")
+    assert complaint_about("[]", true).starts_with("1: ")
+}
+
+test "no text at all makes the settings hang or crash" {
+    verify.property(seed: 20_265, trials: 1000) { mut t =>
+        let parts = ["Config", "{", "}", ":", ",", "\n", " ", "log", "true", "3", "\"", "//", "ü", "$$", "/"]
+        let text = std.text.join([parts[t.pick(15)].clone() for _ in t.vec(14, { mut t => t.draw<u8>() })], "")
+        for is_json in [false, true] {
+            let complaint = complaint_about(text, is_json)
+            if !complaint.is_empty() && !complaint.contains(": ") { return false }
+        }
+        true
+    }
+}
+
+test "only one settings file counts, and a new one replaces nothing" {
+    provide { Machine } {
+        let (temp, purgatory) = temp_folder()?
+        defer temp.close_quiet()
+        assert read_config(purgatory)? == Config {}
+        put_file(make_config(purgatory, false)?, "Config { log_days: 7 }")?
+        assert read_config(purgatory)? == Config { log_days: 7 }
+        let again = try { make_config(purgatory, false)? } catch { Error.HasConfig(path) => "has $path", _ => ? }
+        assert again == "has $purgatory/purgatory.blood"
+        put_file("$purgatory/purgatory.json", "{}")?
+        let refusal = try { read_config(purgatory)?; "" } catch { Error.TwoConfigs(folder) => folder, _ => ? }
+        assert refusal == purgatory
+        std.sys.Fs.remove("$purgatory/purgatory.blood")?
+        std.sys.Fs.remove("$purgatory/purgatory.json")?
+        assert make_config(purgatory, true)? == "$purgatory/purgatory.json" && std.sys.Fs.exists("$purgatory/purgatory.schema.json")?
+        assert read_config(purgatory)? == Config {}
+    }
+}

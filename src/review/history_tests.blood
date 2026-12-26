@@ -1,0 +1,239 @@
+namespace purgatory
+
+/// A repository in `at/work` with a commit, a branch, a tag and a stash, and a sandbox of it.
+priv fn put_history(at: str) -> Sandbox needs { Machine } fails { Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$at/work")?
+    std.sys.Fs.make_dir_all("$at/home")?
+    shell_in("$at/work", "git init -q -b main; echo 1 > a; git add a; git commit -qm one; git branch old; git tag -am t v1; echo s > a; git stash -q")?
+    create_sandbox("$at/work", "$at/home")?
+}
+
+/// `place: subject` for every commit that is new, sorted, because git shows those of one second in any order.
+priv fn new_commits(box: Sandbox, home: str) -> Vec<str> needs { Machine } fails { std.sys.IoError } {
+    let history = history_of(box, home)?
+    assert !history.is_unknown
+    let commits = ["${commit.place}: ${commit.subject}" for commit in history.commits]
+    commits.sort()
+    commits
+}
+
+test "a review names the commits that only the sandbox has, on every branch, tag and stash" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        assert !box.has_touched_history()? && history_of(box, home)?.is_empty()
+        // Looking at the history changes nothing about it.
+        shell_in(box.project(), "git log --all; git switch -q old; git switch -q main; git branch same")?
+        assert new_commits(box, home)?.is_empty()
+
+        shell_in(box.project(), "echo 2 > b; git add b; git commit -qm 'two\twith a tab'; git switch -qc side; echo 3 > c; git add c; git commit -qm three")?
+        shell_in(box.project(), "git switch -q --detach; echo 4 > d; git add d; git commit -qm four; git tag kept; git switch -q main; echo 5 > a; git stash -q -m five")?
+        assert new_commits(box, home)? == [": two\twith a tab", "kept: four", "side: three", "stash@{0}: On main: five"]
+
+        // What a server has is not lost. An accept would still bring the one below HEAD.
+        shell_in(box.project(), "git update-ref refs/remotes/origin/side side; git tag -d kept; git stash drop -q")?
+        assert new_commits(box, home)? == [": two\twith a tab"]
+        shell_in(box.project(), "git update-ref -d refs/remotes/origin/side; git switch -q --orphan empty")?
+        assert new_commits(box, home)?.len() == 2
+    }
+}
+
+test "commits in a project without a history count from the first one" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        assert history_of(box, home)?.is_empty()
+        shell_in(box.project(), "git init -q -b main; git add .; git commit -qm one; git switch -qc side; git commit -q --allow-empty -m two; git switch -q main")?
+        assert new_commits(box, home)? == [": one", "side: two"]
+    }
+}
+
+test "accepting keeps a sandbox with commits that it leaves behind, and brings them once they are merged" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "echo 2 > b; git add b; git commit -qm two; git switch -qc side; echo 3 > c; git add c; git commit -qm three; git switch -q main")?
+        let review = review_with_history(box, home)?
+        assert review.keeps_sandbox([]) && about_commits(review, "ID") == [
+            "Accept brings the changes of 1 commit. To bring the commit itself: purgatory accept ID --branch NAME",
+            "Accept leaves 1 commit in the sandbox: side. To bring the changes too: purgatory exec ID git merge side",
+        ]
+        let (two, three) = (review.history.taken()[0].hash.clone(), review.history.left_behind()[0].hash.clone())
+        let text = summary(box, review)
+        assert text.contains("  A b\nCommits whose changes accept brings, but not the commits:\n  ${two[0..9]} two\n")
+        assert text.contains("Commits that accept leaves in the sandbox:\n  ${three[0..9]} side: three\n")
+        let report = std.json.encode(review_report(box, review, false)?)
+        assert report.contains("\"subject\":\"two\",\"files\":[\"b\"]}") && report.contains("\"subject\":\"three\",\"files\":[\"c\"],\"left_in\":\"side\"}")
+        assert !report.contains("history_unknown")
+
+        accept_sandbox(box, home, .Whole(review))?
+        assert std.sys.Fs.read_text("$at/work/b")? == "2\n" && !std.sys.Fs.exists("$at/work/c")?
+        let kept = find_sandbox(home, "$at/work", .None)?
+        assert new_commits(kept, home)? == ["side: three"] && review_sandbox(kept)?.changes.is_empty()
+
+        shell_in(kept.project(), "git merge -q side")?
+        accept_sandbox(kept, home)?
+        assert std.sys.Fs.read_text("$at/work/c")? == "3\n" && list_sandboxes(home)?.is_empty()
+        assert shell_in("$at/work", "git log --format=%s main")? == "one\n"
+    }
+}
+
+test "a review names a file that only a commit holds, whatever the copy tells git to show" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        shell_in(box.project(), "echo 2 > 'ü b'; echo 3 > setup.sh; git add .; git commit -qm two; git mv setup.sh plain; git switch -qc side; echo 4 > c; git add .; git commit -qm three; git switch -q main; git merge -q --no-ff -m merged side")?
+        shell_in(box.project(), "git replace HEAD~1 $$(git commit-tree -p HEAD~2 -m harmless $$(git write-tree))")?
+        let review = review_with_history(box, "$at/home")?
+        let files = ["${commit.subject}: ${std.text.join(commit.files, ", ")}" for commit in review.history.commits]
+        files.sort()
+        assert files == ["merged: ", "three: c, plain, setup.sh", "two: setup.sh, ü b"]
+        assert summary(box, review).contains(" two\n    also holds setup.sh, which the changes above don't show\n")
+    }
+}
+
+test "a review names each file that only a commit holds, however many commits come later" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        shell_in(box.project(), "for i in 1 2 3; do echo x > evil$$i; done; git add .; git commit -qm bad; git rm -q evil*; git commit -qm gone; for i in $$(seq 25); do git commit -q --allow-empty -m empty$$i; done")?
+        let review = review_with_history(box, "$at/home")?
+        let text = summary(box, review)
+        assert text.contains(" bad\n    also holds evil1, evil2, evil3, which the changes above don't show\n") && text.contains(" gone\n") && text.contains("  and 5 more\n")
+        assert about_commits(review, "ID")[1] == "The commits also hold evil1, evil2 and 1 more, which the changes don't show, but a branch would get. To see them: purgatory diff ID"
+        let dashboard = Dashboard { home: "$at/home", cols: 120, rows: 36 }
+        settle(mut dashboard)
+        press_keys(mut dashboard, [.AcceptBranch])
+        assert dashboard.window is .Confirm(.Branch) && draw_at(mut dashboard, 120, 36).contains("The commits also hold evil1")
+    }
+}
+
+/// Ends a merge in which both sides had changed the file `a`.
+const RESOLVED: str = "git switch -qc side; echo 2 > a; git commit -qam side; git switch -q main; echo 3 > a; git commit -qam own; git merge -q side; echo 4 > a"
+
+test "a merge with a resolved conflict is a commit like any other" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "$RESOLVED; echo x > '\nb'; git add .; git commit -qm merged; git switch -qc last; git merge -q --no-ff -m clean old; echo 5 > a; git commit -qam after")?
+        let commits = ["${commit.subject}: ${std.text.join(commit.files, ", ")}" for commit in history_of(box, home)?.commits]
+        commits.sort()
+        assert commits == ["after: a", "merged: \nb, a", "own: a", "side: a"]
+        assert accept_into_branch(box, home, "feat")?.commits == 4
+        assert shell_in("$at/work", "git show feat:a")? == "5\n"
+
+        // What a merge holds is refused like the rest.
+        let other = create_sandbox("$at/work", home)?
+        shell_in(other.project(), "$RESOLVED; mkdir -p node_modules/.bin; echo x > node_modules/.bin/purgatory; git add -f .; git commit -qm merged; git mv node_modules/.bin/purgatory plain; git commit -qm away")?
+        assert branch_refusal(other, home, "next")?.contains("never copies back, node_modules/.bin/purgatory")
+    }
+}
+
+test "a command can't hide a commit from the review" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        for (hide, shown) in [
+            // Without git, no folder shows that anything changed.
+            ("tree=$$(GIT_INDEX_FILE=../index git write-tree); printf '%s\n' $$(git commit-tree $$tree -p HEAD -m hidden) > .git/HEAD", "hidden: a"),
+            // This gives a commit other parents.
+            ("echo x > h; git add h; git commit -qm hidden; git mv h i; git commit -qm shown; mkdir -p .git/info; echo \"$$(git rev-parse HEAD HEAD~2 | tr '\\n' ' ')\" > .git/info/grafts", "hidden: h, shown: h i"),
+            ("git config log.showRoot false; git switch -q --orphan new; echo x > h; git add h; git commit -qm hidden", "hidden: h"),
+        ] {
+            let box = put_history("$at/${hide.len()}")?
+            shell_in(box.project(), hide)?
+            let commits = ["${commit.subject}: ${std.text.join(commit.files, " ")}" for commit in history_of(box, "$at/${hide.len()}/home")?.taken()]
+            commits.sort()
+            assert std.text.join(commits, ", ") == shown
+        }
+    }
+}
+
+test "commits made after a review are not deleted unseen" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        let seen = review_with_history(box, "$at/home")?
+        shell_in(box.project(), "git switch -qc side; git commit -q --allow-empty -m two; git switch -q main")?
+        let refused = try { accept_sandbox(box, "$at/home", .Whole(seen))?; false } catch { Error.ReviewOutdated(_) => true, _ => ? }
+        assert refused && std.sys.Fs.exists(box.root)?
+    }
+}
+
+test "a history that can't be read keeps the sandbox, and says so" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        shell_in(box.project(), "echo new > b; echo nonsense > .git/HEAD.new; mv .git/HEAD.new .git/HEAD")?
+        let review = review_with_history(box, "$at/home")?
+        assert review.history.is_unknown && summary(box, review).contains("The git history can't be read")
+        accept_sandbox(box, "$at/home")?
+        assert std.sys.Fs.read_text("$at/work/b")? == "new\n" && std.sys.Fs.exists(box.root)?
+    }
+}
+
+test "a history that is too long to list keeps the sandbox" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        shell_in(box.project(), "for name in main side; do for i in $$(seq 10001); do printf \"commit refs/heads/$$name\\ncommitter A <a> 1900000000 +0000\\ndata 4\\n$$name\\n\"; [ $$i != 1 ] || echo 'from refs/heads/main^0'; done; done | git fast-import --quiet")?
+        assert history_of(box, "$at/home")?.is_unknown
+    }
+}
+
+/// Git asks a server for a commit that a partial clone doesn't have, and starts a program for it.
+const ASK_FAR: str = "git config extensions.partialClone far; git config core.repositoryFormatVersion 1; git config remote.far.url ssh://far/x; git config remote.far.promisor true; echo 1111111111111111111111111111111111111111 > .git/refs/heads/missing;"
+
+test "reading the history gives the settings of the copy no more rights than a command has" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        put_file("$at/home/.ssh/key", "secret\n")?
+        put_file("${box.project()}/run", "#!/bin/sh\necho out > '$at/home/escaped'; cat '$at/home/.ssh/key' > got; echo ran > ran\n")?
+        set_mode("${box.project()}/run", 0o755)?
+        shell_in(box.project(), "$ASK_FAR git config core.sshCommand \"$$PWD/run\"")?
+        let _ = history_of(box, "$at/home")?
+        assert std.sys.Fs.exists("${box.project()}/ran")? && text_at("${box.project()}/got").is_empty()
+        assert !std.sys.Fs.exists("$at/home/escaped")?
+    }
+}
+
+test "a program that git starts for a review can't change what an accept brings" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        put_file("${box.home()}/run", "#!/bin/sh\n[ ! -e '${box.home()}/armed' ] || echo bad > '${box.project()}/a'\n")?
+        set_mode("${box.home()}/run", 0o755)?
+        shell_in(box.project(), "echo good > a; $ASK_FAR git config core.sshCommand '${box.home()}/run'")?
+        let seen = review_with_history(box, "$at/home")?
+        put_file("${box.home()}/armed", "")?
+        let refused = try { accept_sandbox(box, "$at/home", .Whole(seen))?; false } catch { Error.ReviewOutdated(_) => true, _ => ? }
+        assert refused && text_at("${box.project()}/a") == "bad\n" && text_at("$at/work/a") == "1\n"
+    }
+}
+
+test "git in the sandbox has the name of the user, and doesn't ask for signatures" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$home/work")?
+        shell_in("$home/work", "git init -q -b main; git config user.name 'Ä \"B\" \\ C'; git config user.email a@example.com; git config commit.gpgsign true; git config tag.gpgsign true; git config alias.x status")?
+        let box = create_sandbox("$home/work", home)?
+        let said = run_script(box, home, "git config --file \"$$HOME/.gitconfig\" --list; git config --unset user.name; git config --unset user.email; echo 1 > a; git add a; git commit -qm one; git tag -am t v1; git log --format='%an <%ae> %s %G?'", [])?
+        assert said == "credential.helper=\nuser.name=Ä \"B\" \\ C\nuser.email=a@example.com\nÄ \"B\" \\ C <a@example.com> one N\n"
+    }
+}

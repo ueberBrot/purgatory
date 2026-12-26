@@ -1,0 +1,251 @@
+/* the main action is red, every other one is polished stone */
+.press,
+.stone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3rem;
+  padding: 0.5rem 1.35rem;
+  border-radius: var(--round);
+  text-align: center;
+  line-height: 1.3;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    transform var(--fast) var(--ease-out),
+    background-color var(--fast) ease;
+}
+.press {
+  color: var(--ground);
+  background: var(--stamp);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%);
+}
+.stone {
+  color: var(--bone);
+  background: var(--ground-raised);
+  box-shadow: var(--edge-stone);
+}
+.press:active,
+.stone:active {
+  transform: var(--pressed);
+}
+@media (hover: hover) and (pointer: fine) {
+  .press:hover {
+    background: var(--stamp-light);
+  }
+  .stone:hover {
+    background: var(--ground-pressed);
+  }
+}
+
+/* a button to hold: it fills with red, and lets go faster than it fills */
+.hold {
+  position: relative;
+  white-space: nowrap;
+}
+.hold .fill {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: var(--stamp);
+  color: var(--ground);
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 200ms var(--ease-out);
+}
+.hold.held .fill {
+  clip-path: inset(0);
+  transition: clip-path var(--hold) linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hold .fill {
+    clip-path: none;
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+  .hold.held .fill {
+    clip-path: none;
+    opacity: 1;
+    transition: opacity var(--hold) linear;
+  }
+}
+
+/* the letter of a change: added, deleted, modified */
+.kind {
+  display: inline-grid;
+  place-items: center;
+  width: 1.35em;
+  height: 1.35em;
+  border-radius: 0.2em;
+  background: var(--bone);
+  color: var(--ground);
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1;
+}
+.kind.D {
+  background: var(--stamp);
+}
+
+/* one part of the page */
+.part {
+  margin-top: var(--gap-section);
+  padding: 0 var(--gutter);
+}
+.part.related {
+  margin-top: var(--gap-related);
+}
+.part h2 {
+  max-width: 20ch;
+  font: 900 var(--size-title) / 0.9 var(--face-name);
+}
+.part h2 + * {
+  margin-top: var(--s5);
+}
+.part p {
+  max-width: 42rem;
+  color: var(--bone-dim);
+}
+.part p:not(.sr) + p {
+  margin-top: var(--s4);
+}
+
+/* rows to pick one from: a red edge shows which one it is */
+.choice {
+  transition: background-color var(--fast) ease;
+}
+.choice:has([aria-current="true"]) {
+  background: var(--ground-pressed);
+  box-shadow: inset 2px 0 0 var(--stamp);
+}
+.choice button {
+  text-align: left;
+  color: var(--bone-dim);
+  transition: color var(--fast) ease;
+}
+.choice button:is(:active, [aria-current="true"]) {
+  color: var(--bone);
+}
+@media (hover: hover) and (pointer: fine) {
+  .choice:has(button:hover):not(:has([aria-current="true"])) {
+    background: var(--ground-raised);
+  }
+  .choice button:hover {
+    color: var(--bone);
+  }
+}
+
+/* panels that take turns in one place, which stays as high as the highest */
+.turns {
+  display: grid;
+}
+.turns > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.turns > [hidden] {
+  display: revert;
+  visibility: hidden;
+}
+
+/* the buttons that choose the panel, and its name for a page without scripts. The light copy of them is cut to the chosen
+   one, so that its letters change their color while it moves */
+.tabs {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  margin-block: var(--s5);
+  padding: 0.25rem;
+  border-radius: calc(var(--round) + 0.25rem);
+  background: var(--ground-raised);
+  box-shadow: var(--edge-stone);
+}
+.tabs button,
+.tabs .light span {
+  min-height: 2.5rem;
+  padding: 0 1.1rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--round);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tabs button {
+  color: var(--bone-dim);
+  transition: color var(--fast) ease;
+}
+.tabs button[aria-selected="true"] {
+  color: var(--ground);
+  background: var(--bone);
+}
+.tabs.lit button[aria-selected="true"] {
+  background: none;
+}
+.tabs .light {
+  position: absolute;
+  inset: 0.25rem;
+  display: flex;
+  border-radius: var(--round);
+  background: var(--bone);
+  color: var(--ground);
+  pointer-events: none;
+  clip-path: inset(0 var(--right) 0 var(--left) round var(--round));
+}
+.tabs .light.moves {
+  transition: clip-path var(--slow) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .tabs button:not([aria-selected="true"]):hover {
+    color: var(--bone);
+  }
+}
+@media (width < 26rem) {
+  .tabs button,
+  .tabs .light span {
+    padding: 0 0.75rem;
+  }
+}
+:root:not(.js) .tabs,
+.js .turn {
+  display: none;
+}
+:root:not(.js) .tabs + .turns {
+  margin-top: var(--s5);
+}
+.turn {
+  font: 700 var(--size-caption) / 1.1 var(--face-name);
+  color: var(--bone);
+}
+
+/* without scripts, all panels show at once, and no control promises to work */
+:root:not(.js)
+  :is(.acts, .lift, .copy, .changes input, .race-note, [data-race]) {
+  display: none;
+}
+:root:not(.js) .turns {
+  gap: var(--s5);
+}
+:root:not(.js) .turns > * {
+  grid-area: auto;
+  visibility: visible;
+}
+
+/* colors that mean something stay when the system replaces all others */
+@media (forced-colors: active) {
+  .kind,
+  .press,
+  .hold .fill,
+  .measures .track span,
+  .changes input {
+    forced-color-adjust: none;
+  }
+  .stone,
+  .tabs {
+    outline: 1px solid ButtonBorder;
+  }
+  .choice:has([aria-current="true"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

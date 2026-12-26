@@ -1,0 +1,66 @@
+namespace purgatory
+
+const LOG_READ_AT_ONCE: u64 = 65_536
+/// About how much of a log is in memory at once. A command can make its log as long as it wants.
+const LOG_BATCH: u64 = 1_048_576
+/// Enough of the first entry to hold its time.
+const LOG_START: u64 = 40
+
+/// Reads a log while others write to it.
+pub struct LogTail {
+    id: str
+    path: str
+    /// How much of the file is read, and where to stop.
+    at: u64 = 0
+    until: u64 = u64.MAX
+    /// Reads no more than this from the end, and leaves out what came too fast.
+    newest: Option<u64> = .None
+    /// How the file begins. Empty before the first read.
+    start: std.bytes.Bytes
+    /// The beginning of a line whose end is still to come.
+    rest: std.bytes.Bytes
+}
+
+/// Begins with the first entry, or never reads more than the last `newest` bytes.
+priv fn follow_log(purgatory: str, id: str, newest: Option<u64> = .None) -> LogTail {
+    LogTail { id: id.clone(), path: log_file(purgatory, id), newest, start: std.bytes.Bytes.new(), rest: std.bytes.Bytes.new() }
+}
+
+/// How long the log is now.
+pub fn LogTail.length(tail: LogTail) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.lstat(tail.path)).ok() is .Some(stat) { stat.len } else { 0 } }
+
+/// The next entries, not all at once when there are many. None when there is nothing new, or no log yet.
+pub fn LogTail.read(mut tail: LogTail) -> Vec<LogEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries: Vec<LogEntry> = []
+    let log = std.sys.Fs.open(tail.path, .Read) catch { std.sys.IoError { kind: .NotFound, .. } => return entries, _ => ? }
+    defer std.sys.Fs.close_quiet(move log)
+    // An old log can be deleted and begun again, see `delete_old_logs`. Then the time in its first entry is another one.
+    let start = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(log, 0, LOG_START, mut start)?
+    if !std.bytes.starts_with(start, tail.start) {
+        tail.at = 0
+        tail.rest.clear()
+    }
+    tail.start = start
+    let size = std.num.min(std.sys.Fs.size(log)?, tail.until)
+    if tail.newest is .Some(count) && size > tail.at + count {
+        tail.at = size - count
+        tail.rest.clear()
+    }
+    let enough = tail.at + LOG_BATCH
+    while tail.at < size && (tail.at < enough || entries.is_empty()) {
+        let count = std.num.min(size - tail.at, LOG_READ_AT_ONCE)
+        let _ = std.sys.Fs.read_at(log, tail.at, count, mut tail.rest)?
+        tail.at += count
+        let begin: u64 = 0
+        loop {
+            let end = std.bytes.find(tail.rest, begin, tail.rest.len(), "\n")
+            if end == tail.rest.len() { break }
+            // Where the newest bytes begin, a line may lack its beginning.
+            if parse_entry(std.text.from_utf8_lossy(tail.rest.view_of()[begin..end])) is .Some(entry) { entries.push(entry) }
+            begin = end + 1
+        }
+        tail.rest.consume(begin)
+    }
+    entries
+}

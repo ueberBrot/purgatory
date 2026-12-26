@@ -1,0 +1,27 @@
+.glass {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.glass .lens {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.glass .lens.held {
+  cursor: grabbing;
+}
+.glass .lens > circle {
+  fill: var(--ground);
+}
+.glass .lens > image {
+  pointer-events: none;
+}
+/* a change that you leave out stays red, like the rest of the copy */
+.glass .kept {
+  transition: opacity var(--slow) ease;
+}
+.glass .kept.out {
+  opacity: 0;
+}

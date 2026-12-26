@@ -1,0 +1,422 @@
+namespace purgatory
+
+/// What the command line asks for.
+@derive(Eq)
+priv enum Request {
+    /// About one command, or about all of them.
+    Help { command: Option<str> }
+    Guide
+    Version
+    /// With `accept`, nobody reviews what the command changed, if it succeeds.
+    Run { launch: Launch, accept: bool, log: LogWish }
+    Exec { id: str, launch: Launch }
+    Create { json: bool, log: LogWish }
+    List { json: bool }
+    /// Shows the settings, or makes a file for them.
+    Config
+    MakeConfig { json: bool }
+    /// The log of one sandbox, or without an id of all.
+    Logs { id: Option<str>, format: LogFormat, follow: bool }
+    /// About the changes at these paths, or without one about all of them.
+    Diff { id: Option<str>, paths: Vec<str>, only_list: bool, format: DiffFormat = .Text }
+    /// With a digest, only when that is still what there is to accept.
+    Accept { id: Option<str>, paths: Vec<str>, merge: bool, digest: Option<str> = .None }
+    AcceptIntoBranch { id: Option<str>, branch: str, digest: Option<str> = .None }
+    /// Without an id, the only sandbox of the project.
+    Discard { ids: Vec<str> }
+    Mcp { server: ServerOptions }
+    McpAdd { agents: Vec<McpClient>, server: ServerOptions }
+    McpRemove { agents: Vec<McpClient> }
+    McpConfig { server: ServerOptions }
+    Ui { look: Option<Look> }
+}
+
+@derive(Eq, Copy)
+pub enum DiffFormat {
+    Text
+    /// Text, but the first line is a digest of the changes.
+    Digest
+    Json
+}
+
+/// How the MCP server works for its client.
+@derive(Eq)
+priv struct ServerOptions {
+    /// The options of `run`, for every command.
+    launch: Vec<str> = []
+    /// The options about logs, for every sandbox that it makes.
+    log: Vec<str> = []
+    /// Without it, the folder in which the client starts the server.
+    project: Option<str> = .None
+    /// Whether the client only gets to see what changed and what ran.
+    read_only: bool = false
+}
+
+/// Why a command line makes no sense, and what to type instead.
+@derive(Eq)
+priv struct Misuse { trouble: Trouble }
+
+priv fn misuse(problem: str, fix: str) -> Misuse { Misuse { trouble: trouble_of(problem, fix) } }
+
+const COMMANDS: [str; 14] = ["run", "diff", "accept", "discard", "ui", "logs", "list", "create", "exec", "mcp", "config", "guide", "help", "version"]
+const LAUNCH_OPTIONS: [str; 6] = ["--allow", "--auth", "--cwd", "--env", "--listen", "--macos-certificates"]
+const LOG_OPTIONS: [str; 4] = ["--log", "--no-log", "--log-output", "--no-log-output"]
+
+priv fn parse_request(args: Vec<str>) -> Request fails { Misuse } {
+    let command = args.get_cloned(0) ?? return .Help(.None)
+    let rest = args.slice(1, args.len())
+    if asks_for_help(args) { return help_request(if command == "help" { rest } else { args })? }
+    match command {
+        "help" => help_request(rest)?,
+        "version" | "--version" | "-V" | "-v" => .Version,
+        "guide" => { expect_nothing(command, rest)?; .Guide }
+        "run" => {
+            let (launch, accept, log) = parse_launch(rest, "purgatory run")?
+            .Run { launch, accept, log }
+        }
+        "exec" => {
+            let id = rest.get_cloned(0) ?? ""
+            if id.is_empty() || id.starts_with("-") { fail misuse("'purgatory exec' needs the ID of a sandbox before the command.", "Type it like this: purgatory exec ID npm test. 'purgatory list' shows the IDs.") }
+            let (launch, accept, log) = parse_launch(rest.slice(1, rest.len()), "purgatory exec $id")?
+            // One command can keep its output out of the log, but not begin another kind of log.
+            if log == (LogWish { output: .Some(false) }) { launch.logs_output = false } else if log != (LogWish {}) {
+                fail misuse("A sandbox keeps the log that it began with.", "Use the option with 'purgatory run' or 'purgatory create'. Only --no-log-output also works here.")
+            }
+            if accept { fail misuse("--accept is only for 'purgatory run'.", "Accept after the command: purgatory accept $id") }
+            .Exec { id, launch }
+        }
+        "create" => parse_create(rest)?,
+        "logs" => parse_logs(rest)?,
+        "config" => parse_config_request(rest)?,
+        "list" => .List { json: parse_flag(command, "--json", rest)? },
+        "diff" => {
+            let (id, paths, given) = parse_changes(rest, ["--list", "--json", "--digest"])?
+            let format = if given.contains("--json") { DiffFormat.Json } else if given.contains("--digest") { DiffFormat.Digest } else { DiffFormat.Text }
+            .Diff { id, paths, only_list: given.contains("--list"), format }
+        }
+        "accept" => parse_accept(rest)?,
+        "discard" => {
+            for id in rest { if id.starts_with("-") { fail unknown_option(id, []) } }
+            .Discard { ids: rest }
+        }
+        "mcp" => parse_mcp(rest)?,
+        "ui" => .Ui { look: parse_look(rest)? },
+        _ => fail unknown_command(command),
+    }
+}
+
+priv fn help_request(topic: Vec<str>) -> Request fails { Misuse } {
+    let command = topic.get_cloned(0) ?? return .Help(.None)
+    if command.starts_with("-") { return .Help(.None) }
+    if !COMMANDS.any({ known => known == command }) { fail unknown_command(command) }
+    .Help(.Some(command))
+}
+
+priv fn unknown_command(command: str) -> Misuse {
+    misuse("There is no command '$command'.${suggestion(command, [name.clone() for name in COMMANDS])}", "'purgatory help' shows all commands. To run a program: purgatory run ${shell_word(command)}")
+}
+
+/// Whether the user wants to read about Purgatory, and not about the command to run, which begins at the first word that is
+/// no option.
+priv fn asks_for_help(args: Vec<str>) -> bool {
+    let at: u64 = if args[0] == "exec" && args.len() > 1 && !args[1].starts_with("-") { 2 } else if args[0].starts_with("-") { 0 } else { 1 }
+    while at < args.len() && args[at] != "--" {
+        if args[at] == "--help" || args[at] == "-h" { return true }
+        if (args[0] == "run" || args[0] == "exec") && !args[at].starts_with("-") { return false }
+        at += if takes_value(args[at]) && args.get_cloned(at + 1) != .Some("--help") { 2 } else { 1 }
+    }
+    false
+}
+
+priv fn takes_value(option: str) -> bool {
+    option == "--project" || (option != "--macos-certificates" && LAUNCH_OPTIONS.any({ known => known == option }))
+}
+
+/// `[OPTION...] [--] COMMAND [ARGUMENT...]`, with whether `--accept` was one of the options, and those about the log.
+priv fn parse_launch(args: Vec<str>, usage: str) -> (Launch, bool, LogWish) fails { Misuse } {
+    let launch = Launch { command: [] }
+    let accept = false
+    let log = LogWish {}
+    let at: u64 = 0
+    while at < args.len() && args[at].starts_with("-") && args[at] != "--" {
+        if args[at] == "--accept" {
+            accept = true
+            at += 1
+        } else {
+            at = if parse_log_option(mut log, args[at]) { at + 1 } else { parse_option(mut launch, args, at)? }
+        }
+    }
+    if at < args.len() && args[at] == "--" { at += 1 }
+    launch.command = args.slice(at, args.len())
+    if launch.command.is_empty() { fail misuse("There is no command to run.", "Put it at the end: $usage npm test") }
+    (launch, accept, log)
+}
+
+/// Reads the option at `at`, and answers the place of the next one.
+priv fn parse_option(mut launch: Launch, args: Vec<str>, at: u64) -> u64 fails { Misuse } {
+    let (option, joined) = split_value(args[at])
+    if args[at] == "--macos-certificates" {
+        launch.macos_certificates = true
+        return at + 1
+    }
+    let example = match option {
+        "--allow" => "npm",
+        "--auth" => "codex",
+        "--cwd" => "src",
+        "--env" => "CI=1",
+        "--listen" => "3000",
+        "--project" => fail misuse("--project is only for 'purgatory mcp'.", "Go to the folder of the project first. 'purgatory run' copies the folder that you are in."),
+        _ => fail unknown_option(args[at], launch_options()),
+    }
+    let value = (joined ?? args.get_cloned(at + 1) ?? "--").clone()
+    if joined.is_none() && value.starts_with("--") { fail misuse("$option needs a value.", "Type it like this: $option $example") }
+    match option {
+        "--allow" => launch.allow.append_move(parse_network_rules(value) ?? fail misuse(
+            "--allow can't take '$value'.",
+            "Name a host such as example.com or *.example.com, a group (${std.text.join([group.clone() for group in GROUPS], ", ")}), internet, localhost:3000, or localhost for every local port.",
+        )),
+        "--auth" => {
+            match value {
+                "codex" => {
+                    launch.codex_login = true
+                    launch.allow.append_move(parse_network_rules(value) ?? [])
+                }
+                "ssh" => if launch.ssh.is_none() { launch.ssh = .Some(.Fetch) },
+                "ssh-push" => launch.ssh = .Some(.Push),
+                _ => fail misuse("--auth only knows codex, ssh and ssh-push.", "For Claude, make a token with 'claude setup-token' and pass it with --env CLAUDE_CODE_OAUTH_TOKEN."),
+            }
+        }
+        "--cwd" => launch.cwd = value,
+        "--env" => launch.env.push(value),
+        _ => launch.listen.push(parse_port(value) ?? fail misuse("--listen can't take '$value'.", "Give it a port from 1 to 65535, such as --listen 3000.")),
+    }
+    if joined.is_some() { at + 1 } else { at + 2 }
+}
+
+priv fn launch_options() -> Vec<str> {
+    let names = [name.clone() for name in LAUNCH_OPTIONS]
+    names.append_move([name.clone() for name in LOG_OPTIONS])
+    names
+}
+
+/// Takes an option about the log. False when it is about something else.
+priv fn parse_log_option(mut log: LogWish, option: str) -> bool {
+    match option {
+        "--log" | "--no-log" => log.is_on = .Some(option == "--log"),
+        "--log-output" | "--no-log-output" => log.output = .Some(option == "--log-output"),
+        _ => return false,
+    }
+    true
+}
+
+/// `[init [--json]]`
+priv fn parse_config_request(args: Vec<str>) -> Request fails { Misuse } {
+    if args.is_empty() { return .Config }
+    if args == ["init"] || args == ["init", "--json"] { return .MakeConfig { json: args.len() == 2 } }
+    fail misuse("'purgatory config' can't change a setting.", "Make a settings file with 'purgatory config init', or 'purgatory config init --json', and change it there.")
+}
+
+/// `[--json] [LOG OPTION...]`
+priv fn parse_create(args: Vec<str>) -> Request fails { Misuse } {
+    let json = false
+    let log = LogWish {}
+    let at: u64 = 0
+    while at < args.len() {
+        if args[at] == "--json" {
+            json = true
+            at += 1
+        } else {
+            let known: Vec<str> = ["--json"]
+            known.append_move([name.clone() for name in LOG_OPTIONS])
+            if !parse_log_option(mut log, args[at]) { fail unknown_option(args[at], known) }
+            at += 1
+        }
+    }
+    .Create { json, log }
+}
+
+/// `[ID] [--json | --otel] [--follow]`
+priv fn parse_logs(args: Vec<str>) -> Request fails { Misuse } {
+    let id: Option<str> = .None
+    let format = LogFormat.Text
+    let follow = false
+    for arg in args {
+        if arg == "--json" || arg == "--otel" {
+            if !(format is .Text) { fail misuse("'purgatory logs' can print only one format.", "Use either --json or --otel.") }
+            format = if arg == "--json" { .Json } else { .Otel }
+        } else if arg == "--follow" || arg == "-f" {
+            follow = true
+        } else if arg.starts_with("-") {
+            fail unknown_option(arg, ["--json", "--otel", "--follow"])
+        } else {
+            if id.is_some() { fail misuse("'purgatory logs' takes one sandbox at a time.", "Give it one ID, or none for all logs.") }
+            id = .Some(arg.clone())
+        }
+    }
+    .Logs { id, format, follow }
+}
+
+priv fn parse_mcp(args: Vec<str>) -> Request fails { Misuse } {
+    let rest = args.slice(std.num.min(args.len(), 1), args.len())
+    match args.get_cloned(0) ?? "" {
+        "add" => {
+            let count = agents_at_start(rest)
+            .McpAdd { agents: parse_clients("add", rest.slice(0, count))?, server: parse_server_options(rest.slice(count, rest.len()))? }
+        }
+        "remove" => .McpRemove { agents: parse_clients("remove", rest)? },
+        "config" => .McpConfig { server: parse_server_options(rest)? },
+        _ => .Mcp { server: parse_server_options(args)? },
+    }
+}
+
+priv fn agents_at_start(args: Vec<str>) -> u64 {
+    let count: u64 = 0
+    while count < args.len() && !args[count].starts_with("-") { count += 1 }
+    count
+}
+
+priv fn parse_clients(command: str, names: Vec<str>) -> Vec<McpClient> fails { Misuse } {
+    if names.is_empty() {
+        fail misuse("'purgatory mcp $command' needs the name of an agent.", "Name claude, codex or pi. For any other one, paste what 'purgatory mcp config' prints into its settings.")
+    }
+    let clients: Vec<McpClient> = []
+    for name in names {
+        clients.push(client_named(name) ?? fail misuse("Purgatory can't set up '$name', only claude, codex and pi.", "For any other agent, paste what 'purgatory mcp config' prints into its settings."))
+    }
+    clients
+}
+
+/// The options for every command of the server. Only the client knows where a command should start.
+priv fn parse_server_options(args: Vec<str>) -> ServerOptions fails { Misuse } {
+    let server = ServerOptions {}
+    let launch = Launch { command: [] }
+    let log = LogWish {}
+    let at: u64 = 0
+    while at < args.len() {
+        let (option, joined) = split_value(args[at])
+        if option == "--project" {
+            let folder = joined ?? args.get_cloned(at + 1) ?? fail misuse("--project needs a folder.", "Type it like this: --project ~/code/my-project")
+            server.project = .Some(folder.clone())
+            at += if joined.is_some() { 1 } else { 2 }
+            continue
+        }
+        if args[at] == "--read-only" {
+            server.read_only = true
+            at += 1
+            continue
+        }
+        if option == "--cwd" { fail misuse("'purgatory mcp' takes no --cwd, because the agent chooses the folder for each command.", "For another project, use --project FOLDER.") }
+        if !args[at].starts_with("-") || args[at] == "--" { fail misuse("'purgatory mcp' can't take '${args[at]}'.", "It takes add, remove, config, or options such as --allow npm.") }
+        if parse_log_option(mut log, args[at]) {
+            server.log.push(args[at].clone())
+            at += 1
+            continue
+        }
+        let next = parse_option(mut launch, args, at)?
+        server.launch.append_move(args.slice(at, next))
+        at = next
+    }
+    if server.read_only && !(server.launch.is_empty() && server.log.is_empty()) {
+        fail misuse("With --read-only, the agent runs nothing, so only --project goes with it.", "Leave out --read-only or the other options.")
+    }
+    server
+}
+
+/// `[--theme NAME]`
+priv fn parse_look(args: Vec<str>) -> Option<Look> fails { Misuse } {
+    if args.is_empty() { return .None }
+    let (option, joined) = split_value(args[0])
+    if option != "--theme" { fail unknown_option(args[0], ["--theme"]) }
+    let name = joined ?? args.get_cloned(1) ?? ""
+    if args.len() > if joined.is_some() { 1 } else { 2 } { fail misuse("'purgatory ui' takes one theme.", "Type it like this: purgatory ui --theme blood") }
+    .Some(look_named(name) ?? fail unknown_look(name))
+}
+
+priv fn unknown_look(name: str) -> Misuse {
+    let names = [known.clone() for (known, _) in LOOKS]
+    misuse("There is no theme '$name'.", "Choose ${std.text.join(names, " or ")}.")
+}
+
+priv fn parse_flag(command: str, flag: str, args: Vec<str>) -> bool fails { Misuse } {
+    if args.is_empty() { return false }
+    if args == [flag.clone()] { return true }
+    fail misuse("'purgatory $command' takes nothing but $flag.", "Leave the rest out: purgatory $command $flag")
+}
+
+/// `[ID] [--merge] [--digest DIGEST] [--] [PATH...]` or `[ID] --branch NAME [--digest DIGEST]`
+priv fn parse_accept(args: Vec<str>) -> Request fails { Misuse } {
+    let rest = args.clone()
+    let digest = take_value(mut rest, "--digest", "--digest needs what 'purgatory diff --digest' printed.", "purgatory accept --digest DIGEST")?
+    let branch = take_value(mut rest, "--branch", "--branch needs a name.", "purgatory accept --branch feat/login")?
+    let (id, paths, given) = parse_changes(rest, if branch.is_some() { ["--merge", "--digest"] } else { ["--merge", "--branch", "--digest"] })?
+    let .Some(name) = branch else { return .Accept { id, paths, merge: given.contains("--merge"), digest } }
+    if !paths.is_empty() { fail misuse("A branch takes everything in the sandbox, not single files.", "Leave out ${shell_word(paths[0])}, or --branch.") }
+    if !given.is_empty() { fail misuse("--branch needs no --merge.", "Leave out --merge. A branch that has other commits is merged anyway, if both fit together.") }
+    .AcceptIntoBranch { id, branch: name, digest }
+}
+
+/// Takes `option` and its value out of the arguments, if it is there before a `--`. It can be there only once.
+priv fn take_value(mut args: Vec<str>, option: str, problem: str, example: str) -> Option<str> fails { Misuse } {
+    let end = args.find_index({ arg => arg == "--" }) ?? args.len()
+    let at = args.slice(0, end).find_index({ arg => split_value(arg).0 == option }) ?? return .None
+    let (_, joined) = split_value(args[at])
+    let value = (joined ?? args.get_cloned(at + 1) ?? "").clone()
+    if value.is_empty() || (joined.is_none() && value.starts_with("-")) { fail misuse(problem, "Type it like this: $example") }
+    let rest = args.slice(0, at)
+    rest.append_move(args.slice(std.num.min(at + if joined.is_some() { 1 } else { 2 }, args.len()), args.len()))
+    if take_value(mut rest, option, problem, example)?.is_some() { fail misuse("$option can be there only once.", "Leave out all but one $option.") }
+    args = rest
+    .Some(value)
+}
+
+/// `[ID] [FLAG...] [--] [PATH...]`, with those of the `flags` that were there.
+priv fn parse_changes(args: Vec<str>, flags: Vec<str>) -> (Option<str>, Vec<str>, Vec<str>) fails { Misuse } {
+    let end = args.find_index({ arg => arg == "--" }) ?? args.len()
+    let given = [arg.clone() for arg in args.slice(0, end) if flags.contains(arg)]
+    let words = [arg.clone() for arg in args.slice(0, end) if !flags.contains(arg)]
+    for word in words { if word.starts_with("-") { fail unknown_option(word, flags) } }
+    let id: Option<str> = if words.get_cloned(0) is .Some(first) && can_begin_id(first) { .Some(first.clone()) } else { .None }
+    let paths = words.slice(if id.is_some() { 1 } else { 0 }, words.len())
+    paths.append_move(args.slice(std.num.min(end + 1, args.len()), args.len()))
+    (id, paths, given)
+}
+
+/// Whether this can be the start of an ID, and so isn't taken for a path.
+priv fn can_begin_id(word: str) -> bool { word.len() <= ID_DIGITS && std.enc.is_lower_hex(word) }
+
+priv fn expect_nothing(command: str, args: Vec<str>) fails { Misuse } {
+    if !args.is_empty() { fail misuse("'purgatory $command' takes nothing after it.", "Type only: purgatory $command") }
+}
+
+priv fn unknown_option(option: str, known: Vec<str>) -> Misuse {
+    misuse("There is no option $option here.${suggestion(option, known)}", "'purgatory help' shows all options.")
+}
+
+/// " Did you mean …?" when one of the `known` words is close to what the user typed.
+priv fn suggestion(typed: str, known: Vec<str>) -> str {
+    let best = ""
+    let fewest: u64 = 3
+    for word in known {
+        let count = edits_between(typed, word)
+        if count < fewest && count < word.len() {
+            fewest = count
+            best = word.clone()
+        }
+    }
+    if best.is_empty() { "" } else { " Did you mean '$best'?" }
+}
+
+/// How many bytes have to be added, removed or replaced to get from `a` to `b`.
+priv fn edits_between(a: str, b: str) -> u64 {
+    let row: Vec<u64> = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let replaced = diagonal + if a.byte(i) == b.byte(j) { 0 } else { 1 }
+            diagonal = row[j + 1]
+            row[j + 1] = std.num.min(replaced, std.num.min(row[j], diagonal) + 1)
+        }
+    }
+    row[b.len()]
+}

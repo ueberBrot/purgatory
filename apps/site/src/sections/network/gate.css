@@ -1,0 +1,64 @@
+.gate {
+  --rise: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.yard {
+  position: relative;
+  aspect-ratio: 960 / 880;
+}
+.yard img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.yard .wall {
+  position: absolute;
+  inset: 0;
+}
+.opening,
+.hand {
+  position: absolute;
+  left: calc(308 / 960 * 100%);
+  top: 50%;
+  width: calc(344 / 960 * 100%);
+  height: 50%;
+}
+.opening {
+  overflow: hidden;
+}
+.opening img {
+  position: absolute;
+  inset: 0;
+}
+/* the road behind the gate gets lighter as it opens */
+.far {
+  opacity: calc(0.3 + var(--rise) * 0.7);
+}
+.grid {
+  transform: translateY(calc(var(--rise) * -76%));
+}
+.hand {
+  cursor: grab;
+  touch-action: pan-x;
+}
+.hand.held {
+  cursor: grabbing;
+}
+
+/* the same gate in the black stone */
+.deep {
+  isolation: isolate;
+  margin-bottom: -58%;
+  transform: scaleY(-1);
+  transform-origin: 50% 50%;
+}
+.deep::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, var(--stamp), #6d1526 40%);
+  mix-blend-mode: multiply;
+}

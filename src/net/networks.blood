@@ -1,0 +1,139 @@
+namespace purgatory
+
+/// Tells the addresses of this computer. The system makes a list of them in its own memory: `struct ifaddrs`.
+pub shareable extern service NetworkReading {
+    fn list_addresses(mut first: FirstAddress) -> i32 fails { std.os.Errno } = "getifaddrs";
+    fn free_addresses(first: u64) = "freeifaddrs";
+    fn copy_memory(@ptr mut into: [u8], from: u64, length: std.ffi.CSize) -> u64 = "memcpy";
+}
+
+/// Where the list begins.
+@repr(C)
+@derive(Copy)
+pub struct FirstAddress { at: u64 }
+
+/// The place of the next entry, that of its name, the flags, and the places of the address, its mask and the other end of a
+/// line between two computers.
+const OWN_ADDRESS_BYTES: u64 = 48
+/// `IFF_POINTOPOINT`
+const IS_LINE: u64 = 0x10
+const ONLY_ONE: u32 = 0xFFFF_FFFF
+
+/// Addresses that lie close to this computer. The router lets it reach other devices there that it hides from the internet.
+@derive(Eq, Copy)
+pub enum OwnNetwork {
+    V4 { start: u32, mask: u32 }
+    /// The first 48 bits. A home or a company gets no more networks than these hold.
+    V6(u64)
+}
+
+const BELOW_48_BITS: u64 = 65_536
+
+pub fn OwnNetwork.has_address(network: OwnNetwork, ip: std.sys.IpAddr) -> bool {
+    match (network, ip) {
+        (.V4 { start, mask }, .V4(address)) => (address.bits() & mask) == (start & mask),
+        (.V6(start), .V6(address)) => address.hi / BELOW_48_BITS == start,
+        _ => false,
+    }
+}
+
+/// Where this computer is right now.
+pub struct Neighborhood {
+    networks: Vec<OwnNetwork>
+    /// Its own addresses, and the name of the network card or VPN that each belongs to.
+    ways: Vec<(std.sys.IpAddr, str)>
+}
+
+/// Addresses that nobody has a reason to send anywhere but to the internet: one for examples, and one of the name servers
+/// that all others begin with.
+const FAR_AWAY: [str; 4] = ["192.0.2.1", "198.41.0.4", "2001:db8::1", "2001:503:ba3e::2:30"]
+
+/// Whether the way to this address isn't the one to the internet, but for example a VPN to the network of a company.
+pub fn Neighborhood.has_own_way(near: Neighborhood, ip: std.sys.IpAddr) -> bool needs { std.os.Libc, std.sys.Net } {
+    let ways = near.ways_to(ip)
+    if ways.is_empty() { return false }
+    for text in FAR_AWAY {
+        let far = std.sys.IpAddr.parse(text) catch { std.Malformed => continue }
+        if far.family() != ip.family() { continue }
+        let usual = near.ways_to(far)
+        if !usual.is_empty() { return !(ways.any() { way => usual.contains(way) }) }
+    }
+    true
+}
+
+/// What the system would send something to this address through. Nothing is sent.
+pub fn Neighborhood.ways_to(near: Neighborhood, ip: std.sys.IpAddr) -> Vec<str> needs { std.os.Libc, std.sys.Net } {
+    let socket = std.sys.dial_udp(std.sys.SocketAddr.from_ip(ip, 443)) catch { std.sys.IoError { .. } => return [] }
+    defer std.sys.Net.close_quiet(move socket)
+    let own = std.os.sockaddr_in(0, 0)
+    let length = std.os.SockLen { len: 128 }
+    std.os.Libc.getsockname(socket.borrow().raw_fd(), mut own, mut length) catch { std.os.Errno { .. } => return [] }
+    let source: std.sys.IpAddr = if ip is .V4(_) { .V4(std.sys.Ipv4Addr.from_bits(std.os.htonl(own.addr))) } else { .V6(std.sys.Ipv6Addr { hi: number_of(own.zero[0..8]), lo: number_of(own.zero[8..16]) }) }
+    [way.1.clone() for way in near.ways if way.0 == source]
+}
+
+priv fn neighborhood() -> Neighborhood needs { NetworkReading } fails { std.sys.IoError } {
+    let first = FirstAddress { at: 0 }
+    NetworkReading.list_addresses(mut first) catch { std.os.Errno { code } => fail std.sys.io_of(code, "the network") }
+    defer NetworkReading.free_addresses(first.at)
+    let networks: Vec<OwnNetwork> = []
+    let ways: Vec<(std.sys.IpAddr, str)> = []
+    let next = first.at
+    while next != 0 {
+        let own = std.bytes.Reader.new(memory_at(next, OWN_ADDRESS_BYTES))
+        next = own.u64_le() ?? 0
+        let (named_at, flags, address, mask, other_end) = (own.u64_le(), own.u64_le() ?? 0, own.u64_le() ?? 0, own.u64_le() ?? 0, own.u64_le() ?? 0)
+        let is_line = (flags & IS_LINE) != 0
+        if address_in(address) is .Some(ip) { ways.push((ip, name_at(named_at ?? 0))) }
+        match address_in(address) {
+            // Between only two computers, the mask says nothing.
+            .Some(.V4(ip)) => networks.push(.V4 { start: ip.bits(), mask: if is_line { ONLY_ONE } else { mask_in(mask) } }),
+            .Some(.V6(ip)) => networks.push(.V6(ip.hi / BELOW_48_BITS)),
+            .None => {},
+        }
+        if is_line && address_in(other_end) is .Some(.V4(ip)) { networks.push(.V4 { start: ip.bits(), mask: ONLY_ONE }) }
+    }
+    Neighborhood { networks, ways }
+}
+
+/// The name of a network card, which has at most 15 bytes.
+priv fn name_at(place: u64) -> str needs { NetworkReading } {
+    let name = std.bytes.Bytes.new()
+    for i in 0u64..16 {
+        let byte = memory_at(place + i, 1)[0]
+        if byte == 0 { break }
+        name.push_byte(byte)
+    }
+    std.text.from_utf8_lossy(name)
+}
+
+/// `length` bytes that belong to the list of the system.
+priv fn memory_at(place: u64, length: u64) -> Vec<u8> needs { NetworkReading } {
+    let bytes = std.bytes.Bytes.zeroed(length)
+    let _ = NetworkReading.copy_memory(mut bytes.slice_mut(0, length), place, std.ffi.CSize.from_u64(length))
+    bytes.view_of().to_vec()
+}
+
+/// The address in a `struct sockaddr`. None for one that isn't of the internet, such as that of a network card.
+priv fn address_in(place: u64) -> Option<std.sys.IpAddr> needs { NetworkReading } {
+    if place == 0 { return .None }
+    // macOS has the length first, and Linux takes two bytes for the kind.
+    let kind = memory_at(place, 2)[if is_linux() { 0u64 } else { 1u64 }]
+    if kind == 2 { return .Some(.V4(std.sys.Ipv4Addr.from_bits(number_of(memory_at(place + 4, 4)).to_u32()))) }
+    if kind != (if is_linux() { 10u8 } else { 30u8 }) { return .None }
+    .Some(.V6(std.sys.Ipv6Addr { hi: number_of(memory_at(place + 8, 8)), lo: number_of(memory_at(place + 16, 8)) }))
+}
+
+/// macOS leaves out the zeros at the end of a mask, and sometimes its kind.
+priv fn mask_in(place: u64) -> u32 needs { NetworkReading } {
+    if place == 0 { return ONLY_ONE }
+    let end = if is_linux() { 8 } else { std.num.min(memory_at(place, 1)[0].to_u64(), 8) }
+    if end <= 4 { return ONLY_ONE }
+    (number_of(memory_at(place + 4, end - 4)) << (8 * (8 - end))).to_u32()
+}
+
+priv fn number_of(bytes: [u8]) -> u64 {
+    let number: u64 = 0
+    for byte in bytes { number = number << 8 | byte.to_u64() }
+    number
+}

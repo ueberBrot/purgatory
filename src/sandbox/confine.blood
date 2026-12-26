@@ -1,0 +1,35 @@
+namespace purgatory
+
+/// What one command may touch. Paths are absolute with links resolved, as Seatbelt compares them.
+pub struct SandboxRules {
+    pub writable: Vec<str>
+    pub unreadable: Vec<str>
+    /// The folder that holds every sandbox. Of what is in it, only the writable folders can be read.
+    pub sandboxes: Option<str> = .None
+    /// The way to the network, on Linux. Without one, a command reaches nothing.
+    pub gates: Option<Gates> = .None
+    /// The folder that a command begins in, on Linux. Without one, it is that of the call.
+    pub cwd: Option<str> = .None
+    /// The other fields are only for macOS, where the command shares the network of the machine.
+    ///
+    /// The local ports that it may connect to, besides those that it may listen on.
+    pub local_ports: Vec<u16> = []
+    /// The local ports that it may listen on, on any address: Seatbelt can't tell the addresses apart.
+    pub listen_ports: Vec<u16> = []
+    /// The sockets of Purgatory that it may connect to.
+    pub sockets: Vec<str> = []
+    /// Whether it may connect to every local port, and listen on it.
+    pub any_local_port: bool = false
+    /// Whether it may ask macOS to check certificates. For that, macOS itself fetches addresses that a certificate
+    /// names, outside the sandbox and past the proxy.
+    pub macos_certificates: bool = false
+    /// The run that it belongs to, by which its processes are found.
+    pub run: Option<str> = .None
+    /// Whether it has a terminal of its own, whose path is the profile's parameter `TTY`.
+    pub own_terminal: bool = false
+}
+
+/// The call that starts `command` under these rules.
+priv fn confined(rules: SandboxRules, command: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if is_linux() { bubblewrap_call(rules, command)? } else { seatbelt_call(rules, command) }
+}

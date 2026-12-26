@@ -1,0 +1,64 @@
+---
+import { docs, github } from "../../links.ts";
+import City from "./City.astro";
+
+import "./hero.css";
+---
+
+<section class="hero" id="start">
+  <h1>
+    <span>Let your</span> <span>agent work</span>{" "}
+    <span>
+      on <em>a copy.</em>
+    </span>
+  </h1>
+  <p class="lead">
+    Purgatory runs commands and coding agents in a sandbox, on a copy of your
+    project. Review the changes, then accept the ones you want. Until then, your
+    project stays as it is.
+  </p>
+  <div class="table" data-state="ready">
+    <City />
+    <div class="acts">
+      <p role="status">
+        The red reflection is a copy. Let the agent work on it.
+      </p>
+      <div class="controls">
+        <button class="press" type="button" data-act="run">
+          Run the agent
+        </button>
+        <button class="press" type="button" data-act="accept">
+          Accept
+        </button>
+        <button class="stone hold" type="button" data-act="discard">
+          Hold to discard
+          <span class="fill" aria-hidden="true">
+            Hold to discard
+          </span>
+        </button>
+      </div>
+    </div>
+  </div>
+  <div class="next">
+    <div class="go">
+      <a class="press" href={docs("install")}>
+        Install Purgatory
+      </a>
+      <a class="stone" href={github}>
+        View on GitHub
+      </a>
+    </div>
+    <p class="warn">
+      <strong>
+        Do not use Purgatory in production, and do not rely on it for security
+        isolation.
+      </strong>{" "}
+      It is written in Blood, a new language that is not stable yet. Commands
+      and file formats can change without notice, and nobody has reviewed the
+      security of either. <a href={docs("limits")}>Read the limits</a>
+    </p>
+  </div>
+</section>
+<script>
+  import "./hero.ts";
+</script>

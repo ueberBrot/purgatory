@@ -1,0 +1,30 @@
+namespace purgatory
+
+/// How text looks in a terminal. Without colors, it stays as it is.
+@derive(Copy)
+pub struct Ink { is_on: bool = false }
+
+const STRONG: str = "1"
+const QUIET: str = "2"
+const BAD: str = "31"
+const GOOD: str = "32"
+const WARNING: str = "33"
+const ACCENT: str = "36"
+
+/// The ink for standard output (1) or errors (2). Agents and scripts read what doesn't go to a terminal, and look for lines
+/// that begin with `purgatory:`. So that is never colored, even if `FORCE_COLOR` asks for it.
+priv fn ink_for(output: i32) -> Ink needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    Ink { is_on: std.sys.Stdio.is_tty(output) && std.sys.ColorMode.Auto.is_enabled(output) }
+}
+
+pub fn Ink.paint(ink: Ink, color: str, text: str) -> str {
+    if ink.is_on && !color.is_empty() && !text.trim().is_empty() { "\u{1b}[${color}m$text\u{1b}[0m" } else { text.clone() }
+}
+
+/// The width of the terminal behind standard output. 0 without one, and then no line is broken.
+priv fn output_cols() -> u64 needs { std.sys.Stdio, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(1) { return 0 }
+    let output = std.os.from_raw(1)
+    defer { let _ = std.os.into_raw(move output) }
+    if (try std.sys.Tty.winsize(output)).ok() is .Some(size) && size.cols > 0 { size.cols.to_u64() } else { 80 }
+}

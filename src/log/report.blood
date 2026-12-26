@@ -1,0 +1,137 @@
+namespace purgatory
+
+/// How `purgatory logs` prints.
+@derive(Eq, Copy, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum LogFormat { Text, Json, Otel }
+
+/// How often a log that is followed is read again.
+const FOLLOW_EVERY_NS: u64 = 200_000_000
+
+/// Prints the log of one sandbox. Without an id, people get a list of all logs, and programs all of their entries. With
+/// `follow`, it goes on with whatever happens next: in one sandbox until that is gone, or else in all of them.
+priv fn print_logs(home: str, id: Option<str>, format: LogFormat, follow: bool)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Error, std.sys.IoError }
+{
+    let purgatory = purgatory_folder(home)?
+    let ids = logged_sandboxes(purgatory)?
+    if id is .Some(wanted) { ids = [whole_id(ids, wanted)? ?? fail .NoLog(wanted.clone())] }
+    if format is .Text && id.is_none() && !follow { return list_logs(home, purgatory, ids)? }
+    let printer = LogPrinter.new(home, format)
+    let tails: Vec<LogTail> = []
+    // Without an id, following begins now, and not with everything that ever happened.
+    let skips = follow && id.is_none()
+    for known in ids {
+        let tail = follow_log(purgatory, known)
+        // Without following, a command that goes on writing can't keep this from its end.
+        if skips { tail.at = tail.length() } else if !follow { tail.until = tail.length() }
+        tails.push(tail)
+    }
+    if skips && format is .Text { say("Waiting for something to happen in a sandbox. Ctrl-C ends this.") }
+    // The log that is printed, unless it is all of them.
+    let at: u64 = 0
+    while skips || at < tails.len() {
+        let entries: Vec<LogEntry> = []
+        // One log after the other, or all of them as it happened.
+        if skips {
+            for known in logged_sandboxes(purgatory)? { if !tails.any({ tail => tail.id == known }) { tails.push(follow_log(purgatory, known)) } }
+            for tail in mut tails { entries.append_move(tail.read()?) }
+            entries.sort_by() { a, b => time_of(a).cmp(time_of(b)) }
+        } else { entries = tails[at].read()? }
+        for entry in entries { printer.print(entry)? }
+        if follow && id.is_some() && entries.any({ entry => entry.event is .Accepted { stays: false, .. } || entry.event is .Discarded }) { break }
+        if !entries.is_empty() { continue }
+        if follow { std.sys.Clock.sleep(std.time.nanos(FOLLOW_EVERY_NS)) } else { at += 1 }
+    }
+    printer.finish()?
+}
+
+priv fn time_of(entry: LogEntry) -> i64 { if (try std.time.parse_rfc3339(entry.of.time)).ok() is .Some(at) { at.ns } else { 0 } }
+
+/// Prints entries one by one.
+priv struct LogPrinter {
+    format: LogFormat
+    story: Story
+    ink: Ink
+    /// See `output_cols`.
+    cols: u64
+}
+
+priv fn LogPrinter.new(home: str, format: LogFormat) -> LogPrinter needs { std.os.Libc, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+    LogPrinter { format, story: Story { home: home.clone() }, ink: ink_for(1), cols: output_cols() }
+}
+
+priv fn LogPrinter.print(mut printer: LogPrinter, entry: LogEntry) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    match printer.format {
+        .Json => print_line(entry.line())?,
+        .Otel => print_line(entry.otel_line())?,
+        .Text => {
+            printer.story.tell(entry, local_time(entry.of.time))
+            printer.print_told(false)?
+        }
+    }
+}
+
+/// Prints the last line too, even if the command never ended it.
+priv fn LogPrinter.finish(mut printer: LogPrinter) needs { std.sys.Stdio } fails { std.sys.IoError } { printer.print_told(true)? }
+
+priv fn LogPrinter.print_told(mut printer: LogPrinter, all: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = ""
+    for line in printer.story.take(all) { text.push(printer.drawn(line)) }
+    if !text.is_empty() { std.sys.Stdio.write_out(text)? }
+}
+
+priv fn LogPrinter.drawn(printer: LogPrinter, line: LogLine) -> str {
+    let text = ""
+    for row in log_rows(line, printer.cols) {
+        let color = row.kind.ansi_color()
+        // Only the bar beside the output is dim, not the output.
+        let ink = printer.ink
+        text.push("${ink.paint(QUIET, row.time)}${ink.paint(color, row.sign)}${ink.paint(if row.kind is .Output { "" } else { color }, row.text)}\n")
+    }
+    text
+}
+
+priv fn LogLineKind.ansi_color(kind: LogLineKind) -> str {
+    match kind {
+        .Sandbox | .Command => STRONG,
+        .Day | .Detail | .Output => QUIET,
+        .Good => GOOD,
+        .Bad => BAD,
+        .Warning => WARNING,
+        .Blank | .Note => "",
+    }
+}
+
+/// One line per log, newest first.
+priv fn list_logs(home: str, purgatory: str, ids: Vec<str>) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let ink = ink_for(1)
+    let logs: Vec<(i64, str)> = []
+    let now = std.sys.Clock.wall()
+    for id in ids {
+        let tail = follow_log(purgatory, id)
+        tail.until = tail.length()
+        let entries = tail.read()?
+        if entries.is_empty() { continue }
+        let began = time_of(entries[0])
+        let project = "?"
+        let state = if std.sys.Fs.exists("$purgatory/$id")? { "open" } else { "deleted" }
+        let commands: u64 = 0
+        while !entries.is_empty() {
+            for entry in entries {
+                match entry.event {
+                    .Created(at) => project = project_path(at, home),
+                    .Started => commands += 1,
+                    .Accepted { stays: false, .. } => state = "accepted",
+                    .Discarded => state = "discarded",
+                    _ => {}
+                }
+            }
+            entries = tail.read()?
+        }
+        logs.push((began, "${ink.paint(STRONG, shown_path(id))}  ${ink.paint(QUIET, padded(age_of(began, now.ns), 11))}  ${ink.paint(if state == "accepted" { GOOD } else if state == "open" { "" } else { QUIET }, padded(state, 9))}  ${padded(counted(commands, "command"), 11)}  ${shown_path(project)}"))
+    }
+    logs.sort_by() { a, b => b.0.cmp(a.0) }
+    for (_, line) in logs { print_line(line)? }
+    if logs.is_empty() { say("No logs yet. 'purgatory run' begins one.") } else { say("To read one: purgatory logs ID") }
+}

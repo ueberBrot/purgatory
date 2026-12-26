@@ -1,0 +1,331 @@
+namespace purgatory
+
+/// The commits that only the copy has. No accept brings back `.git`, so they are gone with the sandbox.
+@derive(Eq)
+pub struct History {
+    pub commits: Vec<Commit> = []
+    /// Whether commands changed the history in a way that Purgatory couldn't read.
+    pub is_unknown: bool = false
+    /// How the commits spell files that the review shows under another spelling.
+    pub respelled: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct Commit {
+    pub hash: str
+    /// The branch, tag or stash that holds it. Empty for one that the checked out files are based on: an accept brings
+    /// what it changed, though not the commit.
+    pub place: str
+    pub subject: str
+    /// What it changed, relative to the project. Empty for a stash.
+    pub files: Vec<str> = []
+}
+
+pub fn History.is_empty(history: History) -> bool { history.commits.is_empty() && !history.is_unknown }
+
+/// How many commits have changes that an accept brings.
+pub fn History.count_taken(history: History) -> u64 {
+    let count: u64 = 0
+    for commit in history.commits { if commit.place.is_empty() { count += 1 } }
+    count
+}
+
+/// The commits whose changes an accept brings.
+pub fn History.taken(history: History) -> Vec<Commit> { [commit.clone() for commit in history.commits if commit.place.is_empty()] }
+
+/// Whether an accept brings the changes of any commit.
+pub fn History.brings_commits(history: History) -> bool { history.commits.any() { commit => commit.place.is_empty() } }
+
+/// Which files a commit holds that aren't among the changes, because a later commit took them back. An accept into a branch
+/// brings them all the same.
+pub fn Commit.hidden_files(commit: Commit, changed: Set<str>) -> Vec<str> {
+    if commit.place.is_empty() { [path.clone() for path in commit.files if !changed.contains(path)] } else { [] }
+}
+
+/// The files that the changes show, under every spelling that the commits have.
+pub fn Review.shown_paths(review: Review) -> Set<str> {
+    let shown = set_of([change.path.clone() for change in review.changes])
+    for path in review.history.respelled { shown.insert(path.clone()) }
+    shown
+}
+
+/// On macOS, git stores an accent as a part of its letter, and the folder can have it as a character of its own. Both name one file.
+priv fn Review.names_respelled(review: Review, box: Sandbox) -> Vec<str> needs { std.sys.Fs } {
+    if is_linux() { return [] }
+    let known: Set<u64> = Set.new()
+    for change in review.changes { if !std.bytes.is_ascii(std.bytes.of_str(change.path)) && change.after is .Some(after) { known.insert(after.inode) } }
+    if known.is_empty() { return [] }
+    let shown = set_of([change.path.clone() for change in review.changes])
+    let found: Set<str> = Set.new()
+    for commit in review.history.commits {
+        for path in commit.files {
+            if std.bytes.is_ascii(std.bytes.of_str(path)) || shown.contains(path) || found.contains(path) { continue }
+            if (try std.sys.Fs.lstat(box.in_copy(path))).ok() is .Some(there) && known.contains(there.inode) { found.insert(path.clone()) }
+        }
+    }
+    let paths = [path.clone() for path in found.items_view()]
+    paths.sort()
+    paths
+}
+
+/// The hidden files of all commits, each of them once.
+pub fn Review.hidden_files(review: Review) -> Vec<str> {
+    let changed = review.shown_paths()
+    let hidden: Vec<str> = []
+    for commit in review.history.commits {
+        for path in commit.hidden_files(changed) { if changed.insert(path.clone()) { hidden.push(path.clone()) } }
+    }
+    hidden
+}
+
+/// The commits whose changes an accept leaves behind.
+pub fn History.left_behind(history: History) -> Vec<Commit> { [commit.clone() for commit in history.commits if !commit.place.is_empty()] }
+
+/// Whether the sandbox stays when these changes are accepted, because it holds more than them.
+pub fn Review.keeps_sandbox(review: Review, only: Vec<str>) -> bool {
+    !only.is_empty() || review.history.is_unknown || review.history.commits.any() { commit => !commit.place.is_empty() }
+}
+
+/// The branches, tags and stashes that hold these commits, each of them once.
+priv fn places_of(commits: Vec<Commit>) -> Vec<str> {
+    let (places, known): (Vec<str>, Set<str>) = ([], Set.new())
+    for commit in commits { if known.insert(commit.place.clone()) { places.push(commit.place.clone()) } }
+    places
+}
+
+/// What an accept does with the commits, in whole sentences. Nothing without any.
+priv fn about_commits(review: Review, id: str) -> Vec<str> {
+    let sentences: Vec<str> = []
+    let history = review.history
+    let (taken, left, hidden) = (history.taken(), history.left_behind(), review.hidden_files())
+    if !taken.is_empty() {
+        sentences.push("Accept brings the changes of ${counted(taken.len(), "commit")}. To bring the ${if taken.len() == 1 { "commit itself" } else { "commits themselves" }}: purgatory accept $id --branch NAME")
+    }
+    if !hidden.is_empty() { sentences.push("${about_hidden(hidden)} To see them: purgatory diff $id") }
+    if !left.is_empty() { sentences.push(about_left(left, id)) }
+    if history.is_unknown {
+        sentences.push("The git history of the sandbox can't be read, so it may hold commits that accept leaves there. To look: purgatory exec $id git log --all")
+    }
+    sentences
+}
+
+priv fn about_hidden(hidden: Vec<str>, width: u64 = std.u64.MAX) -> str {
+    "The commits also hold ${few_of(hidden, width)}, which the changes don't show, but a branch would get."
+}
+
+priv fn about_left(left: Vec<Commit>, id: str) -> str {
+    let places = places_of(left)
+    let next = if places[0].starts_with("stash@") { "stash pop" } else { "merge ${shell_word(places[0])}" }
+    "Accept leaves ${counted(left.len(), "commit")} in the sandbox: ${few_of(places)}. To bring the changes too: purgatory exec $id git $next"
+}
+
+/// Every commit that the project had when it was copied, or that an accept took since then: the tips of its branches and
+/// tags, and its stashes. The first line is the commit that was checked out when it was copied. No command can write it.
+pub fn Sandbox.known_commits(box: Sandbox) -> str { "${box.root}/commits" }
+
+/// Stands before a commit in that file whose changes arrived as files, so the project doesn't have the commit itself.
+const ONLY_FILES: str = "+"
+
+const COMMITS_IN_REFTABLE: str = """
+    git rev-parse --quiet --verify HEAD
+    git for-each-ref --format='%(objectname)' || exit
+    git --no-pager log --no-color --walk-reflogs --format=%H refs/stash -- 2> /dev/null
+    exit 0
+    """
+
+/// Notes what the copy has in its history before any command runs. Without git, nobody can read a reftable, and then a
+/// later review can't tell what is new. Links are also left to git, which runs with the rights of a command.
+priv fn save_known_commits(box: Sandbox, home: str) needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let at = box.in_copy(".git")
+    let is_for_git = ["reftable", "HEAD", "packed-refs", "refs", "logs/refs/stash"].any() { name =>
+        (try std.sys.Fs.lstat("$at/$name")).ok() is .Some(entry) && (name == "reftable" || entry.kind is .Symlink)
+    }
+    let known = (if is_for_git { ask_git(box, home, COMMITS_IN_REFTABLE, "")? } else { commits_in(at)? }) ?? return
+    std.sys.write_text(box.known_commits(), known)?
+}
+
+/// The names of all commits in git's own text files, one per line. A file of a branch holds only that, `packed-refs`
+/// begins its lines with it, and the log of the stash has it as the second word. None when one of them is too long.
+priv fn commits_in(repository: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let head = short_text(repository, "HEAD")?
+    let packed = short_text(repository, "packed-refs")?
+    if head.starts_with("ref: ") {
+        let name = head["ref: ".len()..head.len()].trim().clone()
+        // Git takes no other name, and this could lead out of the repository.
+        if !name.starts_with("refs/") || name.split("/").contains("..") { return .None }
+        head = short_text(repository, name)?
+        if head.is_empty() { for line in packed.lines() { if line.ends_with(" $name") { head = line.clone() } } }
+    }
+    // The checked out commit comes first.
+    let texts: Vec<str> = [head, packed, short_text(repository, "logs/refs/stash")?]
+    let folders: Vec<str> = if std.sys.Fs.exists("$repository/refs")? { ["refs"] } else { [] }
+    while (try folders.pop()).ok() is .Some(folder) {
+        for entry in std.sys.Fs.list("$repository/$folder")? {
+            let place = "$folder/${entry.name}"
+            match entry.kind { .Dir => folders.push(place), .File => texts.push(short_text(repository, place)?), _ => {} }
+        }
+    }
+    let names = ""
+    for text in texts {
+        for line in text.lines() {
+            let words = line.split(" ")
+            for i in 0..std.num.min(words.len(), 2) { if is_commit_name(words[i]) { names.push("${words[i]}\n") } }
+        }
+    }
+    .Some(names)
+}
+
+/// Git's own text files are shorter, also with very many branches.
+const LONGEST_GIT_TEXT: u64 = 67_108_864
+
+/// What a file of the repository holds, and nothing when there is none. None for one that is too long.
+priv fn short_text(repository: str, name: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    let file = (try open_file("$repository/$name")).ok() ?? return .Some("")
+    defer std.sys.Fs.close_quiet(move file)
+    .Some(std.text.from_utf8_lossy((try std.sys.Fs.read_regular_bounded_fd(file, LONGEST_GIT_TEXT)).ok()?))
+}
+
+/// SHA-1 or SHA-256.
+priv fn is_commit_name(word: str) -> bool { (word.len() == 40 || word.len() == 64) && std.enc.is_lower_hex(word) }
+
+/// Counts these commits as known from now on, because an accept brought them, or their changes. See `ONLY_FILES`.
+pub fn Sandbox.know_commits(box: Sandbox, commits: Vec<Commit>, mark: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if commits.is_empty() { return }
+    let known = text_at(box.known_commits())
+    for commit in commits { known.push("$mark${commit.hash}\n") }
+    std.sys.Fs.write_atomic(box.known_commits(), known)?
+    box.forget_shown([], commits)?
+}
+
+/// Lists commits with where they were found, and then the files of each: first those of HEAD, which have no place, then those
+/// of other branches and tags, and the stashes. See `listed_commits` for how each begins. Each
+/// list asks for one more than `MOST_COMMITS`, so a longer one shows.
+///
+/// What a remote branch holds is on a server, or came from there, so leaving it behind loses nothing. But a command can write
+/// the remote branches of the copy, so they hide nothing that an accept brings.
+const NEW_COMMITS: str = """
+    known=$$(cat)
+    list() {
+      place=$$1; shift
+      printf '%s\\n' "$$known" | git --no-pager -c log.showSignature=false -c log.showRoot=true log --no-color --max-count=20001 --ignore-missing -c --no-renames \\
+        --name-only -z --format="%x00/%H%x09$$place%x09%s" --stdin "$$@"
+    }
+    list '' HEAD || exit
+    printf '\\0'
+    list %S --branches --tags --not HEAD --remotes || exit
+    [ -e .git/logs/refs/stash ] || [ -e .git/reftable ] || exit 0
+    git --no-pager log --no-color --max-count=20001 --walk-reflogs -z --format='%x00/%H%x09%gd%x09%s' refs/stash -- 2> /dev/null
+    exit 0
+    """
+
+/// Git can name very many files.
+const LONGEST_GIT_ANSWER: u64 = 268_435_456
+
+/// The review of more commits than this would take too long, and nobody reads it.
+const MOST_COMMITS: u64 = 20_000
+
+/// The commits that commands made. Asking git takes longer than a small review, so that only happens when something in
+/// its folder moved.
+priv fn history_of(box: Sandbox, home: str) -> History needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    if !box.has_touched_history()? { return History {} }
+    if !std.sys.Fs.exists(box.known_commits())? { return History { is_unknown: true } }
+    let known = text_at(box.known_commits()).replace(ONLY_FILES, "")
+    let without_known = std.text.join(["^$name\n" for name in known.lines()], "")
+    let printed = ask_git(box, home, NEW_COMMITS, without_known)? ?? return History { is_unknown: true }
+    let old = set_of(known.lines())
+    let commits: Vec<Commit> = []
+    let (lines, files) = listed_commits(printed)
+    // What is missing in a list would be gone with the sandbox, without a word.
+    if lines.len() > MOST_COMMITS { return History { is_unknown: true } }
+    for i in 0..lines.len() {
+        let parts = lines[i].clone()
+        // Only a tree that git never makes can look like this, or something that isn't from git at all.
+        if parts.len() < 3 || !is_commit_name(parts[0]) { return History { is_unknown: true } }
+        if old.contains(parts[0]) { continue }
+        commits.push(Commit { hash: parts[0].clone(), place: parts[1].clone(), subject: std.text.join(parts[2..parts.len()].to_vec(), "\t"), files: files[i].clone() })
+    }
+    History { commits }
+}
+
+/// The commits in what git prints for `NEW_COMMITS`, each as its words, and the files of each. A commit comes after an empty
+/// word, and begins with a slash. In a merge, an empty word also comes before the files. No file has an empty name, or one
+/// that begins with a slash.
+priv fn listed_commits(printed: str) -> (Vec<Vec<str>>, Vec<Vec<str>>) {
+    let commits: Vec<Vec<str>> = []
+    let files: Vec<Vec<str>> = []
+    let after_empty = true
+    for word in printed.split("\0") {
+        if !word.is_empty() {
+            if after_empty && word.starts_with("/") {
+                commits.push(word[1..word.len()].clone().split("\t"))
+                files.push([])
+            } else if (try files.pop()).ok() is .Some(own) {
+                // The first one stands on a line of its own, but not in a merge.
+                own.push(if own.is_empty() && !after_empty && word.starts_with("\n") { word[1..word.len()].clone() } else { word.clone() })
+                files.push(own)
+            }
+        }
+        after_empty = word.is_empty()
+    }
+    (commits, files)
+}
+
+/// The review, also with the commits.
+priv fn review_with_history(box: Sandbox, home: str) -> Review
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    // First, since git runs with the settings of the copy, which can start a program that changes files there.
+    let history = history_of(box, home)?
+    let review = review_sandbox(box)?
+    review.history = history
+    review.history.respelled = review.names_respelled(box)
+    // The commits say more than this, unless there was no repository before.
+    if std.sys.Fs.exists(box.in_original(".git"))? { review.left_out.retain() { path => path != ".git" } }
+    review
+}
+
+/// Whether a command did anything to git's folder. Git puts every file there in place by renaming it, and that shows in
+/// the change time of the folder around it. A command can also write into the files that say which commits there are.
+pub fn Sandbox.has_touched_history(box: Sandbox) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(box.in_copy(".git"))? { return false }
+    let places: Vec<str> = [".git"]
+    for name in ["HEAD", "index", "info/grafts", "packed-refs", "refs", "reftable", "shallow"] {
+        if std.sys.Fs.exists(box.in_copy(".git/$name"))? { places.push(".git/$name") }
+    }
+    while (try places.pop()).ok() is .Some(place) {
+        let entry = std.sys.Fs.lstat(box.in_copy(place))?
+        if box.touched(place, entry) { return true }
+        if place == ".git" || !(entry.kind is .Dir) { continue }
+        for inner in std.sys.Fs.list(box.in_copy(place))? { places.push("$place/${inner.name}") }
+    }
+    false
+}
+
+/// Starts a program with nothing of Purgatory's environment but the way to git. With its folder named, git doesn't look for
+/// another one above the copy. A command could have told git to show another commit in the place of the real one, or other
+/// parents of it, to look at another folder, and to ask its own programs what changed. A file with other parents that can't
+/// exist gives no warning.
+const WITH_PATH_ONLY: str = """
+    home=$$1 temp=$$2; shift 2
+    exec /usr/bin/env -i "PATH=$$PATH" "HOME=$$home" "TMPDIR=$$temp" GIT_DIR=.git GIT_WORK_TREE=. GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none GIT_CONFIG_COUNT=6 \\
+      GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \\
+      GIT_CONFIG_KEY_2=core.commitGraph GIT_CONFIG_VALUE_2=false GIT_CONFIG_KEY_3=log.showSignature GIT_CONFIG_VALUE_3=false \\
+      GIT_CONFIG_KEY_4=core.trustctime GIT_CONFIG_VALUE_4=true GIT_CONFIG_KEY_5=core.checkStat GIT_CONFIG_VALUE_5=default "$$@"
+    """
+
+/// What a script of git commands prints in the copy, or None when it fails.
+priv fn ask_git(box: Sandbox, home: str, script: str, input: str) -> Option<str>
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { std.sys.IoError }
+{
+    let printed = output_in_sandbox(git_in_copy(box, home, script)?, input, LONGEST_SCRIPT_NS, LONGEST_GIT_ANSWER)? ?? return .None
+    .Some(std.text.from_utf8_lossy(printed))
+}
+
+/// The call that runs a script of git commands in the copy. A command may have changed the settings or the hooks there, so
+/// the script has no more rights than a command, and no network.
+priv fn git_in_copy(box: Sandbox, home: str, script: str, args: Vec<str> = []) -> ScriptCall needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let call: Vec<str> = ["-c", WITH_PATH_ONLY, "sh", box.home(), box.temp()]
+    let run = random_id()?
+    call.append_move(confined(SandboxRules { run: .Some(run.clone()), ..box.rules(home)? }, words_of_script(script, args))?)
+    ScriptCall { command: std.sys.Command { args: call, cwd: box.project(), ..std.sys.command("/bin/sh") }, run }
+}

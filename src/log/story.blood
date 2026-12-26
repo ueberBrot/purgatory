@@ -1,0 +1,238 @@
+namespace purgatory
+
+/// One line of a log as people read it.
+@derive(Eq)
+pub struct LogLine {
+    kind: LogLineKind
+    /// On the user's own clock, or empty when the line belongs to the one above.
+    time: str = ""
+    text: str = ""
+}
+
+/// What a line is about. Each place that shows a log colours it by this.
+@derive(Eq, Copy)
+pub enum LogLineKind { Blank, Sandbox, Day, Command, Detail, Output, Good, Bad, Warning, Note }
+
+/// A time as the user's clock and calendar show it.
+@derive(Eq)
+pub struct LocalTime { day: str, clock: str }
+
+/// A log as people read it. It grows with every entry, so it also fits a log that is still being written.
+pub struct Story {
+    lines: Vec<LogLine> = []
+    home: str = ""
+    /// Whether it tells which sandbox it is about. The dashboard shows that beside it.
+    names_sandbox: bool = true
+    sandbox: str = ""
+    day: str = ""
+    /// What the last line was about, also when that line was taken out already.
+    above: LogLineKind = .Blank
+    /// The command that the last lines belong to.
+    run: str = ""
+    /// How to call the commands so far, by run.
+    commands: Map<str, str> = Map.new()
+    /// The output after the last line break, as it came. It is read again once there is more of it, since it may end within
+    /// an escape sequence.
+    unfinished: str = ""
+    /// The kind of escape sequence that goes on over the line break before it.
+    escape: ansi.Pending = .None
+}
+
+/// Output without a line break is broken after this many bytes.
+const MOST_UNFINISHED: u64 = 65_536
+
+pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
+    let LogEntry { of, event } = entry
+    // The end of the command names all of them together.
+    if event is .Blocked(_) { return }
+    if of.sandbox != story.sandbox {
+        if story.names_sandbox {
+            story.space()
+            let copy = if event is .Created(project) { ", a copy of ${project_path(project, story.home)}" } else { "" }
+            story.add(.Sandbox, "Sandbox ${of.sandbox}$copy")
+        }
+        story.sandbox = of.sandbox.clone()
+        story.day = ""
+        story.run = ""
+    }
+    if at.day != story.day {
+        if !(story.above is .Sandbox) { story.space() }
+        story.add(.Day, at.day)
+        story.day = at.day.clone()
+        story.run = ""
+    }
+    match event {
+        .Created => story.note(.Note, at, "Copied the project"),
+        .Started { command, cwd, allow, listen, env } => {
+            let lines = shell_line(command).split("\n")
+            story.commands.insert(of.run.clone(), shortened(lines[0]))
+            story.note(.Command, at, "$$ ${lines[0]}")
+            for line in lines.slice(1, lines.len()) { story.add(.Command, "  $line") }
+            if cwd != "." { story.add(.Detail, "In the folder ${named(cwd)}") }
+            if !allow.is_empty() { story.add(.Detail, "May reach ${std.text.join(allow, ", ")}") }
+            if !listen.is_empty() { story.add(.Detail, "May serve on port ${std.text.join(["$port" for port in listen], ", ")}") }
+            if !env.is_empty() { story.add(.Detail, "Got the variables ${std.text.join(env, ", ")}") }
+            story.run = of.run.clone()
+        }
+        .Output { text, .. } => {
+            story.go_on(of.run, at)
+            story.add_output(text)
+        }
+        .Blocked(_) => {},
+        .Ssh { call, refused } => {
+            story.go_on(of.run, at)
+            story.add(if refused { .Warning } else { .Detail }, "${if refused { "Refused ssh" } else { "Used your SSH:" }} ${shown_path(call)}")
+        }
+        .Ended { status, ms, blocked, not_public, more_blocked, left_out } => {
+            let end = "${ending(status)} after ${duration(ms)}"
+            let kind = if status == 0 { LogLineKind.Good } else { LogLineKind.Bad }
+            if story.run == of.run { story.add(kind, end) } else { story.note(kind, at, "$end: ${story.command(of.run)}") }
+            for trouble in block_report([logged_refusal(host, not_public) for host in blocked]) { story.add(.Warning, trouble.line()) }
+            if more_blocked == .Some(true) { story.add(.Warning, Refusal.More.trouble().line()) }
+            if left_out is .Some(bytes) { story.add(.Warning, "The log is too long to take the last ${size_of(bytes)} of output") }
+            story.run = ""
+        }
+        .Accepted { changes, stays, branch } => story.note(.Good, at, "Accepted ${counted(changes, "change")}${if branch is .Some(name) { " into the branch $name" } else { "" }}${if stays { ", and kept the sandbox" } else { "" }}"),
+        .Discarded => story.note(.Note, at, "Discarded the sandbox"),
+    }
+}
+
+/// Takes out the lines that no later entry changes any more. With `all`, also one that is still growing.
+pub fn Story.take(mut story: Story, all: bool) -> Vec<LogLine> {
+    if all { story.settle() }
+    std.mem.take(mut story.lines)
+}
+
+/// The line that is still growing. Only who shows it asks for it: reading it again for each piece of output would take ages.
+pub fn Story.growing(story: Story) -> Option<LogLine> {
+    let escape = story.escape
+    let text = as_shown(story.unfinished, mut escape)
+    if text.is_empty() { .None } else { .Some(LogLine { kind: .Output, text }) }
+}
+
+priv fn Story.command(story: Story, run: str) -> str { story.commands.get_cloned(run) ?? "a command" }
+
+/// Says which command the next line is from, if another one was heard last.
+priv fn Story.go_on(mut story: Story, run: str, at: LocalTime) {
+    if story.run == run { return }
+    story.note(.Command, at, "$$ ${story.command(run)} (goes on)")
+    story.run = run.clone()
+}
+
+/// Something that stands on its own, with the time and a line of space above it.
+priv fn Story.note(mut story: Story, kind: LogLineKind, at: LocalTime, text: str) {
+    story.space()
+    story.push_line(LogLine { kind, time: at.clock.clone(), text: text.clone() })
+}
+
+priv fn Story.add(mut story: Story, kind: LogLineKind, text: str) {
+    story.push_line(LogLine { kind, text: text.clone() })
+}
+
+/// Whatever the output began ends here.
+priv fn Story.push_line(mut story: Story, move line: LogLine) {
+    story.settle()
+    story.above = line.kind
+    story.lines.push(line)
+}
+
+priv fn Story.settle(mut story: Story) {
+    if story.growing() is .Some(line) { story.lines.push(line) }
+    story.unfinished = ""
+    story.escape = .None
+}
+
+priv fn Story.space(mut story: Story) { if !(story.above is .Blank) { story.add(.Blank, "") } }
+
+priv fn Story.add_output(mut story: Story, text: str) {
+    story.unfinished.push(text)
+    story.above = .Output
+    if !text.contains("\n") && story.unfinished.len() <= MOST_UNFINISHED { return }
+    let lines = story.unfinished.split("\n")
+    if lines[lines.len() - 1].len() > MOST_UNFINISHED { lines.push("") }
+    story.unfinished = lines.pop() ?? ""
+    for line in lines { story.lines.push(LogLine { kind: .Output, text: as_shown(line, mut story.escape) }) }
+}
+
+/// What a terminal would show of a line at the end: a carriage return begins it again, as progress bars do.
+priv fn as_shown(line: str, mut escape: ansi.Pending) -> str {
+    // Nearly all lines are plain.
+    if escape is .None && end_of_run(std.bytes.of_str(line), 0, true) == line.len() { return line.clone() }
+    let plain = std.bytes.Bytes.new()
+    ansi.strip_into(std.bytes.of_str(line), mut escape, .All, mut plain)
+    let parts = [part.clone() for part in std.text.from_utf8_lossy(plain).split("\r") if !part.is_empty()]
+    std.text.replace(parts.pop() ?? "", "\t", "    ")
+}
+
+/// A line of a log as it stands on a screen: the time, a sign and the text, or spaces in their place.
+pub struct LogRow { kind: LogLineKind, time: str, sign: str, text: str }
+
+/// Breaks a line where the screen ends, and goes on below its beginning. Without a width, or with too little of it, the
+/// line stays whole.
+priv fn log_rows(line: LogLine, cols: u64) -> Vec<LogRow> {
+    if line.kind is .Blank { return [LogRow { kind: .Blank, time: "", sign: "", text: "" }] }
+    let is_heading = line.kind is .Sandbox || line.kind is .Day
+    let sign = line.kind.sign()
+    let indent: u64 = if is_heading { 0 } else if sign.is_empty() { 10 } else { 12 }
+    let parts: Vec<str> = [visible(std.bytes.of_str(line.text))]
+    if cols > indent + 20 { parts = wrapped(parts[0], cols - indent) }
+    let rows: Vec<LogRow> = []
+    for text in move parts {
+        let is_first = rows.is_empty()
+        let time = if is_first { line.time } else { "" }
+        rows.push(LogRow {
+            kind: line.kind,
+            time: if is_heading { "" } else { padded(time, 10) },
+            // The bar beside the output goes on, other signs stand only once.
+            sign: if sign.is_empty() { "" } else if is_first || line.kind is .Output { "$sign " } else { "  " },
+            text,
+        })
+    }
+    rows
+}
+
+/// What stands before a line, so that it also reads well without colours.
+pub fn LogLineKind.sign(kind: LogLineKind) -> str {
+    match kind {
+        .Output => "│",
+        .Good => "✓",
+        .Bad => "✗",
+        .Warning => "▲",
+        _ => "",
+    }
+}
+
+/// How a command ended, for people.
+priv fn ending(status: u8) -> str {
+    let signal = match status {
+        0 => return "Succeeded",
+        130 => "Ctrl-C (SIGINT)",
+        134 => "a crash (SIGABRT)",
+        137 => "SIGKILL",
+        139 => "a crash (SIGSEGV)",
+        143 => "SIGTERM",
+        _ => return "Failed with exit status $status",
+    }
+    "Stopped by $signal, exit status $status,"
+}
+
+priv fn duration(ms: u64) -> str {
+    if ms < 1000 { return "$ms ms" }
+    if ms < 60_000 { return "${ms / 1000}.${ms / 100 % 10} s" }
+    if ms < 3_600_000 { return "${ms / 60_000} min ${ms / 1000 % 60} s" }
+    "${ms / 3_600_000} h ${ms / 60_000 % 60} min"
+}
+
+/// A command as one line of at most 60 bytes.
+priv fn shortened(line: str) -> str {
+    if line.len() <= 60 { return line.clone() }
+    let start = std.bytes.Bytes.from_vec(std.bytes.of_str(line)[0..57].to_vec())
+    "${std.text.from_utf8_lossy(start.view_of()[0..57 - cut_letter(start)])}..."
+}
+
+/// The time of an entry on the user's own clock.
+priv fn local_time(time: str) -> LocalTime needs { std.sys.Clock } {
+    let at = std.time.parse_rfc3339(time) ?? return LocalTime { day: "", clock: time.clone() }
+    let local = std.time.at_offset(at, std.sys.Clock.zone_offset(at) ?? 0)
+    LocalTime { day: "${local.date.day.to_u64()} ${std.time.format_civil(local, "%B %Y")}", clock: std.time.format_time(local.time) }
+}

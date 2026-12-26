@@ -1,0 +1,55 @@
+namespace purgatory
+
+/// Sockets, and a way to wait until something happens on one of them.
+pub struct Waiter {
+    priv poller: std.sys.Poller
+    priv ready: Vec<std.sys.PollEvent>
+}
+
+@derive(Copy, Eq)
+pub enum Watched { Listener, Client, Server }
+
+priv fn Watched.token(socket: Watched) -> std.sys.Token {
+    std.sys.Token { raw: match socket { .Listener => 0, .Client => 1, .Server => 2 } }
+}
+
+pub fn Waiter.new() -> Waiter needs { std.sys.Poll } fails { std.sys.IoError } {
+    Waiter { poller: std.sys.Poll.open()?, ready: [] }
+}
+
+/// Waits for the clients of a listener.
+pub fn Waiter.on(listener: std.os.Fd) -> Waiter needs { std.sys.Poll } fails { std.sys.IoError } {
+    let waiter = Waiter.new()?
+    errdefer waiter.close()
+    waiter.watch(listener, .Listener)?
+    waiter
+}
+
+/// A connection reports each change once, so read and write until nothing moves before waiting again. A listener
+/// reports for as long as a client waits.
+pub fn Waiter.watch(mut w: Waiter, socket: std.os.Fd, name: Watched) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let interest = std.sys.Interest.of(.Readable)
+    if name != .Listener { interest = interest.with(.Writable).with(.Edge) }
+    std.sys.Poll.register_fd(mut w.poller, socket.borrow(), name.token(), interest)?
+}
+
+pub fn Waiter.unwatch(mut w: Waiter, socket: std.os.Fd) needs { std.sys.Poll } {
+    std.sys.Poll.deregister_fd(mut w.poller, socket.borrow()) ?? ()
+}
+
+/// False when the time is over, the task is cancelled, or the kernel can't watch the sockets any more.
+pub fn Waiter.wait(mut w: Waiter, seconds: Option<u64>) -> bool needs { std.sys.Poll, std.tasks.Tasks } {
+    let timeout: Option<u64> = if seconds is .Some(n) { .Some(n * 1_000_000_000) } else { .None }
+    scope {
+        let count = std.sys.Poll.wait(mut w.poller, mut w.ready, timeout) ?? 0
+        // A signal can end the wait early, without an event.
+        (count > 0 || seconds.is_none()) && !std.tasks.scope_token().is_cancelled()
+    }
+}
+
+/// Whether the last wait found that `socket` can be written to, or failed.
+pub fn Waiter.can_write(w: Waiter, socket: Watched) -> bool {
+    w.ready.any() { event => event.token == socket.token() && event.writable }
+}
+
+pub fn Waiter.close(mut w: Waiter) needs { std.sys.Poll } { std.sys.Poll.close(mut w.poller) ?? () }

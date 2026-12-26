@@ -1,0 +1,92 @@
+namespace purgatory
+
+/// A login file as Codex writes it, whose access token still holds for so many seconds.
+priv fn codex_login(seconds: i64) -> str needs { std.sys.Clock } {
+    let exp = std.sys.Clock.wall().ns / 1_000_000_000 + seconds
+    let access = "head.${std.enc.base64_str("{\"exp\":$exp}", .UrlNoPad)}.signature"
+    let tokens = "{\"id_token\":\"identity\",\"access_token\":\"$access\",\"refresh_token\":\"renewal\",\"account_id\":\"account\"}"
+    "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":\"api-key\",\"tokens\":$tokens,\"last_refresh\":\"2026-01-01T00:00:00Z\"}"
+}
+
+const COPY_LOGIN: str = "cp \"$$HOME/.codex/auth.json\" \"$$HOME/seen\"; ls -l \"$$HOME/.codex/auth.json\" | cut -c 1-10 > \"$$HOME/mode\""
+
+test "a lent login can't be renewed, and is gone after the command" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let login = codex_login(3600)
+        std.sys.write_text("$at/home/.codex/auth.json", login)?
+        exec_in_sandbox(box, "$at/home", Launch { command: ["/bin/sh", "-c", COPY_LOGIN], codex_login: true })?
+
+        let seen = std.sys.Fs.read_text("${box.home()}/seen")?
+        assert seen.contains("\"access_token\":\"head.") && seen.contains("\"refresh_token\":\"\"")
+        assert !seen.contains("renewal") && !seen.contains("api-key")
+        assert std.sys.Fs.read_text("${box.home()}/mode")? == "-rw-------\n"
+        assert !std.sys.Fs.exists("${box.home()}/.codex/auth.json")?
+        assert std.sys.Fs.read_text("$at/home/.codex/auth.json")? == login
+    }
+}
+
+test "a login that is missing, or about to end, isn't lent" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        for (text, refusal) in [("secret\n", Error.NoCodexLogin), ("{\"OPENAI_API_KEY\":\"api-key\"}", Error.NoCodexLogin), (codex_login(60), Error.CodexLoginExpired)] {
+            std.sys.write_text("$at/home/.codex/auth.json", text)?
+            let refused = try { exec_in_sandbox(box, "$at/home", Launch { command: ["/usr/bin/true"], codex_login: true })?; false } catch {
+                Error.NoCodexLogin => refusal is .NoCodexLogin,
+                Error.CodexLoginExpired => refusal is .CodexLoginExpired,
+                _ => ?,
+            }
+            assert refused
+        }
+    }
+}
+
+test "a link that a command left can't lead the login out of the sandbox" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let login = codex_login(3600)
+        std.sys.write_text("$at/home/.codex/auth.json", login)?
+        run_script(box, "$at/home", "rm -rf \"$$HOME/.codex\"; ln -s \"$$1\" \"$$HOME/.codex\"", ["$at/home/.codex"])?
+        let lent = try { exec_in_sandbox(box, "$at/home", Launch { command: ["/usr/bin/true"], codex_login: true })?; true } catch { Error.NoCodexLogin => false, _ => ? }
+        assert !lent
+        assert std.sys.Fs.read_text("$at/home/.codex/auth.json")? == login
+    }
+}
+
+test "Codex gets settings that work in a sandbox, unless it has some already" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        std.sys.write_text("$at/home/.codex/auth.json", codex_login(3600))?
+        let settings = "${box.home()}/.codex/config.toml"
+        let begin = Launch { command: ["/usr/bin/true"], codex_login: true }
+
+        exec_in_sandbox(box, "$at/home", begin)?
+        assert std.sys.Fs.read_text(settings)? == CODEX_SETTINGS
+
+        std.sys.write_text(settings, "model = \"mine\"\n")?
+        exec_in_sandbox(box, "$at/home", begin)?
+        assert std.sys.Fs.read_text(settings)? == "model = \"mine\"\n"
+    }
+}
+
+test "commands that begin at once all get the login" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        std.sys.write_text("$at/home/.codex/auth.json", codex_login(3600))?
+        let lent = std.tasks.par_map([i for i in 0..48u64]) { _ => let done: Option<()> = try lend_codex_login(box, "$at/home"); done.is_some() }
+        assert lent.all() { is_done => is_done }
+        assert std.sys.Fs.read_text("${box.home()}/.codex/auth.json")?.contains("access_token")
+        // None of them still runs, so the login is taken back first.
+        assert run_script(box, "$at/home", "ls -A \"$$HOME/.codex\"", [])? == "config.toml\n"
+    }
+}

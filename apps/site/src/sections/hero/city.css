@@ -1,0 +1,198 @@
+.city {
+  --turn: 110ms;
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.half {
+  position: relative;
+  aspect-ratio: 2000 / 880;
+}
+.city img {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.city .roof {
+  position: absolute;
+  height: auto;
+}
+.city canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mask-image: linear-gradient(#000 78%, transparent);
+  visibility: hidden;
+}
+.city.breaks canvas {
+  visibility: visible;
+}
+.city.breaks .mirror {
+  visibility: hidden;
+}
+
+/* The agent changes one roof after the other. Each grows away from the shore, and only in the mirror */
+.below .roof {
+  clip-path: inset(0 0 100%);
+  transition: clip-path 0s 400ms;
+}
+[data-state="changed"] .below .roof {
+  clip-path: inset(0);
+  transition: clip-path 380ms var(--ease-out)
+    calc(var(--again, 0ms) + var(--order) * var(--turn));
+}
+
+/* the copy goes back to the shore, or it comes out of it again */
+.mirror {
+  transition: clip-path 420ms var(--ease-out);
+}
+[data-state="accepted"] .mirror {
+  clip-path: inset(0 0 100%);
+  transition: clip-path 280ms var(--ease-in-out);
+}
+[data-state="discarded"] .mirror {
+  clip-path: inset(0 0 100%);
+  transition: none;
+}
+
+/* one line rises over the whole city, and each roof waits until it gets there */
+.above .roof {
+  --rise: 520ms;
+  clip-path: inset(100% 0 0);
+}
+[data-state="accepted"] .above .roof {
+  clip-path: inset(0);
+  transition: clip-path calc(var(--height) * var(--rise)) linear
+    calc(180ms + var(--depth) * var(--rise));
+}
+
+.owner {
+  position: absolute;
+  left: 0;
+  font-size: var(--size-small);
+  line-height: 1.5;
+  color: var(--bone-dim);
+}
+.owner strong {
+  display: block;
+  font-size: var(--size-body);
+  color: var(--bone);
+}
+.above .owner {
+  top: 6%;
+}
+.below .owner {
+  bottom: 0;
+}
+.below .owner strong {
+  color: var(--stamp);
+}
+.owner .goes,
+:is([data-state="accepted"], [data-state="discarded"]) .owner .stays {
+  display: none;
+}
+:is([data-state="accepted"], [data-state="discarded"]) .owner .goes {
+  display: inline;
+}
+
+/* each change has its name at its roof: under the shore first, over it once you accept */
+.names {
+  position: absolute;
+  inset: 0;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+.names li {
+  position: absolute;
+  top: calc(50% + var(--y) / 2);
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  white-space: nowrap;
+  translate: 0 -50%;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+[data-state="changed"] .names li {
+  opacity: 1;
+  transition: opacity 180ms ease
+    calc(var(--again, 0ms) + 140ms + var(--order) * var(--turn));
+}
+[data-state="accepted"] .names li {
+  top: calc(50% - var(--y) / 2);
+  opacity: 1;
+  transition:
+    opacity 200ms ease 560ms,
+    top 0s 130ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .city {
+    --turn: 0ms;
+  }
+  .below .roof,
+  .above .roof,
+  .mirror {
+    clip-path: none !important;
+    opacity: 0;
+    transition: opacity 200ms ease !important;
+  }
+  :is([data-state="ready"], [data-state="changed"]) .mirror,
+  [data-state="changed"] .below .roof,
+  [data-state="accepted"] .above .roof {
+    opacity: 1;
+  }
+}
+
+/* too small for names in the picture: they stand in rows under the buttons */
+@media (width < 72rem) {
+  .table {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+  .city {
+    display: contents;
+  }
+  .acts {
+    order: 1;
+  }
+  .names {
+    order: 2;
+  }
+  .names {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.35rem 0.9rem;
+    margin-top: var(--s3);
+  }
+  .names li,
+  [data-state] .names li {
+    position: static;
+    translate: none;
+  }
+}
+@media (width < 40rem) {
+  .owner .path {
+    display: none;
+  }
+}
+@media (width < 60rem) {
+  .owner {
+    font-size: 0.75rem;
+  }
+  .owner strong {
+    font-size: 0.8125rem;
+  }
+  .above .owner {
+    top: 0;
+  }
+  .below .owner {
+    bottom: 0;
+  }
+}

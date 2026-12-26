@@ -1,0 +1,140 @@
+namespace purgatory
+
+const CONTEXT_LINES: u64 = 3
+/// How the sentence about a file begins that a patch can't hold.
+const NOT_IN_PATCH: str = "Not in this patch"
+/// The content of longer files isn't shown.
+const LONGEST_SHOWN: u64 = 4_194_304
+
+/// One side of a patch: a file, or a link with its target as text.
+priv struct Content {
+    mode: str
+    len: u64
+    /// None when the content is binary or too long to show.
+    bytes: Option<std.bytes.Bytes>
+}
+
+/// What the commands did to an entry, without what the user did to the original meanwhile, and the folder that holds the
+/// entry from before.
+pub fn Sandbox.own_change(box: Sandbox, change: Change) -> (Change, str) {
+    if is_without_base(change.path) { return (change.clone(), box.original.clone()) }
+    (Change { before: change.copied, ..change.clone() }, box.base())
+}
+
+/// The change as a patch in git's format, so that `git apply` takes it. It starts from the project as it was copied, so
+/// `git apply` keeps what the user changed since then, or refuses when both changed lines close to each other. A folder
+/// has none, and neither has a mode that git doesn't know. Of a binary or long file it only says that it differs. The
+/// words are not git's own, since git would take those for a part of the entry before, and then refuse the whole patch.
+priv fn patch_of(box: Sandbox, seen: Change) -> std.bytes.Bytes needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let (change, root) = box.own_change(seen)
+    let patch = std.bytes.Bytes.new()
+    if root == box.original && change.before is .Some(before) && box.moved(change.path, before) && !(before.kind is .Dir) {
+        patch.push_str("$NOT_IN_PATCH, because it also changed in the original: ${named(change.path)}\n")
+        return patch
+    }
+    let old = content_of(root, change.path, change.before)?
+    let new = content_of(box.project(), change.path, change.after)?
+    let both_files = change.before is .Some(before) && before.kind is .File && change.after is .Some(after) && after.kind is .File
+    if both_files && old is .Some(a) && new is .Some(b) && (a.bytes.is_none() || b.bytes.is_none()) && a.len == b.len
+        && same_bytes(without_links("$root/${change.path}"), box.in_copy(change.path))?
+    {
+        // Then only the mode can be new.
+        old = .Some(Content { bytes: .Some(std.bytes.Bytes.new()), ..a.clone() })
+        new = .Some(Content { bytes: .Some(std.bytes.Bytes.new()), ..b.clone() })
+    }
+    let is_whole = !(old is .Some(a) && a.bytes.is_none()) && !(new is .Some(b) && b.bytes.is_none())
+    let target = box.new_target(change)?
+    if !is_whole && !target.is_empty() {
+        patch.push_str("$NOT_IN_PATCH, because it was binary or longer than 4 MB: ${named(change.path)} is now a link to ${named(target)}\n")
+    } else if is_whole && change.before is .Some(before) && change.after is .Some(after) && before.kind != after.kind {
+        // Git, too, writes a file that became a link as a deletion and an addition. It refuses one without the other.
+        push_patch(mut patch, change.path, old, .None)
+        push_patch(mut patch, change.path, .None, new)
+    } else {
+        push_patch(mut patch, change.path, old, new)
+    }
+    patch
+}
+
+/// Where an entry leads that only now is a link. Empty for all others.
+pub fn Sandbox.new_target(box: Sandbox, change: Change) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let is_new = change.after is .Some(after) && after.kind is .Symlink && !(change.before is .Some(before) && before.kind is .Symlink)
+    if !is_new { return "" }
+    std.text.from_utf8_lossy(bytes_of(content_of(box.project(), change.path, change.after)?))
+}
+
+priv fn push_patch(mut patch: std.bytes.Bytes, path: str, old: Option<Content>, new: Option<Content>) {
+    let from = quoted("a/$path")
+    let to = quoted("b/$path")
+    let head = "diff --git $from $to\n"
+    let has_new_mode = false
+    let old_bytes: Option<std.bytes.Bytes> = .Some(std.bytes.Bytes.new())
+    let new_bytes: Option<std.bytes.Bytes> = .Some(std.bytes.Bytes.new())
+    let labels = (from.clone(), to.clone())
+    match (old, new) {
+        (.None, .None) => return,
+        (.None, .Some(made)) => {
+            head.push("new file mode ${made.mode}\n")
+            labels.0 = "/dev/null"
+            new_bytes = made.bytes.clone()
+        }
+        (.Some(gone), .None) => {
+            head.push("deleted file mode ${gone.mode}\n")
+            labels.1 = "/dev/null"
+            old_bytes = gone.bytes.clone()
+        }
+        (.Some(was), .Some(is)) => {
+            has_new_mode = was.mode != is.mode
+            if has_new_mode { head.push("old mode ${was.mode}\nnew mode ${is.mode}\n") }
+            old_bytes = was.bytes.clone()
+            new_bytes = is.bytes.clone()
+        }
+    }
+    match (old_bytes, new_bytes) {
+        (.Some(a), .Some(b)) => {
+            if old.is_some() && new.is_some() && !has_new_mode && a.view_of().eq(b) { return }
+            patch.push_str(head)
+            // A tab ends a name that holds a space, as in git's own patches.
+            let tab = if path.contains(" ") { "\t" } else { "" }
+            patch.push_bytes(diff.format_unified_raw(a, b, "${labels.0}$tab", "${labels.1}$tab", CONTEXT_LINES))
+        }
+        // Without its new mode, or the file would look as if it had arrived.
+        _ => patch.push_str("$NOT_IN_PATCH, because it is binary or longer than 4 MB: ${named(path)}\n"),
+    }
+}
+
+/// What the reviewed `entry` holds. Fails when something else has its name by now: a command that still runs could show one
+/// file, and have another one accepted.
+priv fn content_of(root: str, path: str, entry: Option<std.sys.Stat>) -> Option<Content>
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError }
+{
+    let .Some(stat) = entry else { return .None }
+    let at = without_links("$root/$path")
+    match stat.kind {
+        .Symlink => {
+            let target = std.bytes.Bytes.new()
+            target.push_str(seen_target(at, stat)? ?? fail std.sys.IoError { kind: .NotFound, path: "$root/$path" })
+            .Some(Content { mode: "120000", len: stat.len, bytes: .Some(target) })
+        }
+        .File => {
+            let mode = if stat.mode & 0o100 == 0 { "100644" } else { "100755" }
+            if stat.len > LONGEST_SHOWN { return .Some(Content { mode, len: stat.len, bytes: .None }) }
+            let file = open_file(at)?
+            defer std.sys.Fs.close_quiet(move file)
+            if std.sys.Fs.stat_fd(file)?.inode != stat.inode { fail std.sys.IoError { kind: .NotFound, path: "$root/$path" } }
+            let bytes = std.sys.Fs.read_regular_bounded_fd(file, LONGEST_SHOWN)?
+            .Some(Content { mode, len: stat.len, bytes: if is_binary(bytes) { .None } else { .Some(bytes) } })
+        }
+        _ => .None,
+    }
+}
+
+const SEARCHED_FOR_ZERO: u64 = 8000
+
+/// Git's own test: a zero byte near the start.
+priv fn is_binary(bytes: [u8]) -> bool {
+    for i in 0..std.num.min(bytes.len(), SEARCHED_FOR_ZERO) {
+        if bytes[i] == 0 { return true }
+    }
+    false
+}

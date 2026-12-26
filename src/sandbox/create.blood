@@ -1,0 +1,350 @@
+namespace purgatory
+
+/// One sandbox on disk: `~/.purgatory/<id>/{project,home,tmp,base}`, with `record.json` and `folders.json` beside them.
+@derive(Eq, std.Json)
+pub struct Sandbox {
+    pub id: str
+    pub root: str
+    pub original: str
+    /// Secrets and env files left out of the copy, relative to the project. A folder stands for all that is in it.
+    pub removed: Vec<str> = []
+    /// When copying began and ended, in nanoseconds since 1970 on the clock of the file system.
+    pub copy_began: i64 = 0
+    pub copy_ended: i64 = 0
+    /// The accept that began and didn't end. See `Sandbox.recovered`.
+    pub begun: Option<Accepting> = .None
+    /// What an accept of single paths left behind, by path. The project itself is the empty one.
+    pub settled: Map<str, Settled> = Map.new()
+    pub log: LogSettings = LogSettings {}
+}
+
+/// When an entry changed last on both sides, once an accept made them the same. 0 where only later changes were anyone's.
+/// `inode` is the one in the copy: a command can give two files the same change time, and swap the folders around them.
+@derive(Copy, Eq, std.Json)
+pub struct Settled { pub original: i64 = 0, pub copy: i64 = 0, pub inode: u64 = 0 }
+
+/// The inode of every folder when the project was copied, by its path relative to the project. A folder with another
+/// one was put there later, and moving a folder leaves the change times of what it holds as they were.
+@derive(std.Json)
+pub struct FolderInodes {
+    pub original: Map<str, u64>
+    pub copy: Map<str, u64>
+}
+
+/// The copy of the project.
+pub fn Sandbox.project(box: Sandbox) -> str { "${box.root}/project" }
+
+/// The project as it was when it was copied. No command can read or write it. See `clone_base`.
+pub fn Sandbox.base(box: Sandbox) -> str { "${box.root}/base" }
+
+pub fn Sandbox.home(box: Sandbox) -> str { "${box.root}/home" }
+
+pub fn Sandbox.temp(box: Sandbox) -> str { "${box.root}/tmp" }
+
+pub fn Sandbox.lock_file(box: Sandbox) -> str { "${box.root}/lock" }
+
+/// Is there once a command left something running that Purgatory couldn't end.
+pub fn Sandbox.leftovers_file(box: Sandbox) -> str { "${box.root}/leftovers" }
+
+pub fn Sandbox.folders_file(box: Sandbox) -> str { "${box.root}/folders.json" }
+
+/// What another program needs to know about a sandbox, as `--json` prints it.
+@derive(Eq, std.Json)
+pub struct Description {
+    pub id: str
+    pub original: str
+    pub project: str
+    pub home: str
+    pub temp: str
+}
+
+pub fn Sandbox.described(box: Sandbox) -> Description {
+    Description { id: box.id.clone(), original: box.original.clone(), project: box.project(), home: box.home(), temp: box.temp() }
+}
+
+/// Copies `project` into a new sandbox under `home`, without the env files that git does not track.
+priv fn create_sandbox(project: str, home: str, log: LogSettings = LogSettings {}) -> Sandbox
+    needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    need_bubblewrap()?
+    let original = real_folder(project) ?? fail .NotAFolder(project.clone())
+    let purgatory = purgatory_folder(home)?
+    if lies_in(original, purgatory)? || lies_in(purgatory, original)? { fail .OverlapsSandboxes(original) }
+    let secrets = secret_paths(home)
+    for place in secrets { if is_in_reach(place)? && lies_in(original, place)? { fail .HoldsSecrets(original) } }
+    let git_entry = "$original/.git"
+    let has_git = std.sys.Fs.exists(git_entry)?
+    let repository: Option<git.Repo> = if has_git && !(std.sys.Fs.lstat(git_entry)?.kind is .Dir) {
+        let hidden = secrets.clone()
+        hidden.push(purgatory.clone())
+        .Some(worktree_repository(original, hidden)?)
+    } else { .None }
+
+    let id = random_id()?
+    let root = "$purgatory/$id"
+    let empty = Sandbox { id, root: root.clone(), original: original.clone(), log }
+    std.sys.Fs.create_dir_mode(root, PRIVATE)?
+    errdefer { let _ = try delete_sandbox(empty) }
+
+    // Tells it from a sandbox that will never be finished.
+    let lock = hold_sandbox(empty, .Shared)?
+    defer std.sys.Fs.close_quiet(move lock)
+    // Git takes a while to start, and copying takes longer.
+    let (settings, ignores, (box, left_out)) = all {
+        if has_git { git_settings(original)? } else { "" },
+        if has_git { global_ignores(original)? } else { "" },
+        copy_project(empty, repository, purgatory, secrets)?,
+    }
+    // Before git runs in the copy for the first time. The settings there can make it start a program, which could put links
+    // in these places.
+    if has_git { std.sys.write_text("${box.home()}/.gitconfig", settings)? }
+    if !ignores.is_empty() {
+        std.sys.Fs.make_dir_all("${box.home()}/.config/git")?
+        std.sys.write_text("${box.home()}/.config/git/ignore", ignores)?
+    }
+    if !left_out.is_empty() { let _ = ask_git(box, home, LEAVE_OUT, std.text.join(["$path\0" for path in left_out], ""))? }
+    save_known_commits(box, home)?
+    save_record(box)?
+    box
+}
+
+/// Fills an empty sandbox with the project, and also answers what git may track but was left out.
+priv fn copy_project(empty: Sandbox, repository: Option<git.Repo>, purgatory: str, secrets: Vec<str>) -> (Sandbox, Vec<str>)
+    needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    let box = empty.clone()
+    let_file_times_pass()
+    std.sys.Fs.create_dir_mode(box.home(), PRIVATE)?
+    // Before the copy: a folder that changes places right now counts as replaced then.
+    let inodes = folder_inodes(box.original, purgatory)?
+    clone_entry(box.original, box.project())?
+    if repository is .Some(elsewhere) { copy_repository(elsewhere, "${box.project()}/.git")? }
+    std.sys.Fs.create_dir_mode(box.temp(), PRIVATE)?
+    // The two folders around the copy are its time stamps, on the same clock as the files in it.
+    box.copy_began = std.sys.Fs.lstat(box.home())?.changed.ns
+    box.copy_ended = std.sys.Fs.lstat(box.temp())?.changed.ns
+    let_file_times_pass()
+    let left_out = remove_secrets(box, secrets)?
+    box.removed = left_out.clone()
+    box.removed.append_move(remove_env_files(box, repository.is_some())?)
+    box.removed.sort()
+    let folders = FolderInodes { original: inodes, copy: folder_inodes(box.project(), purgatory)? }
+    clone_base(box, folders.copy)?
+    box.save_folders(folders)?
+    (box, left_out)
+}
+
+/// Tells git not to look at the files on stdin, or at what is in such folders. Without this, git would take what Purgatory removed
+/// for something that a command deleted, and commit that.
+const LEAVE_OUT: str = """
+    if [ -f .git/index ]; then GIT_LITERAL_PATHSPECS=1 xargs -0 git ls-files -z -- | git update-index -z --skip-worktree --stdin; fi
+    """
+
+/// Whether the base leaves this path out, because it is long and nobody edits it by hand.
+priv fn is_without_base(path: str) -> bool { path.split("/").any() { name => name == ".git" || name == "node_modules" } }
+
+/// Clones the copy once more before any command changes it. When both the user and a command change a file, only this
+/// tells who changed what.
+priv fn clone_base(box: Sandbox, inodes: Map<str, u64>) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    // Folders that hold something to leave out. The others are cloned as a whole.
+    let apart: Set<str> = Set.new()
+    for path in inodes.keys_view() {
+        if !path.ends_with("/node_modules/") { continue }
+        for folder in folders_down_to(path[0..path.len() - "/node_modules/".len()].clone()) { apart.insert(folder.clone()) }
+    }
+    let made: Vec<str> = []
+    let folders: Vec<str> = [""]
+    while (try folders.pop()).ok() is .Some(folder) {
+        std.sys.Fs.create_dir_mode("${box.base()}/$folder", PRIVATE)?
+        if !folder.is_empty() { made.push(folder.clone()) }
+        for entry in std.sys.Fs.list("${box.project()}/$folder")? {
+            let path = "$folder${entry.name}"
+            if is_without_base(path) { continue }
+            match entry.kind {
+                .Dir | .File => if apart.contains(path) { folders.push("$path/") } else {
+                    clone_entry("${box.project()}/$path", "${box.base()}/$path")?
+                },
+                .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link("${box.project()}/$path")?, "${box.base()}/$path")?,
+                _ => {},
+            }
+        }
+    }
+    // A folder may be read-only, so it gets its mode after what it holds.
+    while (try made.pop()).ok() is .Some(folder) { set_mode("${box.base()}/$folder", std.sys.Fs.lstat("${box.project()}/$folder")?.mode)? }
+}
+
+/// Git's own folders are left out, as in a review. Fails when a folder is on another file system than `~/.purgatory`: from
+/// there, an accept couldn't put files in place in one step.
+priv fn folder_inodes(root: str, purgatory: str) -> Map<str, u64> needs { std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    if mount_between(text_at("/proc/self/mountinfo"), root, purgatory) is .Some(place) { fail .OtherVolume(place) }
+    let system = std.sys.Fs.lstat(purgatory)?.dev
+    let inodes: Map<str, u64> = Map.new()
+    let folders: Vec<str> = [""]
+    while !folders.is_empty() {
+        // In a project with many dependencies, one after another takes about as long as the copy.
+        let found = std.tasks.par_map_dynamic(folders, FOLDERS_AT_ONCE) { folder => try folder_inode(root, folder) }
+        let below: Vec<str> = []
+        while (try folders.pop()).ok() is .Some(folder) {
+            let (at, inner) = (found.pop() ?? break)?
+            if at.dev != system { fail .OtherVolume(std.path.normalize("$root/$folder")) }
+            inodes.insert(folder, at.low)
+            below.append_move(inner)
+        }
+        folders = below
+    }
+    inodes
+}
+
+/// The project, or what is mounted in it, if `purgatory` belongs to another mount. On Linux, two of them can show the same
+/// file system, and even then nothing can move from one to the other. `mounts` is the kernel's list. It is empty on macOS.
+priv fn mount_between(mounts: str, project: str, purgatory: str) -> Option<str> {
+    let places = [mount.point.clone() for mount in mounts_in(mounts)]
+    for place in places { if place.starts_with("$project/") && !place[project.len()..place.len()].contains("/.git/") { return .Some(place.clone()) } }
+    if mount_of(places, project) == mount_of(places, purgatory) { .None } else { .Some(project.clone()) }
+}
+
+/// The last of these mounts on the way to `path`.
+priv fn mount_of(places: Vec<str>, path: str) -> str {
+    let found = "/"
+    for place in places { if place.len() > found.len() && (path == place || path.starts_with("$place/")) { found = place.clone() } }
+    found
+}
+
+/// Where this folder is, and the folders in it.
+priv fn folder_inode(root: str, folder: str) -> (std.sys.FileId, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = "$root/$folder"
+    let inner = ["$folder${entry.name}/" for entry in std.sys.Fs.list(at)? if entry.kind is .Dir && std.text.ascii_lower_str(entry.name) != ".git"]
+    let stat = std.sys.Fs.lstat(at)?
+    (std.sys.FileId { dev: stat.dev, low: stat.inode }, inner)
+}
+
+priv fn save_record(box: Sandbox) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("${box.root}/record.json", std.json.encode(box))?
+}
+
+pub fn Sandbox.save_folders(box: Sandbox, folders: FolderInodes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(box.folders_file(), std.json.encode(folders))?
+}
+
+const PRIVATE: u32 = 0o700
+
+/// Where every sandbox lives, with links resolved.
+priv fn purgatory_folder(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = kernel_path(std.sys.Fs.resolve("$home/.purgatory")?)
+    make_shared_folder(folder)?
+    folder
+}
+
+/// Makes a folder that every Purgatory uses, unless it is there. Another one may be making it right now.
+priv fn make_shared_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(folder)? { return }
+    let made = try std.sys.Fs.create_dir_mode(folder, PRIVATE)
+    if made is .Err(problem) && !(problem.kind is .Exists) { fail problem }
+}
+
+priv fn random_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    try { std.enc.hex_str(std.sys.Random.bytes(6)?) } catch { std.os.Errno { code } => fail std.sys.io_of(code, "getentropy") }
+}
+
+pub const ID_DIGITS: u64 = 12
+
+priv fn is_id(name: str) -> bool { name.len() == ID_DIGITS && std.enc.is_lower_hex(name) }
+
+/// Compares files, not text: one folder can be spelled in several ways on a case-insensitive volume.
+priv fn lies_in(path: str, folder: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let wanted = std.sys.Fs.lstat(folder)?.file_id()
+    let at = path.clone()
+    while std.sys.Fs.lstat(at)?.file_id() != wanted {
+        at = std.path.parent(at) ?? return false
+    }
+    true
+}
+
+/// The paths that git tracks in `project`, relative to it. None without a repository.
+priv fn tracked_files(project: str) -> Set<str> needs { std.sys.Fs } fails { Error } {
+    let paths = try { git.index.tracked_under(project, git.index.Options.default())? } catch {
+        git.index.Error.NotARepo => []
+        git.index.Error.UnsupportedExtension(_) => fail .IndexInParts(project.clone())
+        _ => fail .UnreadableIndex(project.clone())
+    }
+    let tracked = []
+    for path in move paths { tracked.insert(path) }
+    tracked
+}
+
+/// Whether something is there. What lies in a folder that the user locked counts as not there: Purgatory runs as this user, so
+/// neither the project nor its copy can hold it.
+priv fn is_in_reach(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { kind: .Denied | .NotPermitted, .. } => false
+        _ => ?
+    }
+}
+
+/// Removes from the copy what no command may read in the original, also when git tracks it, and answers the paths relative
+/// to it. A project can be a folder that holds logins, such as `~/.config`, or one that a link in the home leads to.
+priv fn remove_secrets(box: Sandbox, secrets: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let removed: Vec<str> = []
+    for place in secrets {
+        // Without links on the way. The list also has the place that such a path leads to.
+        let folder = std.sys.Fs.resolve(folder_of(place)) ?? continue
+        let whole = "$folder/${std.path.file_name(place) ?? continue}"
+        if folder != folder_of(place) || !is_in_reach(whole)? { continue }
+        let path = path_in(whole, box.original)? ?? continue
+        let copy = "${box.project()}/$path"
+        // The copy has the same folders. This makes sure that nothing outside of it goes.
+        if !std.sys.Fs.exists(copy)? || std.sys.Fs.resolve(folder_of(copy))? != folder_of(copy) { continue }
+        if std.sys.Fs.lstat(copy)?.kind is .Dir { std.sys.Fs.remove_tree(copy)? } else { std.sys.Fs.remove(copy)? }
+        removed.push(path)
+    }
+    removed
+}
+
+/// The path relative to `folder`, or None when it doesn't lie in there. Like `lies_in`, it compares files.
+priv fn path_in(path: str, folder: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let wanted = std.sys.Fs.lstat(folder)?.file_id()
+    let names: Vec<str> = []
+    let at = path.clone()
+    while std.sys.Fs.lstat(at)?.file_id() != wanted {
+        names.push(std.path.file_name(at) ?? return .None)
+        at = std.path.parent(at) ?? return .None
+    }
+    names.reverse()
+    .Some(std.text.join(names, "/"))
+}
+
+/// Removes the env files from the copy that git does not track, and answers their paths relative to it. The repository can
+/// come from `elsewhere`, see `env_files`.
+priv fn remove_env_files(box: Sandbox, elsewhere: bool) -> Vec<str> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let found = env_files(box.project(), elsewhere)?
+    // Most projects have none, and then it doesn't matter whether the index can be read.
+    if found.is_empty() { return found }
+    let tracked = tracked_files(box.original)?
+    let removed = [path.clone() for path in found if !tracked.contains(path)]
+    for path in removed { std.sys.Fs.remove("${box.project()}/$path")? }
+    removed.sort()
+    removed
+}
+
+/// The env files below `root`, relative to it. Git's own folder can hold some, too: when the project says that a folder of its
+/// own is the repository. Only then can there be some between git's objects.
+priv fn env_files(root: str, with_objects: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let folders: Vec<str> = [""]
+    while (try folders.pop()).ok() is .Some(folder) {
+        for entry in std.sys.Fs.list("$root/$folder")? {
+            if entry.kind is .Dir {
+                let is_of_others = entry.name == "node_modules" || (!with_objects && entry.name == "objects" && is_in_git_folder(folder))
+                if !is_of_others { folders.push("$folder${entry.name}/") }
+            } else if is_env_file(entry.name) { found.push("$folder${entry.name}") }
+        }
+    }
+    found
+}
+
+priv fn is_in_git_folder(folder: str) -> bool { folder.starts_with(".git/") || folder.contains("/.git/") }
+
+priv fn is_env_file(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    lower == ".env" || lower == ".envrc" || lower.starts_with(".env.")
+}

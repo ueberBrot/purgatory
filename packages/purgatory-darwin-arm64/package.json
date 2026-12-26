@@ -1,0 +1,25 @@
+{
+  "name": "@ueberbrot/purgatory-darwin-arm64",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The program of @ueberbrot/purgatory for macOS on Apple silicon.",
+  "homepage": "https://github.com/ueberBrot/purgatory#readme",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ueberBrot/purgatory.git",
+    "directory": "packages/purgatory-darwin-arm64"
+  },
+  "files": [
+    "LICENSE",
+    "NOTICE",
+    "licenses",
+    "purgatory"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ]
+}

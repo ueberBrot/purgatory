@@ -1,0 +1,210 @@
+namespace purgatory
+
+/// An accept that began. It is written down before the original changes, so that one that stopped can be ended.
+@derive(Eq, std.Json)
+pub struct Accepting {
+    /// Everything that it puts into the original or takes out of it, with the change time of the copy's entry. 0 for a
+    /// deleted one.
+    pub paths: Map<str, i64> = Map.new()
+    /// The files and links among them, with their numbers in the folder where they wait. See `Sandbox.prepare`.
+    pub prepared: Map<str, u64> = Map.new()
+    /// The folders that it made there so far, with their inodes. They get their modes at its end.
+    pub made: Map<str, u64> = Map.new()
+    /// Whether all of it arrived, and only the sandbox has to follow.
+    pub is_written: bool = false
+}
+
+/// The folders of the original that get other entries or another mode now, and that nobody has changed so far.
+pub fn Sandbox.quiet_folders(box: Sandbox, review: Review) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let around: Set<str> = Set.new()
+    for change in review.changes {
+        around.insert(folder_of(change.path))
+        if change.is_folder_mode() { around.insert(change.path.clone()) }
+    }
+    let quiet: Vec<str> = []
+    for folder in around.items_view() {
+        let at = box.in_original(folder)
+        if std.sys.Fs.exists(at)? && !box.moved(folder, std.sys.Fs.lstat(at)?) { quiet.push(folder.clone()) }
+    }
+    quiet
+}
+
+/// Ends an accept that stopped on its way: what arrived counts as accepted, and the rest is a change like before.
+/// Nobody else may use the sandbox meanwhile.
+pub fn Sandbox.recovered(box: Sandbox) -> Sandbox needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    let .Some(stopped) = box.begun else { return box.clone() }
+    let cleared: Vec<str> = []
+    if !stopped.is_written {
+        box.find_made_folders(mut stopped)?
+        let review = review_sandbox(Sandbox { begun: .Some(stopped.clone()), ..box.clone() })?
+        let open: Vec<str> = review.conflicts.clone()
+        for change in review.changes {
+            open.push(change.path.clone())
+            // It made place already for something of another kind.
+            let was_cleared = change.before.is_none() && change.copied is .Some(then) && change.after is .Some(after) && then.kind != after.kind
+            if was_cleared && stopped.paths.contains(change.path) { cleared.push(change.path.clone()) }
+        }
+        for path in open { if !stopped.made.contains(path) && !box.has_arrived(stopped, path)? { let _ = stopped.paths.remove(path) } }
+    }
+    box.settle(stopped, [], cleared)?
+}
+
+/// Adds the folders that a stopped accept made last. It couldn't write them down any more.
+priv fn Sandbox.find_made_folders(box: Sandbox, mut stopped: Accepting) needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let known = box.folder_record()?.original
+    let (original, copy) = (Side.of(box.original), Side.of(box.project()))
+    for path in stopped.paths.keys_view() {
+        if stopped.made.contains(path) || known.contains("$path/") { continue }
+        let (.Some(now), .Some(after)) = (original.entry(path)?, copy.entry(path)?) else { continue }
+        if !(now.kind is .Dir) || !(after.kind is .Dir) { continue }
+        if now.mode & PERMISSIONS != mode_until_filled(after) && !has_same_mode(now, after) { continue }
+        // All folders are made before any file arrives. One that holds something else is the user's.
+        let inner = entries_of("${box.original}/$path")?
+        let is_made = inner.keys_view().all() { name => is_dir(inner.get_cloned(name)) && stopped.paths.contains("$path/$name") }
+        if is_made { stopped.made.insert(path.clone(), now.inode) }
+    }
+}
+
+/// Whether a file or link arrived, whatever the user did to it since then.
+priv fn Sandbox.has_arrived(box: Sandbox, stopped: Accepting, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let number = stopped.prepared.get_cloned(path) ?? return false
+    !std.sys.Fs.exists(box.arriving_file(number))?
+}
+
+/// Makes what an accept put into the original the new beginning, so that the next review only finds what changed since
+/// then. Only `quiet` folders of the original were left alone by the user. The accept made place for the `cleared`
+/// entries, but didn't get to put them there. When this stops halfway, it can run again.
+pub fn Sandbox.settle(box: Sandbox, accepted: Accepting, quiet: Vec<str>, cleared: Vec<str>) -> Sandbox
+    needs { FolderReading, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError }
+{
+    let original = Side.of(box.original)
+    let copy = Side.of(box.project())
+    let inodes = box.folder_record()?
+    let settled = box.settled.clone()
+    for folder in quiet {
+        let now: Option<std.sys.Stat> = if folder.is_empty() { .Some(std.sys.Fs.lstat(box.original)?) } else { original.entry(folder)? }
+        if now is .Some(entry) { settled.insert(folder.clone(), Settled { original: entry.changed.ns, ..box.settled_at(folder) }) }
+    }
+    // The modes of the folders in the base.
+    let arrived: Map<str, u16> = Map.new()
+    let paths = [path.clone() for path in accepted.paths.keys_view()]
+    paths.sort()
+    for path in paths {
+        let (now, after) = (original.entry(path)?, copy.entry(path)?)
+        let folder = "$path/"
+        // A deleted folder that had to stay, because it still holds something of the user such as an env file.
+        if after.is_none() && now is .Some(kept) && kept.kind is .Dir && inodes.original.get_cloned(folder) == .Some(kept.inode) { continue }
+        if !is_dir(after) {
+            let _ = inodes.original.remove(folder)
+            let _ = inodes.copy.remove(folder)
+        }
+        arrived.insert(path.clone(), 0)
+        settled.insert(path.clone(), Settled {})
+        let (.Some(now), .Some(after)) = (now, after) else { continue }
+        let seen = accepted.paths.get_cloned(path) ?? 0
+        if after.kind is .Dir {
+            // Since then, the user can have put something else there.
+            let is_made = now.kind is .Dir && accepted.made.get_cloned(path) == .Some(now.inode)
+            if accepted.made.get_cloned(path) is .Some(inode) {
+                inodes.original.insert(folder.clone(), inode)
+                inodes.copy.insert(folder, NOT_COPIED)
+            }
+            // An accept that stopped may not have given it the mode of the copy. Then that is still a change.
+            let is_unfinished = is_made && now.mode & PERMISSIONS == mode_until_filled(after) && !has_same_mode(now, after)
+            arrived.insert(path.clone(), if is_unfinished { now.mode } else { after.mode })
+            settled.insert(path.clone(), Settled {
+                original: if is_made || quiet.contains(path) { now.changed.ns } else { 0 }, copy: if is_unfinished { 0 } else { seen }, inode: after.inode,
+            })
+            continue
+        }
+        // Otherwise this is a merged file, or the user wrote it since.
+        let is_same = same_entry(box.in_original(path), now, box.in_copy(path), after)?
+        settled.insert(path.clone(), Settled { original: if is_same { now.changed.ns } else { 0 }, copy: seen, inode: after.inode })
+    }
+    box.renew_base(arrived, accepted.paths, cleared, mut inodes)?
+    for path in cleared { let _ = inodes.original.remove("$path/") }
+    box.save_folders(inodes)?
+    let next = Sandbox { begun: .None, settled, ..box.clone() }
+    save_record(next)?
+    box.forget_shown(paths, [])?
+    std.sys.Fs.remove_tree(box.arriving())?
+    let_file_times_pass()
+    next
+}
+
+/// In place of the inode of a folder that a command made. The base has it, but its entries can be older than it is.
+const NOT_COPIED: u64 = 0
+
+/// Makes the base like the copy at these paths, and gives the folders among them these modes. `seen` are the change times that
+/// the accept saw: what changed since then stays out, so that the next review shows all of it. The `cleared` ones go.
+priv fn Sandbox.renew_base(box: Sandbox, arrived: Map<str, u16>, seen: Map<str, i64>, cleared: Vec<str>, mut inodes: FolderInodes)
+    needs { FolderReading, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError }
+{
+    let known = [path.clone() for path in arrived.keys_view() if !is_without_base(path)]
+    known.append_move([path.clone() for path in cleared if !is_without_base(path)])
+    known.sort()
+    let base = Side.of(box.base())
+    let copy = Side.of(box.project())
+    // The folders to write into, which have to be open for that, with the modes that they get in the end.
+    let modes: Map<str, u16> = Map.new()
+    for path in known {
+        for folder in folders_down_to(path) {
+            if modes.contains(folder) { continue }
+            let .Some(then) = base.entry(folder)? else { break }
+            if !(then.kind is .Dir) { break }
+            if then.mode & OWNER_ONLY != OWNER_ONLY { set_mode("${box.base()}/$folder", then.mode | OWNER_ONLY)? }
+            modes.insert(folder.clone(), then.mode)
+        }
+    }
+    // What a folder held goes before the folder.
+    for i in 0..known.len() {
+        let path = known[known.len() - 1 - i]
+        let .Some(then) = base.entry(path)? else { continue }
+        if then.kind is .Dir && arrived.contains(path) && is_dir(copy.entry(path)?) { continue }
+        let place = "${box.base()}/$path"
+        if then.kind is .File { unlock_file(place)? }
+        std.sys.Fs.remove_tree(place)?
+        let _ = modes.remove(path)
+    }
+    for path in known {
+        if !arrived.contains(path) { continue }
+        let .Some(after) = copy.entry(path)? else { continue }
+        for folder in folders_down_to(if after.kind is .Dir { path.clone() } else { folder_of(path) }) {
+            if !inodes.copy.contains("$folder/") { inodes.copy.insert("$folder/", NOT_COPIED) }
+            if modes.contains(folder) { continue }
+            let place = "${box.base()}/$folder"
+            std.sys.Fs.remove_tree(place)?
+            std.sys.Fs.create_dir_mode(place, PRIVATE)?
+            modes.insert(folder.clone(), PRIVATE.to_u16())
+        }
+        let place = "${box.base()}/$path"
+        // What had to go may have had this name in another spelling, which most volumes take for the same.
+        if !(after.kind is .Dir) { std.sys.Fs.remove_tree(place)? }
+        let is_seen = seen.get_cloned(path) == .Some(after.changed.ns)
+        match after.kind {
+            .Dir => modes.insert(path.clone(), arrived.get_cloned(path) ?? after.mode),
+            _ if !is_seen => {}
+            .Symlink => if seen_target(box.in_copy(path), after)? is .Some(to) { std.sys.Fs.symlink(to, place)? },
+            _ => if !clone_reviewed(box.in_copy(path), place, after)? { std.sys.Fs.remove(place)? }
+        }
+    }
+    let folders = [folder.clone() for folder in modes.keys_view()]
+    folders.sort()
+    while (try folders.pop()).ok() is .Some(folder) { set_mode("${box.base()}/$folder", modes.get_cloned(folder) ?? PRIVATE.to_u16())? }
+}
+
+/// One side of a sandbox, by the exact names of its entries. Most volumes find app under the name App, too. It reads
+/// every folder once.
+pub struct Side { root: str, folders: Map<str, Map<str, std.sys.Stat>> = Map.new() }
+
+pub fn Side.of(root: str) -> Side { Side { root: root.clone() } }
+
+pub fn Side.entry(mut side: Side, path: str) -> Option<std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let folder = folder_of(path)
+    if !side.folders.contains(folder) {
+        let is_there = folder.is_empty() || is_dir(side.entry(folder)?)
+        side.folders.insert(folder.clone(), if is_there { entries_of("${side.root}/$folder")? } else { Map.new() })
+    }
+    let .Some(entries) = side.folders.get_view(folder) else { return .None }
+    entries.get_cloned(std.path.file_name(path) ?? "")
+}

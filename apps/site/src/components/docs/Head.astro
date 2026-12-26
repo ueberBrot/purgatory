@@ -1,0 +1,20 @@
+---
+import Default from "@astrojs/starlight/components/Head.astro";
+
+import Arrival from "../Arrival.astro";
+import Fonts from "../Fonts.astro";
+import { art } from "./art.ts";
+
+const { entry } = Astro.locals.starlightRoute;
+const others = [...art].filter(([id]) => id !== entry.id);
+---
+
+<Default />
+<Fonts />
+<Arrival lastOfFirstScreen="text" />
+{others.map(([, { image }]) => (
+  <link rel="prefetch" href={image.src} as="image" />
+))}
+<script>
+  import "../../scripts/contents.ts";
+</script>

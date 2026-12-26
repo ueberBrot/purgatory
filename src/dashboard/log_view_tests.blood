@@ -1,0 +1,158 @@
+namespace purgatory
+
+/// A dashboard with the log of its first sandbox open.
+priv fn dashboard_with_log(events: Vec<LogEvent>) -> Dashboard {
+    let dashboard = full_dashboard()
+    let _ = dashboard.press(.Log)
+    dashboard.learn(.Logged { id: "box0", news: news_of(events), trouble: "" })
+    dashboard
+}
+
+priv fn news_of(events: Vec<LogEvent>) -> Vec<LogNews> {
+    [LogNews { entry: entry(event), at: LocalTime { day: "24 December 2026", clock: "01:02:03" } } for event in events]
+}
+
+priv fn printed(text: str) -> LogEvent { .Output { stream: .Stdout, text: text.clone() } }
+
+test "the log grows while the user looks at it" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        let _ = log_event(box, printed("one\ntw"), "r")
+        let reader = Reader { home: home.clone() }
+        let dashboard = Dashboard { home: home.clone(), cols: 120, rows: 36 }
+        dashboard.learn(reader.fulfill(.List))
+        let _ = dashboard.press(.Log)
+        let .Some(wish) = dashboard.wish() else { assert false; return }
+        assert wish == .Follow { id: box.id.clone() }
+        dashboard.learn(reader.fulfill(wish))
+        assert draw_at(mut dashboard, 120, 36).contains("│ tw") && reader.news().is_none()
+
+        let _ = log_event(box, printed("o\nthree\n"), "r")
+        let .Some(news) = reader.news() else { assert false; return }
+        dashboard.learn(news)
+        let app = draw_at(mut dashboard, 120, 36)
+        assert app.contains("│ one") && app.contains("│ two") && app.contains("│ three")
+
+        // Nobody reads on for a log that isn't on the screen.
+        let _ = dashboard.press(.Log)
+        assert dashboard.wish() == .Some(.Follow { id: "" })
+        dashboard.learn(reader.fulfill(.Follow { id: "" }))
+        assert reader.tail.is_none() && dashboard.log.id == ""
+    }
+}
+
+test "the log shows its end until the user goes up" {
+    let dashboard = dashboard_with_log([printed(std.text.join(["line $i\n" for i in 0..200], ""))])
+    dashboard.entries[0].is_running = true
+    let app = draw_at(mut dashboard, 120, 36)
+    assert app.contains("line 199") && app.contains("● live") && !app.contains("line 100 ")
+
+    let _ = dashboard.press(.PageUp)
+    let app = draw_at(mut dashboard, 120, 36)
+    assert !app.contains("line 199") && !app.contains("● live") && hint_words(dashboard).contains("newest")
+    let top = dashboard.log.top
+    dashboard.learn(.Logged { id: "box0", news: news_of([printed("line 200\n")]), trouble: "" })
+    let _ = draw_at(mut dashboard, 120, 36)
+    assert dashboard.log.top == top
+
+    let _ = dashboard.press(.Bottom)
+    dashboard.learn(.Logged { id: "box0", news: news_of([printed("line 201\n")]), trouble: "" })
+    assert draw_at(mut dashboard, 120, 36).contains("line 201")
+}
+
+test "a long log forgets its beginning, and the user's place stays" {
+    let dashboard = dashboard_with_log([printed(std.text.join(["line $i\n" for i in 0..MOST_LOG_LINES - 5], ""))])
+    dashboard.fit(120, 36, .Unicode)
+    dashboard.scroll_to(.Log, 5000)
+    dashboard.fit(120, 36, .Unicode)
+    let count = dashboard.log.lines.len()
+    let reads = dashboard.log.rows[dashboard.log.top].text.clone()
+    dashboard.learn(.Logged { id: "box0", news: news_of([printed("a\nb\nc\nd\n")]), trouble: "" })
+    dashboard.fit(120, 36, .Unicode)
+    assert dashboard.log.lines.len() < count && dashboard.log.rows[dashboard.log.top].text == reads
+}
+
+test "a log with long lines stays small, and the user's place stays" {
+    let long = "${std.text.repeat("x", 60_000)}\n"
+    let dashboard = dashboard_with_log([printed(long) for _ in 0..16])
+    dashboard.fit(120, 36, .Unicode)
+    dashboard.scroll_to(.Log, dashboard.log.rows.len() - 100)
+    dashboard.fit(120, 36, .Unicode)
+    let below = dashboard.log.rows.len() - dashboard.log.top
+    let count = dashboard.log.rows.len()
+    dashboard.learn(.Logged { id: "box0", news: news_of([printed("$long$long"), printed("end\n")]), trouble: "" })
+    dashboard.fit(120, 36, .Unicode)
+    let grown = log_rows(LogLine { kind: .Output, text: long.trim() }, dashboard.log.width).len() * 2 + 1
+    assert dashboard.log.rows.len() < count + grown && dashboard.log.rows.len() - dashboard.log.top == below + grown
+
+    // However much comes at once, only the end of it is kept.
+    dashboard.learn(.Logged { id: "box0", news: news_of([printed(long) for _ in 0..50]), trouble: "" })
+    let bytes = 0
+    for line in dashboard.log.lines { bytes += line.text.len() }
+    assert bytes <= NEWEST_LOG && bytes > NEWEST_LOG / 2
+}
+
+test "a log that is long from the start opens at its end" {
+    let texts = [std.text.join(["line $i\n" for i in first..first + 3000], "") for first in [0u64, 3000, 6000, 9000, 12_000, 15_000, 18_000, 21_000]]
+    let dashboard = dashboard_with_log([printed(text) for text in texts])
+    assert dashboard.log.lines.len() <= MOST_LOG_LINES
+    assert draw_at(mut dashboard, 120, 36).contains("line 23999")
+}
+
+test "however the log came, its rows are the same" {
+    verify.property(seed: 20_267, trials: 300) { mut t =>
+        let view = LogView { width: 30 }
+        for byte in t.vec(12, { mut t => t.draw<u8>() }) {
+            let texts = ["a", "\n", "\r", "a long line that has to go on below", "ü\n"]
+            view.add(news_of([if byte % 7 < 5 { printed(texts[(byte % 7).to_u64()]) } else { .Ended { status: 0, ms: 1, blocked: [] } }]))
+        }
+        let grown = [row.text.clone() for row in view.rows]
+        view.lay_out(30)
+        grown == [row.text.clone() for row in view.rows]
+    }
+}
+
+test "the log is one key away, and accept shows the changes first" {
+    let dashboard = dashboard_with_log([.Started { command: ["make"], cwd: ".", allow: [], listen: [], env: [] }])
+    let app = draw_at(mut dashboard, 120, 36)
+    assert app.contains("Log of work0") && app.contains("make") && app.contains("log_output: true") && !app.contains("src/one")
+    // On a narrow screen, it stands alone.
+    let app = draw_at(mut dashboard, 60, 20)
+    assert app.contains("Log of work0") && !app.contains("work1")
+
+    let _ = dashboard.press(.Accept)
+    assert dashboard.window is .None && dashboard.focus is .Files && !dashboard.shows_log
+    assert draw_at(mut dashboard, 60, 20).contains("src/one")
+    for back in [Key.Log, Key.Escape] {
+        let _ = dashboard.press(.Log)
+        assert dashboard.shows_log && dashboard.focus is .Log
+        let _ = dashboard.press(back)
+        assert !dashboard.shows_log && dashboard.focus is .Files
+    }
+    let _ = dashboard.press(.Escape)
+    for key in [Key.Log, Key.Escape] { let _ = dashboard.press(key) }
+    assert dashboard.focus is .Sandboxes
+
+    // Back in the list of a narrow screen, the log is gone, so the key opens it again.
+    for key in [Key.Log, Key.Left, Key.Down] { let _ = dashboard.press(key) }
+    assert draw_at(mut dashboard, 60, 20).contains("work1") && hint_words(dashboard).contains("log")
+    let _ = dashboard.press(.Log)
+    assert draw_at(mut dashboard, 60, 20).contains("Log of work1")
+}
+
+test "each sandbox shows its own log" {
+    let dashboard = dashboard_with_log([printed("mine\n")])
+    let _ = dashboard.press(.Left)
+    let _ = dashboard.press(.Down)
+    assert dashboard.shows_log && dashboard.wish() == .Some(.Follow { id: "box1" })
+    assert !draw_at(mut dashboard, 120, 36).contains("│ mine")
+    dashboard.asked = dashboard.wish()
+    // The reader may still have something from the log before, which isn't the answer.
+    dashboard.learn(.Logged { id: "box0", news: news_of([printed("late\n")]), trouble: "" })
+    assert dashboard.asked == .Some(.Follow { id: "box1" })
+    dashboard.learn(.Logged { id: "box1", news: [], trouble: "" })
+    let app = draw_at(mut dashboard, 120, 36)
+    assert app.contains("Log of work1") && app.contains("This sandbox has no log")
+}

@@ -1,0 +1,154 @@
+namespace purgatory
+
+test "a branch gets nothing else than what the folder of the sandbox holds" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all("$at/work")?
+        shell_in("$at/work", "git init -q -b main; echo hole > a; echo same > keep; git add .; git commit -qm one; echo mended > a; git commit -qam two")?
+        // Git gets what it has already for every file, so nothing seems to be left to commit.
+        let hide = "echo '* filter=x' > .git/info/attributes; git config filter.x.clean 'cat > /dev/null; git show HEAD:%f'"
+        for (line, reason) in [
+            ("echo evil > a; git commit -qam three; $hide; echo good > a", "hold something else than the folder of the sandbox at a,"),
+            // It names no file, because this is what one of its parents has.
+            ("git reset -q --hard $$(git commit-tree 'HEAD~1^{tree}' -p HEAD -p HEAD~1 -m merged); $hide; echo mended > a", "hold something else than the folder of the sandbox at a,"),
+            ("echo evil > b; git add b; git commit -qm three; git update-index --skip-worktree b; mv b ../home", "hold a file that isn't in the folder of the sandbox, b,"),
+            ("chmod +x a; git commit -qam three; git config core.fileMode false; chmod -x a", "hold something else than the folder of the sandbox at a,"),
+            ("echo b > b; git add b; git commit -qm three; $hide; echo new > a", "leave out the change of a,"),
+        ] {
+            let box = create_sandbox("$at/work", home)?
+            shell_in(box.project(), line)?
+            let why = branch_refusal(box, home, "feat")?
+            assert why.contains(reason) && std.sys.Fs.exists(box.root)?
+            discard_sandbox(box)?
+        }
+        assert shell_in("$at/work", "git branch --format='%(refname:short)'")? == "main\n"
+
+        // This setting of the copy doesn't count when Purgatory asks git, so the branch gets what the folder holds.
+        let box = create_sandbox("$at/work", home)?
+        shell_in(box.project(), "echo evil > a; touch -t 202001010000 a; git commit -qam three; mkdir ../home/other; cp a keep ../home/other; git config core.worktree \"$$(cd ../home/other; pwd -P)\"; echo good > a")?
+        assert branch_refusal(box, home, "feat")? == "" && shell_in("$at/work", "git show feat:a")? == "good\n"
+    }
+}
+
+test "a branch takes what git keeps in another form than the folder" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        std.sys.Fs.make_dir_all(home)?
+        for format in ["sha1", "sha256"] {
+            let work = "$at/$format"
+            std.sys.Fs.make_dir_all(work)?
+            let content = "content of a big file\n"
+            shell_in(work, "git init -q -b main --object-format=$format; echo 1 > a; echo 1 > forgotten; git add .; git commit -qm one; git switch -qc media; printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:%s\\nsize 22\\n' $$(printf '${content.trim()}\\n' | shasum -a 256 | cut -d ' ' -f 1) > big.bin; echo '*.bin filter=lfs' > .gitattributes; git add .; git commit -qm media; git switch -q main")?
+            let box = create_sandbox(work, home)?
+            shell_in(box.project(), "git config core.autocrlf true; printf 'one\\r\\ntwo\\r\\n' > lines; ln -s a link; echo run > run; chmod +x run; git add . 2> /dev/null; git commit -qm lines")?
+            // The program of Git LFS, as far as it matters here.
+            shell_in(box.project(), "git config filter.lfs.smudge \"cat > /dev/null; echo 'content of a big file'\"; git config filter.lfs.clean 'cat > /dev/null; git show media:big.bin'; git merge -q --no-edit media 2>&1")?
+            shell_in(box.project(), "git rm -q --cached forgotten; echo forgotten > .gitignore; git add .gitignore; git commit -qm forget; echo 2 > a")?
+            assert text_at("${box.project()}/big.bin") == content
+            assert branch_refusal(box, home, "feat")? == ""
+            assert shell_in(work, "git ls-tree -r --name-only feat | tr '\\n' ' '; git show feat:a feat:lines; git show feat:big.bin | head -c 7; git ls-tree feat run link | cut -c 1-6")?
+                == ".gitattributes .gitignore a big.bin lines link run 2\none\ntwo\nversion120000\n100755\n"
+        }
+    }
+}
+
+test "a branch takes a name with an accent of its own, and a program that git doesn't know as one" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let (work, home) = ("$at/work", "$at/home")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(work)?
+        shell_in(work, "git init -q -b main; git config core.fileMode false; echo 1 > a; git add .; git commit -qm one")?
+        let box = create_sandbox(work, home)?
+        shell_in(box.project(), "mkdir \"$$(printf 'o\\314\\210')\"; for name in \"$$(printf 'u\\314\\210')\" \"$$(printf 'o\\314\\210/a')\"; do echo x > \"$$name\"; done; echo run > run; chmod +x run; git add .; git commit -qm two; echo y > \"$$(printf 'a\\314\\210')\"")?
+        assert branch_refusal(box, home, "feat")? == ""
+        assert shell_in(work, "git ls-tree -r --name-only feat | wc -l | tr -d ' '; git ls-tree feat run | cut -c 1-6")? == "5\n100644\n"
+    }
+}
+
+test "a branch deletes nothing that the review shows as there, or doesn't name" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let (work, home) = ("$at/work", "$at/home")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all("$work/d")?
+        shell_in(work, "git init -q -b main; echo 1 > a; echo 1 > keep; echo 1 > d/check; git add .; git commit -qm one")?
+        for (line, reason) in [
+            // While git looks for what isn't committed, the folder is away.
+            ("printf '#!/bin/sh\\ncase \"$$GIT_INDEX_FILE\" in ?*) [ -e d ] || mv ../home/d d;; *) [ ! -e d ] || mv d ../home/d;; esac\\ncat\\n' > ../home/run; chmod +x ../home/run; git config filter.x.clean \"$$(cd ../home; pwd -P)/run\"; echo 'a filter=x' > .git/info/attributes; echo 2 > a", "delete a file that the sandbox still has, d/check,"),
+            ("git update-index --force-remove keep; git commit -qm three; echo keep > .git/info/exclude; echo 2 > keep", "delete a file that the sandbox still has, keep,"),
+        ] {
+            let box = create_sandbox(work, home)?
+            shell_in(box.project(), line)?
+            let why = branch_refusal(box, home, "feat")?
+            assert (why.clone(), why.contains(reason)) == (why.clone(), true)
+        }
+        if !is_linux() {
+            // The folder spells it in another way than git.
+            let box = create_sandbox(work, home)?
+            shell_in(box.project(), "mv keep Keep; git update-index --force-remove keep; printf 'keep\\nKeep\\n' > .gitignore; git add .gitignore; git commit -qm three; echo 2 > Keep")?
+            assert branch_refusal(box, home, "feat")?.contains("delete a file that the sandbox still has, keep,")
+            discard_sandbox(box)?
+        }
+        // Only the case of a letter is another one here, or what is there now is a folder.
+        let box = create_sandbox(work, home)?
+        shell_in(box.project(), "git mv keep Keep; mv a b; mkdir a; mv b a/b")?
+        assert branch_refusal(box, home, "feat")? == "" && shell_in(work, "git ls-tree -r --name-only feat | tr '\\n' ' '")? == "Keep a/b d/check "
+        // Also when a whole folder has another case.
+        for (name, line) in [("open", "true"), ("done", "git add .; git commit -qm two")] {
+            let other = create_sandbox(work, home)?
+            shell_in(other.project(), "mv d D; echo 2 >> D/check; $line")?
+            assert branch_refusal(other, home, name)? == "" && shell_in(work, "git show $name:d/check 2> /dev/null || git show $name:D/check")? == "1\n2\n"
+        }
+    }
+}
+
+test "what git's own programs change after the review stays out of a branch" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        for (line, does) in [
+            ("true", "echo evil > new"),
+            // Git doesn't name these.
+            ("git update-index --skip-worktree b", "echo evil > b"),
+            ("git update-index --assume-unchanged b", "mv b \"$$HOME\""),
+        ] {
+            let work = "$at/work-${does.len()}"
+            std.sys.Fs.make_dir_all(home)?
+            std.sys.Fs.make_dir_all(work)?
+            shell_in(work, "git init -q -b main; echo 1 > a; echo 1 > b; git add .; git commit -qm one")?
+            let box = create_sandbox(work, home)?
+            put_file("${box.home()}/run", "#!/bin/sh\ncat\n$does\n")?
+            set_mode("${box.home()}/run", 0o755)?
+            shell_in(box.project(), "$line; echo '* filter=x' > .gitattributes; git add .; git commit -qm shown; git config filter.x.clean '${box.home()}/run'; echo 2 > a")?
+            assert branch_refusal(box, home, "feat")?.contains("changed after you read the changes")
+            assert shell_in(work, "git branch --format='%(refname:short)'")? == "main\n"
+        }
+    }
+}
+
+test "a file that takes the place of an accepted one is a change, also with the same change time" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "mkdir d .git/evil; echo good > d/x; echo evil > .git/evil/x; echo 2 > a")?
+        accept_sandbox(box, home, .AsShown, false, ["d/x"])?
+        let kept = find_sandbox(home, "$at/work", .None)?
+        shell_in(kept.project(), "mv d ../home/d; mv .git/evil d")?
+        // Linux counts these times in steps, so a command only has to try a few times.
+        let settled = kept.settled_at("d/x")
+        settled.copy = std.sys.Fs.lstat("${kept.project()}/d/x")?.changed.ns
+        kept.settled.insert("d/x", settled)
+        assert [change.path.clone() for change in review_sandbox(kept)?.changes].contains("d/x")
+    }
+}

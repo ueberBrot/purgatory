@@ -1,0 +1,77 @@
+namespace purgatory
+
+const TRICKY_PIECES: [str; 15] = [
+    "a", " ", "\"", "\\", "(", ")", ";", "#|", "|#", "\n", "\t", "é", "😀", "\\x41", "\")(allow default)(literal \"",
+]
+
+priv fn tricky_name(mut rng: std.rand.Rng) -> str {
+    let name = ""
+    for i in 0..rng.range_u64(1, 9) {
+        name.push(TRICKY_PIECES[rng.below(TRICKY_PIECES.len())])
+    }
+    name
+}
+
+priv fn run_under(rules: SandboxRules, command: Vec<str>) -> std.sys.Output
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError }
+{
+    run_program(confined(rules, command)?)?
+}
+
+const USE_FOLDERS: str = """
+    cat "$$1/open" "$$2/file"
+    mv "$$1/up" "$$1/moved" && echo moved
+    for at in "$$@"; do echo x > "$$at/new" && echo "wrote $$#"; shift; done
+    """
+
+test "every folder stays under its own rules, whatever its name contains" (seed: u64) {
+    // Seatbelt gets rules as text, and bubblewrap as whole arguments.
+    if is_linux() { return }
+    provide { std.sys.Host } {
+        let rng = std.rand.seeded(seed)
+        let (temp, outside) = temp_folder()?
+        defer temp.close_quiet()
+        for i in 0u64..5 {
+            let folder = "$outside/$i${tricky_name(mut rng)}"
+            let secret = "$folder/up/s${tricky_name(mut rng)}"
+            std.sys.Fs.make_dir_all(secret)?
+            std.sys.write_text("$folder/open", "open\n")?
+            std.sys.write_text("$secret/file", "secret\n")?
+            let rules = SandboxRules { writable: [folder.clone()], unreadable: [secret.clone()] }
+            let ran = run_under(rules, ["/bin/sh", "-c", USE_FOLDERS, "sh", folder, secret, outside.clone()])?
+            assert ran.stdout == "open\nwrote 3\n"
+        }
+    }
+}
+
+test "nothing is writable without a writable folder" {
+    provide { std.sys.Host } {
+        let (temp, folder) = temp_folder()?
+        defer temp.close_quiet()
+        let write: Vec<str> = ["/usr/bin/touch", "$folder/new"]
+        run_under(SandboxRules { writable: [], unreadable: [] }, write)?
+        assert !std.sys.Fs.exists("$folder/new")?
+        run_under(SandboxRules { writable: [folder.clone()], unreadable: [] }, write)?
+        assert std.sys.Fs.exists("$folder/new")?
+    }
+}
+
+const LOOK_UP_KEYCHAIN: str = """
+    ObjC.bindFunction("mach_task_self", ["int", []]);
+    ObjC.bindFunction("task_get_special_port", ["int", ["int", "int", "int *"]]);
+    ObjC.bindFunction("bootstrap_look_up", ["int", ["int", "char *", "int *"]]);
+    const bootstrapPort = 4;
+    const launchd = Ref("int");
+    $$.task_get_special_port($$.mach_task_self(), bootstrapPort, launchd);
+    $$.bootstrap_look_up(launchd[0], "com.apple.securityd.xpc", Ref("int"));
+    """
+
+test "the data protection Keychain is out of reach" {
+    // Only macOS has it.
+    if is_linux() { return }
+    provide { std.sys.Host } {
+        let look_up: Vec<str> = ["/usr/bin/osascript", "-l", "JavaScript", "-e", LOOK_UP_KEYCHAIN]
+        assert run_program(look_up)?.stdout == "0\n"
+        assert run_under(SandboxRules { writable: [], unreadable: [] }, look_up)?.stdout == "1100\n"
+    }
+}

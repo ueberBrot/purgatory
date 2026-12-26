@@ -1,0 +1,97 @@
+/* the actions on the left, the output of the chosen one on the right */
+.attempts {
+  width: calc(50% - var(--gap-columns) / 2);
+  margin: var(--s6) 0;
+  border-top: var(--rule);
+}
+.attempts li {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem;
+  align-items: center;
+  border-bottom: var(--rule);
+}
+.attempts button {
+  min-height: 3.8rem;
+  padding: var(--s2) 0.9rem;
+  line-height: 1.45;
+}
+.attempts .verdict {
+  justify-self: end;
+  margin-right: var(--s4);
+  font-weight: 600;
+  color: var(--red-text);
+  visibility: hidden;
+}
+.attempts .tried .verdict {
+  visibility: visible;
+}
+.attempts .through {
+  color: var(--warn);
+}
+.attempts pre {
+  position: absolute;
+  top: 0;
+  left: calc(100% + var(--gap-columns));
+  width: 100%;
+  min-height: 100%;
+  display: none;
+  padding: var(--panel);
+  border-radius: var(--round);
+  background: var(--ground-raised);
+  box-shadow: var(--edge-stone);
+  font-size: var(--size-code);
+  line-height: var(--leading-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.attempts [aria-current="true"] ~ pre {
+  display: block;
+}
+.attempts li:nth-child(n + 4) pre {
+  top: auto;
+  bottom: 0;
+}
+@media (width < 60rem) {
+  .attempts {
+    width: auto;
+  }
+  .attempts li {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .attempts button {
+    flex: 1 1 9rem;
+  }
+  .attempts li:not(.tried) .verdict {
+    display: none;
+  }
+  .attempts pre {
+    position: static;
+    font-size: var(--size-small);
+  }
+  .attempts .tried pre {
+    display: block;
+  }
+}
+
+/* without scripts, every attempt shows what happened */
+:root:not(.js) .attempts {
+  width: auto;
+}
+:root:not(.js) .attempts li {
+  background: none;
+}
+:root:not(.js) .attempts button {
+  color: var(--bone);
+  cursor: text;
+}
+:root:not(.js) .attempts .verdict {
+  display: inline-block;
+  visibility: visible;
+}
+:root:not(.js) .attempts pre {
+  display: block;
+  position: static;
+  grid-column: 1 / -1;
+}

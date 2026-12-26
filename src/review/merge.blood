@@ -1,0 +1,195 @@
+namespace purgatory
+
+/// How an accept keeps both what the commands and what the user changed since the copy.
+priv struct Merge {
+    /// What only the user changed. It stays as it is in the original.
+    of_the_user: Set<str> = Set.new()
+    /// The files that both changed, with the changes of both.
+    files: Map<str, MergedFile> = Map.new()
+    /// What both changed in ways that don't fit together.
+    clashes: Vec<str> = []
+}
+
+/// `inode` is that of the file in the copy.
+priv struct MergedFile { text: std.bytes.Bytes, mode: u16, inode: u64 }
+
+/// Decides about every conflict. Nothing is written yet.
+pub fn Sandbox.merge(box: Sandbox, review: Review) -> Merge needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let merge = Merge {}
+    let needs_folders = review.conflicts.any() { path => is_without_base(path) }
+    let folders: Map<str, u64> = if needs_folders { box.folder_record()?.copy } else { Map.new() }
+    for path in review.conflicts {
+        if box.is_untouched(path, folders)? {
+            if box.is_blocked(review, path)? { merge.clashes.push(path.clone()) } else { merge.of_the_user.insert(path.clone()) }
+        } else if box.merged_file(path)? is .Some(file) {
+            merge.files.insert(path.clone(), file)
+        } else {
+            merge.clashes.push(path.clone())
+        }
+    }
+    merge
+}
+
+/// Whether a command put something else in place of a folder that holds this entry of the user.
+priv fn Sandbox.is_blocked(box: Sandbox, review: Review, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    takes_place_of(review.changes, path) && std.sys.Fs.exists(box.in_original(path))?
+}
+
+/// Whether no command changed, made or deleted this entry of the copy, or anything in it. `folders` are the inodes that
+/// they had in the copy.
+priv fn Sandbox.is_untouched(box: Sandbox, path: str, folders: Map<str, u64>) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let copy = found_at(box.project(), path)
+    if is_without_base(path) {
+        // Moving a folder to this place touches nothing in it.
+        for folder in folders_down_to(folder_of(path)) {
+            let now = (try std.sys.Fs.lstat(box.in_copy(folder))).ok()
+            let is_replaced = now is .Some(entry) && folders.get_cloned("$folder/") != .Some(entry.inode)
+            if is_replaced && !(copy is .Some(entry) && box.is_settled(path, entry)) { return false }
+        }
+        let .Some(_) = copy else {
+            // Deleting it would have touched the folder around it.
+            let around = (try std.sys.Fs.lstat(box.in_copy(folder_of(path)))).ok()
+            return around is .Some(folder) && !box.touched(folder_of(path), folder)
+        }
+        return !box.has_touched(path)?
+    }
+    let .Some(now) = copy else { return found_at(box.base(), path).is_none() }
+    let .Some(then) = found_at(box.base(), path) else { return false }
+    if now.kind is .Dir && then.kind is .Dir { return !box.has_touched(path)? }
+    same_entry(box.in_copy(path), now, box.in_base(path), then)?
+}
+
+/// The entry with exactly this name. Most volumes find app under the name App, too.
+priv fn found_at(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let at = without_links("$root/$path")
+    let found = (try std.sys.Fs.lstat(at)).ok()?
+    let around = (try std.sys.Fs.list(std.path.parent(at) ?? at)).ok()?
+    if around.any({ entry => entry.name == (std.path.file_name(path) ?? "") }) { .Some(found) } else { .None }
+}
+
+/// Whether a command touched this entry of the copy, or anything in it.
+priv fn Sandbox.has_touched(box: Sandbox, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths: Vec<str> = [path.clone()]
+    while (try paths.pop()).ok() is .Some(next) {
+        let at = box.in_copy(next)
+        let entry = std.sys.Fs.lstat(at)?
+        if box.touched(next, entry) { return true }
+        if entry.kind is .Dir { for inner in std.sys.Fs.list(at)? { paths.push("$next/${inner.name}") } }
+    }
+    false
+}
+
+/// The file with the changes of both sides. None when they don't fit together, or when it isn't a text on every side.
+priv fn Sandbox.merged_file(box: Sandbox, path: str) -> Option<MergedFile> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if is_without_base(path) { return .None }
+    let then = found_at(box.base(), path)?
+    let ours = found_at(box.original, path)?
+    let theirs = found_at(box.project(), path)?
+    if !(then.kind is .File && ours.kind is .File && theirs.kind is .File) { return .None }
+    let modes = if has_same_mode(ours, then) { theirs } else { ours }
+    if !has_same_mode(theirs, then) && !has_same_mode(theirs, modes) { return .None }
+    let base = content_of(box.base(), path, .Some(then))?
+    let original = content_of(box.original, path, .Some(ours))?
+    let copy = content_of(box.project(), path, .Some(theirs))?
+    let text = merged_lines(text_in(base)?, text_in(original)?, text_in(copy)?)?
+    .Some(MergedFile { text, mode: modes.mode, inode: theirs.inode })
+}
+
+priv fn text_in(content: Option<Content>) -> Option<std.bytes.Bytes> {
+    let .Some(side) = content else { return .None }
+    side.bytes.clone()
+}
+
+/// What one side put in place of the lines `from..to` of the base.
+priv struct LineChange { from: u64, to: u64, text: std.bytes.Bytes }
+
+priv fn LineChange.is_same(a: LineChange, b: LineChange) -> bool {
+    a.from == b.from && a.to == b.to && a.text.view_of().eq(b.text)
+}
+
+/// The lines `from..to` of the base, and the lines `start..end` that one side has instead.
+@derive(Copy)
+priv struct Hunk { from: u64, to: u64, start: u64, end: u64 }
+
+priv fn line_changes(base: [u8], side: [u8]) -> Vec<LineChange> {
+    let hunks: Vec<Hunk> = []
+    let is_going_on = false
+    for edit in diff.diff_lines(base, side) {
+        if edit.op is .Equal {
+            is_going_on = false
+            continue
+        }
+        if !is_going_on { hunks.push(Hunk { from: edit.a_start, to: edit.a_start, start: edit.b_start, end: edit.b_start }) }
+        is_going_on = true
+        let last = hunks.len() - 1
+        if edit.op is .Delete { hunks[last].to = edit.a_start + edit.a_len } else { hunks[last].end = edit.b_start + edit.b_len }
+    }
+
+    let was = split_text(base)
+    let now = split_text(side)
+    let whole: Vec<Hunk> = []
+    for hunk in hunks {
+        let next = hunk
+        while (try whole.pop()).ok() is .Some(last) {
+            let .Some(both) = joined(last, next, base, was, side, now) else {
+                whole.push(last)
+                break
+            }
+            next = both
+        }
+        whole.push(next)
+    }
+    [LineChange { from: hunk.from, to: hunk.to, text: std.bytes.Bytes.from_vec(side[now[hunk.start]..now[hunk.end]].to_vec()) } for hunk in whole]
+}
+
+/// Two hunks as one, if only lines lie between them that one of them could as well have come before or after. Of several
+/// equal lines, a diff may name any as the deleted one. Apart, a replaced line can look like a new one and a deletion
+/// elsewhere, which the other side may have made too.
+priv fn joined(last: Hunk, next: Hunk, base: [u8], was: Vec<u64>, side: [u8], now: Vec<u64>) -> Option<Hunk> {
+    let gap = next.from - last.to
+    let next_slides = if next.start == next.end { repeats(base, was, last.to, next.to - next.from, gap) } else {
+        next.from == next.to && repeats(side, now, last.end, next.end - next.start, gap)
+    }
+    if next_slides {
+        return .Some(Hunk { from: last.from, to: next.to - gap, start: last.start, end: next.end - gap })
+    }
+    let last_slides = if last.start == last.end { repeats(base, was, last.from, last.to - last.from, gap) } else {
+        last.from == last.to && repeats(side, now, last.start, last.end - last.start, gap)
+    }
+    if last_slides {
+        return .Some(Hunk { from: last.from + gap, to: next.to, start: last.start + gap, end: next.end })
+    }
+    .None
+}
+
+/// Whether each of `count` lines from `at` is the same as the one `distance` lines below it.
+priv fn repeats(text: [u8], starts: Vec<u64>, at: u64, distance: u64, count: u64) -> bool {
+    for i in at..at + count {
+        let below = i + distance
+        if !text[starts[i]..starts[i + 1]].eq(text[starts[below]..starts[below + 1]]) { return false }
+    }
+    true
+}
+
+/// `base` with the changes that led to `ours` and to `theirs`. None when they change the same lines, or lines right beside
+/// each other, in different ways. Git draws the same line.
+priv fn merged_lines(base: [u8], ours: [u8], theirs: [u8]) -> Option<std.bytes.Bytes> {
+    let lines = split_text(base)
+    let a = line_changes(base, ours)
+    let b = line_changes(base, theirs)
+    let text = std.bytes.Bytes.new()
+    let (i, j, at) = (0u64, 0u64, 0u64)
+    while i < a.len() || j < b.len() {
+        let is_ours = j == b.len() || (i < a.len() && a[i].from < b[j].from)
+        if i < a.len() && j < b.len() {
+            if a[i].is_same(b[j]) { i += 1 } else if a[i].from <= b[j].to && b[j].from <= a[i].to { return .None }
+        }
+        let next = if is_ours { a[i].clone() } else { b[j].clone() }
+        if is_ours { i += 1 } else { j += 1 }
+        text.push_bytes(base[lines[at]..lines[next.from]])
+        text.push_bytes(next.text)
+        at = next.to
+    }
+    text.push_bytes(base[lines[at]..base.len()])
+    .Some(text)
+}

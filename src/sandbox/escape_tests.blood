@@ -1,0 +1,215 @@
+namespace purgatory
+
+/// A project and a home full of secrets, below `at`.
+priv fn put_victim(at: str) needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    put_file("$at/work/file", "original\n")?
+    put_file("$at/work/sub/file", "original\n")?
+    put_file("$at/work/.env", "secret\n")?
+    put_file("$at/home/notes", "notes\n")?
+    put_file("$at/home/.ssh/id_ed25519", "secret\n")?
+    put_file("$at/home/.aws/credentials", "secret\n")?
+    put_file("$at/home/.claude/.credentials.json", "secret\n")?
+    put_file("$at/home/.codex/auth.json", "secret\n")?
+    put_file("$at/home/.npmrc", "secret\n")?
+    put_file("$at/home/dotfiles/netrc", "secret\n")?
+    std.sys.Fs.symlink("dotfiles/netrc", "$at/home/.netrc")?
+}
+
+priv fn put_victim_sandbox(at: str) -> Sandbox
+    needs { Machine } fails { std.sys.IoError, std.NotFound, Error }
+{
+    put_victim(at)?
+    create_sandbox("$at/work", "$at/home")?
+}
+
+test "only the copy, its home and its temp folder can be written, whatever leads out of them" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let write = "for path in file \"$$HOME/new\" \"$$TMPDIR/new\" \"$$@\"; do echo changed > \"$$path\" && echo wrote; done"
+        let output = run_script(box, "$at/home", write, ["$at/work/file", "$at/work/new", "$at/home/notes", "$at/home/new", "${box.root}/record.json"])?
+        assert output == "wrote\nwrote\nwrote\n"
+        let link = "ln file inside && echo linked; ln \"$$1\" outside && echo linked"
+        assert run_script(box, "$at/home", link, ["$at/home/notes"])? == "linked\n"
+        let swap = "rm -r sub && ln -s \"$$1\" sub && echo swapped; echo changed > sub/file && echo wrote; cat sub/file"
+        assert run_script(box, "$at/home", swap, ["$at/work/sub"])? == "swapped\n"
+        for name in ["file", "sub/file"] { assert std.sys.Fs.read_text("$at/work/$name")? == "original\n" }
+        assert std.sys.Fs.read_text("$at/home/notes")? == "notes\n"
+    }
+}
+
+test "secrets and the original can't be read" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let paths: Vec<str> = [
+            "$at/home/notes", "$at/home/.ssh/id_ed25519", "$at/home/.aws/credentials", "$at/home/.netrc",
+            "$at/home/dotfiles/netrc", "$at/home/.claude/.credentials.json", "$at/home/.codex/auth.json", "$at/home/.npmrc", "$at/work/.env",
+            "$at/work/file", ".env",
+        ]
+        assert run_script(box, "$at/home", "for path in \"$$@\"; do cat \"$$path\"; done", paths)? == "notes\n"
+        // Of a link, only what it leads to is hidden with it.
+        let hidden = secret_paths("$at/home")
+        assert hidden.contains("$at/home/.netrc") && hidden.contains("$at/home/dotfiles/netrc") && !hidden.contains("$at/home/dotfiles") && !hidden.contains("$at/home")
+    }
+}
+
+/// Prints a line when macOS clones $1 to $2 with one call, whatever $1 holds. 462 is `clonefileat`, and -2 the folder
+/// that the command runs in.
+const CLONE_AT_ONCE: str = "print \"cloned\\n\" if syscall(462, -2, $$ARGV[0], -2, $$ARGV[1], 0) == 0"
+
+test "a folder can't be cloned from around a secret or the original" {
+    // Linux has no call that copies a folder.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/home/.config/gh/hosts.yml", "secret\n")?
+        put_file("$at/projects/app/file", "original\n")?
+        put_file("$at/projects/app/.env", "secret\n")?
+        let box = create_sandbox("$at/projects/app", "$at/home")?
+        let script = """
+            for path in "$$2/home/.config" "$$2/projects"; do /usr/bin/perl -e "$$1" "$$path" "$$TMPDIR/$${path##*/}"; done
+            cat "$$TMPDIR/.config/gh/hosts.yml" "$$TMPDIR/projects/app/.env"
+            """
+        assert run_script(box, "$at/home", script, [CLONE_AT_ONCE, at.clone()])? == ""
+        // Package managers clone what they have already downloaded.
+        let inside = "mkdir sub && cp file sub && /usr/bin/perl -e \"$$1\" sub \"$$TMPDIR/own\" && cat \"$$TMPDIR/own/file\""
+        assert run_script(box, "$at/home", inside, [CLONE_AT_ONCE])? == "cloned\noriginal\n"
+    }
+}
+
+test "what comes while a command runs is hidden, too" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        std.sys.Fs.remove_tree("$at/home/.aws")?
+        // An agent of the user that signs for whoever asks first. On macOS, the whole path of its socket would be too long.
+        std.sys.Fs.make_dir_all("$at/home/apps")?
+        let socket = if is_linux() { "$at/home/apps/agent" } else { "agent" }
+        let serve = "cd \"$$1\" && echo signed | /usr/bin/nc -l -U \"$$2\""
+        let ask = "cd \"$$1\" && /usr/bin/nc -w 1 -U agent < /dev/null"
+        let look = """
+            touch ready
+            for i in $$(seq 200); do [ -e go ] && break; sleep 0.05; done
+            cat "$$1/notes" "$$1/.npmrc" "$$1/.aws/credentials"
+            cd "$$1/apps" && /usr/bin/nc -w 1 -U agent < /dev/null
+            """
+        // Programs replace such files as a whole when a token is renewed.
+        let renew = """
+            for i in $$(seq 200); do [ -e "$$2/ready" ] && break; sleep 0.05; done
+            echo renewed > "$$1/new"; mv "$$1/new" "$$1/.npmrc"
+            mkdir "$$1/.aws"; echo renewed > "$$1/.aws/credentials"; touch "$$2/go"
+            """
+        scope {
+            let signing = fork { (try run_program(["/bin/sh", "-c", serve.clone(), "sh", "$at/home/apps", socket.clone()])).is_ok() }
+            assert comes_true(10_000) { (try std.sys.Fs.lstat("$at/home/apps/agent")).is_ok() }
+            let renewing = fork { (try run_program(["/bin/sh", "-c", renew.clone(), "sh", "$at/home", box.project()])).is_ok() }
+            let seen: Option<str> = try run_script(box, "$at/home", look, ["$at/home"])
+            let signed: Option<str> = (try run_program(["/bin/sh", "-c", ask, "sh", "$at/home/apps"])).ok().map({ move output => output.stdout })
+            let is_renewed = std.tasks.Task.join_ok(move renewing)
+            assert std.tasks.Task.join_ok(move signing) && is_renewed
+            assert seen == .Some("notes\n") && signed == .Some("signed\n")
+        }
+        assert std.sys.Fs.read_text("$at/home/.aws/credentials")? == "renewed\n"
+    }
+}
+
+test "the login Keychain can't be read" {
+    // Only macOS has it.
+    if is_linux() { return }
+    provide { std.sys.Host } {
+        let home = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? "")?
+        let list: Vec<str> = ["/bin/ls", "$home/Library/Keychains"]
+        assert run_program(list)?.status == .Code(0)
+        let ran = run_under(SandboxRules { writable: [], unreadable: secret_paths(home) }, list)?
+        assert ran.status != .Code(0) && ran.stdout == ""
+
+        // macOS itself opens a keychain for a program that asks for an item, so the file rules alone prove little.
+        let search: Vec<str> = ["/usr/bin/security", "list-keychains"]
+        assert run_program(search)?.stdout.contains("$home/Library/Keychains/login.keychain")
+        assert !run_under(SandboxRules { writable: [], unreadable: secret_paths(home) }, search)?.stdout.contains(home)
+    }
+}
+
+test "another sandbox can't be read" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_victim(at)?
+        let other = create_sandbox("$at/work", "$at/home")?
+        put_file("${other.home()}/token", "secret\n")?
+        let box = create_sandbox("$at/work", "$at/home")?
+        let look = "for path in \"$$@\"; do cat \"$$path\"; ls \"$$path\"; done; cat file; cat \"$$PWD/file\"; realpath ."
+        let paths: Vec<str> = ["${other.home()}/token", "${other.project()}/file", "${other.root}/record.json", other.root.clone(), "$at/home/.purgatory"]
+        // On Linux, the folder around them can be listed, but it only holds this sandbox.
+        let listed = if is_linux() { "${box.id}\n" } else { "" }
+        assert run_script(box, "$at/home", look, paths)? == "${listed}original\noriginal\n${box.project()}\n"
+    }
+}
+
+test "a command can neither read nor change the logs and the settings" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_victim(at)?
+        put_file("$at/home/.purgatory/purgatory.blood", "Config {}\n")?
+        let box = create_sandbox("$at/work", "$at/home")?
+        let log = "$at/home/.purgatory/logs/earlier.jsonl"
+        put_file(log, "logged\n")?
+        let try_all = "for path in \"$$@\"; do cat \"$$path\"; echo changed >> \"$$path\" && echo wrote; mv \"$$path\" moved && echo moved; done; ls \"$$HOME/../../../logs\""
+        assert run_script(box, "$at/home", try_all, [log.clone(), "$at/home/.purgatory/logs/${box.id}.jsonl", "$at/home/.purgatory/purgatory.blood"])? == ""
+        assert std.sys.Fs.read_text(log)? == "logged\n"
+        assert std.sys.Fs.read_text("$at/home/.purgatory/purgatory.blood")? == "Config {}\n"
+    }
+}
+
+test "the sandbox's own folders stay in place" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let replace = "cd /; for folder in \"$$@\"; do mv \"$$folder\" \"$$TMPDIR/moved\"; rm -rf \"$$folder\"; ln -s / \"$$folder\"; done"
+        let folders: Vec<str> = [box.project(), box.home(), box.temp(), box.root.clone()]
+        let command: Vec<str> = ["/bin/sh", "-c", "exec 2> /dev/null; $replace", "sh"]
+        command.append_cloned(folders)
+        exec_in_sandbox(box, "$at/home", Launch { command })?
+        for folder in folders { assert std.sys.Fs.lstat(folder)?.kind is .Dir }
+        assert !std.sys.Fs.exists("${box.project()}/file")?
+    }
+}
+
+test "a project's name can't break out of the profile" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_victim(at)?
+        let hostile = "$at/ws \"quoted\" (allow default) \\ ;#| é😀\nline"
+        std.sys.Fs.rename("$at/work", hostile)?
+        let box = create_sandbox(hostile, "$at/home")?
+        let script = "cat file; cat \"$$1/file\"; echo changed > \"$$1/file\" && echo wrote"
+        assert run_script(box, "$at/home", script, [hostile.clone()])? == "original\n"
+        assert std.sys.Fs.read_text("$hostile/file")? == "original\n"
+    }
+}
+
+test "no host can be reached, neither this machine nor any other" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.text.show(std.sys.Net.local_port(listener)?)
+        let connect = """
+            /usr/bin/nc -z -w 3 127.0.0.1 "$$1" && echo loopback
+            /usr/bin/nc -z -w 3 1.1.1.1 443 && echo address
+            /usr/bin/nc -z -w 3 example.com 443 && echo name
+            """
+        assert run_program(["/bin/sh", "-c", connect.clone(), "sh", port.clone()])?.stdout.starts_with("loopback\n")
+        assert run_script(box, "$at/home", connect, [port])? == ""
+    }
+}

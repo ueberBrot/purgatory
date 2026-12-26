@@ -1,0 +1,21 @@
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s4) var(--s7);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s6) var(--gutter) var(--s7);
+  margin-top: var(--gap-related);
+  font-size: var(--size-small);
+  color: var(--bone-dim);
+}
+.foot ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s5);
+}
+.foot a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+}

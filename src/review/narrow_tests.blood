@@ -1,0 +1,568 @@
+namespace purgatory
+
+/// Every entry below `root` in a line of its own: its path, a tab, its kind and mode, and what a file or a link holds.
+priv fn tree_of(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let lines: Vec<str> = []
+    let folders: Vec<str> = [""]
+    while (try folders.pop()).ok() is .Some(folder) {
+        for entry in std.sys.Fs.list("$root/$folder")? {
+            let path = "$folder${entry.name}"
+            let mode = std.sys.Fs.lstat("$root/$path")?.mode & PERMISSIONS
+            lines.push(match entry.kind {
+                .Dir => "$path\tfolder $mode",
+                .Symlink => "$path\tlink ${std.sys.Fs.read_link("$root/$path")?}",
+                _ => "$path\tfile $mode ${std.sys.Fs.read_text("$root/$path")?}",
+            })
+            if entry.kind is .Dir { folders.push("$path/") }
+        }
+    }
+    lines.sort()
+    lines
+}
+
+/// What a review has to list, found by looking at everything.
+priv fn differences(original: Vec<str>, copy: Vec<str>) -> Vec<str> {
+    let (before, after) = (by_path(original), by_path(copy))
+    let found: Vec<str> = []
+    for path in before.keys_view() {
+        if !after.contains(path) { found.push("$path D") } else if before.get_cloned(path) != after.get_cloned(path) { found.push("$path M") }
+    }
+    for path in after.keys_view() { if !before.contains(path) { found.push("$path A") } }
+    found.sort()
+    found
+}
+
+priv fn by_path(tree: Vec<str>) -> Map<str, str> {
+    let entries: Map<str, str> = Map.new()
+    for line in tree {
+        let end = line.find("\t") ?? 0
+        entries.insert(line[0..end].clone(), line[end..line.len()].clone())
+    }
+    entries
+}
+
+priv fn paths_of(review: Review) -> Vec<str> { [change.path.clone() for change in review.changes] }
+
+/// What there is to accept now, as another Purgatory sees it.
+priv fn fresh_review(box: Sandbox) -> Review needs { Machine } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    review_sandbox(read_record(box.root)?)?
+}
+
+test "single files are accepted, and the others wait in the sandbox" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo command > edited; mv gone \"$$TMPDIR\"; mkdir -p new/deep node_modules/lib; for name in new/deep/a new/deep/b node_modules/lib/x; do echo made > $$name; done", [])?
+
+        assert paths_of(accept_sandbox(box, home, .AsShown, false, ["./edited", "new/deep/a"])?) == ["edited", "new", "new/deep", "new/deep/a"]
+        assert std.sys.Fs.read_text("$work/edited")? == "command\n" && std.sys.Fs.read_text("$work/new/deep/a")? == "made\n"
+        assert std.sys.Fs.exists("$work/gone")? && !std.sys.Fs.exists("$work/new/deep/b")?
+        let rest = fresh_review(box)?
+        assert paths_of(rest) == ["gone", "new/deep/b", "node_modules", "node_modules/lib", "node_modules/lib/x"] && rest.conflicts.is_empty()
+
+        // A command can go on with a file that was accepted, also in a folder without a base.
+        accept_sandbox(box, home, .AsShown, false, ["node_modules/"])?
+        run_script(box, home, "echo more >> edited; echo more >> node_modules/lib/x; echo more > node_modules/lib/y", [])?
+        accept_sandbox(box, home)?
+        assert std.sys.Fs.read_text("$work/edited")? == "command\nmore\n" && std.sys.Fs.read_text("$work/node_modules/lib/x")? == "made\nmore\n"
+        assert !std.sys.Fs.exists("$work/gone")? && std.sys.Fs.exists("$work/new/deep/b")? && list_sandboxes(home)?.is_empty()
+    }
+}
+
+test "what the user does after a file was accepted counts as theirs" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["both", "mine", "merged", "src/gone", "src/kept"] { put_file("$work/$name", "1\n2\n3\n")? }
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "for name in both mine merged; do echo 4 >> $$name; done; for name in new src/new src/kept; do echo made > $$name; done", [])?
+        put_file("$work/merged", "0\n1\n2\n3\n")?
+        // The accept writes into src, but that doesn't hide what the user does there.
+        std.sys.Fs.rename("$work/src/gone", "$home/kept")?
+        accept_sandbox(box, home, .AsShown, true, ["both", "mine", "merged", "new", "src/new"])?
+        assert std.sys.Fs.read_text("$work/merged")? == "0\n1\n2\n3\n4\n"
+
+        for name in ["mine", "new"] { put_file("$work/$name", "my own\n")? }
+        put_file("$work/both", "0\n1\n2\n3\n4\n")?
+        run_script(box, home, "echo 5 >> both; echo 5 >> merged; echo again > src/gone", [])?
+        assert clashes_in(box, home)? == ["src/gone"]
+        run_script(box, home, "mv src/gone \"$$TMPDIR\"", [])?
+        let refused = try { accept_sandbox(box, home)?; [] } catch { Error.OriginalChanged { paths, .. } => paths.clone(), _ => ? }
+        for name in ["both", "mine", "merged", "new"] { assert refused.contains(name) }
+        assert clashes_in(box, home)?.is_empty()
+        for name in ["both", "merged"] { assert std.sys.Fs.read_text("$work/$name")? == "0\n1\n2\n3\n4\n5\n" }
+        for name in ["mine", "new"] { assert std.sys.Fs.read_text("$work/$name")? == "my own\n" }
+        assert std.sys.Fs.read_text("$work/src/kept")? == "made\n" && !std.sys.Fs.exists("$work/src/gone")?
+    }
+}
+
+test "a path without a change, or with one that doesn't fit, accepts nothing" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["line", "app/.env", "app/file", "real/file"] { put_file("$work/$name", "1\n")? }
+        std.sys.Fs.symlink("real", "$work/alias")?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "echo command > line; echo made > new; mv app alias \"$$TMPDIR\"; echo made > app; mkdir alias; echo made > alias/file; echo made > real/file", [])?
+        put_file("$work/line", "my own\n")?
+        for (path, wanted) in [("lin", "nothing"), ("", "nothing"), ("/", "nothing"), ("/new", "nothing"), ("line", "conflict"), ("app", "way")] {
+            let why = try { accept_sandbox(box, home, .AsShown, false, ["new", path.clone()])?; "" } catch {
+                Error.NothingChanged { path: at, .. } => if at == path { "nothing" } else { "" }
+                Error.BothChanged { paths, .. } => if paths == ["line"] { "conflict" } else { "" }
+                Error.InTheWay(paths) => if paths == ["app/.env"] { "way" } else { "" }
+                _ => ?
+            }
+            assert why == wanted && !std.sys.Fs.exists("$work/new")?
+        }
+        // What doesn't fit is no reason to wait with the rest.
+        std.sys.Fs.symlink(work, "$home/link")?
+        accept_sandbox(box, home, .AsShown, false, ["$home/link/new"])?
+        assert std.sys.Fs.exists("$work/new")? && std.sys.Fs.read_text("$work/line")? == "my own\n"
+        // A link inside of the project is an entry like any other, also in a whole path.
+        accept_sandbox(box, home, .AsShown, false, ["$work/alias/file"])?
+        assert std.sys.Fs.read_text("$work/alias/file")? == "made\n" && std.sys.Fs.read_text("$work/real/file")? == "1\n"
+    }
+}
+
+test "a new name takes the place of the one that differs only in its case" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        for (place, command) in [("link", "ln -s a D"), ("file", "echo made > D"), ("folder", "mkdir D"), ("same", "mv away D")] {
+            let home = "$at/$place"
+            for name in ["a", "d/x", "d/e/z"] { put_file("$home/work/$name", "$name\n")? }
+            let box = create_sandbox("$home/work", home)?
+            run_script(box, home, "mv d away; $command; if [ -e away ]; then mv away \"$$TMPDIR\"; fi", [])?
+            accept_sandbox(box, home, .AsShown, false, ["D"])?
+            accept_sandbox(box, home)?
+            assert !shell_in("$home/work", "ls")?.contains("d")
+            assert std.sys.Fs.exists("$home/work/D/e/z")? == (place == "same")
+        }
+    }
+}
+
+/// An accept of `only` these paths that is gone after `writes` changes.
+priv fn stop_accept(box: Sandbox, home: str, only: Vec<str>, writes: i64) -> bool needs { Machine } fails { Error, std.sys.IoError } {
+    let left = std.sync.Atomic.new<i64>(writes)
+    try { provide { std.sys.Fs.Breaking(move left) } { let _ = accept_sandbox(box, home, .AsShown, true, only)? }; false } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => true
+        _ => ?
+    }
+}
+
+test "a folder of dependencies that went halfway goes with the next accept, but not with something of the user in it" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        for writes in 0..20i64 {
+            let home = "$at/$writes"
+            let work = "$home/work"
+            let box = put_sandbox(home, ["node_modules/p/x", "node_modules/p/y", "node_modules/q/x"])?
+            shell_in(box.project(), "mv node_modules/p node_modules/q ../tmp")?
+            if !stop_accept(box, home, [], writes)? { return }
+            shell_in(work, "[ ! -d node_modules/q ] || echo 'my own' > node_modules/q/mine")?
+            let has_mine = std.sys.Fs.exists("$work/node_modules/q/mine")?
+            let review = fresh_review(box)?
+            assert review.conflicts == if has_mine { ["node_modules/q/mine"] } else { [] }
+            let refused = is_refused(find_sandbox(home, work, .None)?, home, [])?
+            assert refused == has_mine && std.sys.Fs.exists("$work/node_modules/q/mine")? == has_mine
+            assert refused || !std.sys.Fs.exists("$work/node_modules/p")?
+        }
+        assert false
+    }
+}
+
+test "an accept that is gone halfway counts as far as it came" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        for writes in 0..40i64 {
+            let home = "$at/$writes"
+            let work = "$home/work"
+            for (name, text) in [("merged", "1\n2\n3\n"), ("kind", "1\n"), ("last", "1\n")] { put_file("$work/$name", text)? }
+            let box = create_sandbox(work, home)?
+            shell_in(box.project(), "echo 4 >> merged; mv kind ../tmp; mkdir -p kind/sub kind/shut; chmod 555 kind/shut; echo made > kind/sub/file; echo made > last")?
+            put_file("$work/merged", "0\n1\n2\n3\n")?
+            let only: Vec<str> = ["merged", "kind", "last"]
+            let is_stopped = stop_accept(box, home, only, writes)?
+            // Commands can go on in the sandbox, and the same command ends it.
+            let found = find_sandbox(home, work, .None)?
+            assert found.begun.is_none()
+            shell_in(box.project(), "echo 5 >> merged")?
+            assert fresh_review(box)?.clashes.is_empty()
+            accept_sandbox(found, home, .AsShown, true, only)?
+            assert fresh_review(box)?.changes.is_empty()
+            shell_in(box.project(), "echo 6 >> merged; for name in kind/sub/file last; do echo 5 >> $$name; done")?
+            let next = fresh_review(box)?
+            assert listed(next.changes) == ["M kind/sub/file", "M last", "M merged"] && next.clashes.is_empty() && next.conflicts == ["merged"]
+            accept_sandbox(box, home, .AsShown, true)?
+            assert std.sys.Fs.read_text("$work/merged")? == "0\n1\n2\n3\n4\n5\n6\n" && std.sys.Fs.read_text("$work/kind/sub/file")? == "made\n5\n"
+            if !is_stopped { return }
+        }
+        assert false
+    }
+}
+
+test "what the user saves after an accept stopped is never taken for its own work" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        for writes in 0..20i64 {
+            let home = "$at/$writes"
+            let box = put_sandbox(home, ["target", "zone"])?
+            shell_in(box.project(), "mkdir place; for name in place/x target zone; do echo made > $$name; done; touch -t 202501020304 target")?
+            if !stop_accept(box, home, ["place", "target", "zone"], writes)? { return }
+            // As long as the copy's file, and as old.
+            shell_in("$home/work", "echo mine > target; touch -t 202501020304 target; [ ! -e place ] || mv place ../away; echo mine > place")?
+            let found = find_sandbox(home, "$home/work", .None)?
+            shell_in(box.project(), "echo again > target; echo again > place/x")?
+            let clashes = clashes_in(found, home)?
+            assert clashes.contains("target") && clashes.contains("place")
+        }
+        assert false
+    }
+}
+
+priv fn is_refused(box: Sandbox, home: str, only: Vec<str>) -> bool needs { Machine } fails { Error, std.sys.IoError } {
+    try { let _ = accept_sandbox(box, home, .AsShown, false, only)?; false } catch {
+        Error.OriginalChanged { .. } | Error.BothChanged { .. } | Error.ChangedMeanwhile { .. } | Error.InTheWay(_) => true
+        _ => ?
+    }
+}
+
+test "what the user saves while an accept runs stays" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["gone", "kind", "new", "zone"] {
+            for changes in 1..16i64 {
+                let home = "$at/$name/$changes"
+                let box = put_sandbox(home, ["gone", "kind", "zone"])?
+                shell_in(box.project(), "mv gone kind ../tmp; mkdir kind; for name in a kind/x new zone; do echo made > $$name; done")?
+                let mine = "$home/work/$name"
+                let left = std.sync.Atomic.new<i64>(changes)
+                provide { std.sys.Fs.Meddling(move left, "echo 'my own' > '$mine'") } { is_refused(box, home, ["a", "gone", "kind", "new", "zone"])? }
+                // Too late to be in its way.
+                if (try std.sys.Fs.read_text(mine)).ok() != .Some("my own\n") { put_file(if name == "kind" { "$mine/x" } else { mine.clone() }, "my own\n")? }
+                is_refused(find_sandbox(home, "$home/work", .None)?, home, [])?
+                assert std.sys.Fs.read_text(if std.sys.Fs.lstat(mine)?.kind is .Dir { "$mine/x" } else { mine.clone() })? == "my own\n"
+            }
+        }
+    }
+}
+
+test "what the user puts back while an accept runs stays, too" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        for changes in 1..20i64 {
+            let home = "$at/$changes"
+            let work = "$home/work"
+            for name in ["one", "private/file"] { put_file("$work/$name", "1\n")? }
+            shell_in(work, "touch -t 202501020304 one; ln one two; chmod 700 private")?
+            let box = create_sandbox(work, home)?
+            shell_in(box.project(), "chmod 755 private; for name in a one two zone; do echo made > $$name; done")?
+            let script = "cd '$work'; for name in one two; do echo 'my own' > $$name; touch -t 202501020304 $$name; done; touch ../meddled; [ -z \"$$(find private -prune -perm 755)\" ] || { chmod 700 private; touch ../closed; }"
+            let left = std.sync.Atomic.new<i64>(changes)
+            provide { std.sys.Fs.Meddling(move left, script) } { is_refused(box, home, [])? }
+            if !std.sys.Fs.exists("$home/meddled")? { return }
+            for name in ["one", "two"] { assert std.sys.Fs.read_text("$work/$name")? == "my own\n" }
+            assert !std.sys.Fs.exists("$home/closed")? || std.sys.Fs.lstat("$work/private")?.mode & PERMISSIONS == 0o700
+        }
+        assert false
+    }
+}
+
+test "what the user deletes or writes between two accepts is a change of theirs" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        let box = put_sandbox(home, ["src/file", "src/other"])?
+        shell_in(box.project(), "chmod 711 src; mkdir -p new node_modules/lib; for name in new/file node_modules/lib/x; do echo made > $$name; done")?
+        std.sys.Fs.remove("$work/src/file")?
+        accept_sandbox(box, home, .AsShown, true, ["src", "new/file", "node_modules"])?
+        assert fresh_review(box)?.changes.is_empty()
+        for name in ["new/file", "node_modules/lib/x"] { put_file("$work/$name", "my own\n")? }
+        assert fresh_review(box)?.changes.is_empty()
+        shell_in(box.project(), "echo again > src/file")?
+        assert fresh_review(box)?.clashes == ["src/file"]
+    }
+}
+
+test "a new spelling is accepted, also when the user deleted the old one" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        let box = put_sandbox(home, ["App", "other"])?
+        run_script(box, home, "mv App app; echo made > other", [])?
+        std.sys.Fs.remove("$work/App")?
+        accept_sandbox(box, home, .AsShown, false, ["app"])?
+        accept_sandbox(find_sandbox(home, work, .None)?, home)?
+        assert std.sys.Fs.read_text("$work/app")? == "original\n" && std.sys.Fs.read_text("$work/other")? == "made\n"
+    }
+}
+
+test "one of two names of a file stays when the other changes its case" {
+    // Here, these are different names.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        put_file("$work/name", "x\n")?
+        shell_in(work, "ln name café; ln name other; ln -s name link; ln -P link second")?
+        let box = create_sandbox(work, home)?
+        shell_in(box.project(), "mv name NAME; mv link LINK; mv café other second ../tmp")?
+        assert paths_of(accept_sandbox(box, home, .AsShown, false, ["NAME", "LINK"])?) == ["LINK", "NAME", "link", "name"]
+        assert std.sys.Fs.list(work)?.len() == 5
+    }
+}
+
+test "a file in a folder whose case changed doesn't cost the others" {
+    // Here, these are two folders.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["app/one", "app/deep/two", "app/gone", "other"])?
+        shell_in(box.project(), "mv app App; echo made > App/new; mv App/gone ../tmp; echo made > other")?
+        assert paths_of(box.narrowed(review_sandbox(box)?, ["App/one"])?).contains("App/deep/two")
+        accept_sandbox(box, home, .AsShown, false, ["App/one"])?
+        assert std.sys.Fs.read_text("$home/work/App/deep/two")? == "original\n" && std.sys.Fs.read_text("$home/work/other")? == "original\n"
+        assert std.sys.Fs.exists("$home/work/App/new")? && !std.sys.Fs.exists("$home/work/App/gone")?
+        assert paths_of(fresh_review(box)?) == ["other"]
+    }
+}
+
+test "a file goes in alone only if nobody changed what has to go for it" {
+    // Here, these are two folders.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["app/one", "app/two"])?
+        shell_in(box.project(), "mv app App")?
+        put_file("$home/work/app/two", "my own\n")?
+        for merge in [false, true] {
+            let refused = try { let _ = accept_sandbox(box, home, .AsShown, merge, ["App/one"])?; [] } catch {
+                Error.OriginalChanged { paths, .. } | Error.BothChanged { paths, .. } => paths.clone()
+                _ => ?
+            }
+            assert refused == ["app/two"] && std.sys.Fs.exists("$home/work/app/one")?
+        }
+    }
+}
+
+/// A line of shell that does a few things to the files of a small project. What it takes away goes to `away`.
+priv fn some_commands(mut t: std.Tape, away: str) -> str {
+    let names = ["a", "b", "d", "d/x", "d/y", "d/e/z", "D", "n", "n/x", "node_modules/p", "node_modules/p/x"]
+    let done: Vec<str> = []
+    for i in 0..t.pick(5) + 1 {
+        let (one, other) = (names[t.pick(names.len())].clone(), names[t.pick(names.len())].clone())
+        done.push(match t.pick(7) {
+            0 => "mv $one '$away.$i'",
+            1 => "mkdir -p $one",
+            2 => "[ ! -e $other ] && mv $one $other",
+            3 => "[ -f $one ] && chmod +x $one",
+            4 => "[ -d $one ] && chmod 711 $one",
+            5 => "[ ! -e $one ] && ln -s $other $one",
+            _ => "mkdir -p \"$$(dirname $one)\" && [ ! -d $one ] && echo ${t.pick(9)} >> $one",
+        })
+    }
+    std.text.join(done, "; ")
+}
+
+/// The file system, until it fails after so many more changes. From then on it changes nothing, as if Purgatory were gone.
+layer std.sys.Fs.Breaking(move left: std.sync.Atomic<i64>): std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } { spend(left, path)?; std.sys.Fs.remove(path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { spend(left, path)?; std.sys.Fs.remove_tree(path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { spend(left, to)?; std.sys.Fs.rename(from, to)? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { spend(left, "a record")?; std.sys.Fs.rename_os(from, to)? }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { spend(left, path)?; std.sys.Fs.create_dir_mode(path, mode)? }
+    fn symlink(target: str, link: str) fails { std.sys.IoError } { spend(left, link)?; std.sys.Fs.symlink(target, link)? }
+    ..
+}
+
+/// The file system, on which the user runs `script` right after so many changes by Purgatory.
+layer std.sys.Fs.Meddling(move left: std.sync.Atomic<i64>, script: str): std.sys.Fs needs { std.sys.Fs, std.sys.Process } {
+    fn remove(path: str) fails { std.sys.IoError } { std.sys.Fs.remove(path)?; meddle(left, script) }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { std.sys.Fs.rename(from, to)?; meddle(left, script) }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.rename_os(from, to)?; meddle(left, script) }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { std.sys.Fs.create_dir_mode(path, mode)?; meddle(left, script) }
+    ..
+}
+
+priv fn meddle(left: std.sync.Atomic<i64>, script: str) needs { std.sys.Process } {
+    if left.fetch_sub(1, .Relaxed) == 1 { let _ = try run_program(["/bin/sh", "-c", script.clone()]) }
+}
+
+priv fn spend(left: std.sync.Atomic<i64>, path: str) fails { std.sys.IoError } {
+    if left.fetch_sub(1, .Relaxed) <= 0 { fail std.sys.IoError { kind: .TimedOut, path: path.clone() } }
+}
+
+/// See `stop_accept`.
+priv fn is_stopped(mut t: std.Tape, box: Sandbox, home: str, only: Vec<str>) -> bool needs { Machine } fails { Error, std.sys.IoError } {
+    let writes = t.pick(30)
+    t.show("gone after", writes)
+    stop_accept(box, home, only, writes.to_i64())?
+}
+
+/// Whether a sandbox that is accepted bit by bit, while commands go on in it, ends with a project like its copy. With
+/// `stops`, an accept may be gone somewhere on its way. Then nobody can tell who changed the folder that it was in, unless
+/// the base knows.
+priv fn arrives_in_steps(mut t: std.Tape, home: str, stops: bool) -> bool needs { Machine } fails { Error, std.sys.IoError, std.NotFound, std.Malformed, std.json.Bad } {
+    let work = "$home/work"
+    for name in ["a", "b", "d/x", "d/e/z", "node_modules/p/x"] { put_file("$work/$name", "$name\n")? }
+    let box = create_sandbox(work, home)?
+    for step in 0..3u64 {
+        let commands = some_commands(mut t, "$home/away$step")
+        t.show("commands", commands)
+        shell_in(box.project(), commands)?
+        let review = fresh_review(box)?
+        if !review.conflicts.is_empty() {
+            t.show("conflicts", review.conflicts)
+            return stops && review.conflicts.all() { path => is_without_base(path) }
+        }
+        if review.changes.is_empty() { continue }
+        let path = review.changes[t.pick(review.changes.len())].path.clone()
+        t.show("accepted", path)
+        if stops {
+            if is_stopped(mut t, box, home, [path])? { box = find_sandbox(home, work, .None)? }
+            continue
+        }
+        let taken = paths_of(accept_sandbox(box, home, .AsShown, false, [path])?)
+        let left = paths_of(fresh_review(box)?)
+        t.show("left", left)
+        if left != [path.clone() for path in paths_of(review) if !taken.contains(path)] { return false }
+    }
+    let conflicts = fresh_review(box)?.conflicts
+    t.show("conflicts", conflicts)
+    if !conflicts.is_empty() { return stops && conflicts.all() { path => is_without_base(path) } }
+    let wanted = tree_of(box.project())?
+    if !stops { accept_sandbox(box, home)? } else if is_stopped(mut t, box, home, [])? {
+        let refused: Vec<str> = try { accept_sandbox(find_sandbox(home, work, .None)?, home)?; [] } catch { Error.OriginalChanged { paths, .. } | Error.BothChanged { paths, .. } => paths.clone(), _ => ? }
+        t.show("refused", refused)
+        if !refused.is_empty() { return refused.all() { path => is_without_base(path) } }
+    }
+    let got = tree_of(work)?
+    t.show("got", got)
+    t.show("wanted", wanted)
+    got == wanted
+}
+
+/// Whether what the user writes between two accepts is still there after the second one, or that one changes nothing.
+priv fn keeps_the_user(mut t: std.Tape, home: str) -> bool needs { Machine } fails { Error, std.sys.IoError, std.NotFound, std.Malformed, std.json.Bad } {
+    let work = "$home/work"
+    for name in ["a", "b", "d/x", "d/e/z", "node_modules/p/x"] { put_file("$work/$name", "1\n2\n3\n")? }
+    let box = create_sandbox(work, home)?
+    for step in 0..2u64 {
+        let commands = some_commands(mut t, "$home/away$step")
+        t.show("commands", commands)
+        shell_in(box.project(), commands)?
+        if step == 1 { break }
+        let changes = fresh_review(box)?.changes
+        if changes.is_empty() { continue }
+        let path = changes[t.pick(changes.len())].path.clone()
+        t.show("accepted", path)
+        if is_stopped(mut t, box, home, [path])? { box = find_sandbox(home, work, .None)? }
+    }
+    let files = [line.clone() for line in shell_in(work, "find . -type f | sort")?.lines()]
+    let mine = "$work/${if t.bool() || files.is_empty() { "own" } else { files[t.pick(files.len())].clone() }}"
+    t.show("mine", mine)
+    shell_in(work, "echo 'my own' >> '$mine'")?
+    let before = tree_of(work)?
+    let is_accepted = try { accept_sandbox(box, home, .AsShown, true)?; true } catch { Error.BothChanged { .. } => false, _ => ? }
+    t.show("is accepted", is_accepted)
+    if is_accepted { std.sys.Fs.read_text(mine)?.ends_with("my own\n") } else { tree_of(work)? == before }
+}
+
+@derive(Copy, Eq)
+priv enum Tale { Reviewed, InSteps, WithStops, WithUser }
+
+/// Tries many random stories, each in a folder of its own.
+priv fn check_stories(seed: u64, tale: Tale) needs { Machine, std.r#test.Asserts } fails { std.sys.IoError } {
+    let (temp, at) = temp_folder()?
+    defer temp.close_quiet()
+    let count: u64 = 0
+    verify.property(seed: seed, trials: 25, shrink_replays: 60) { mut t =>
+        count += 1
+        let home = "$at/$count"
+        try {
+            match tale {
+                .Reviewed => is_reviewed(mut t, home)?,
+                .InSteps | .WithStops => arrives_in_steps(mut t, home, tale is .WithStops)?,
+                .WithUser => keeps_the_user(mut t, home)?,
+            }
+        } catch {
+            std.sys.IoError { kind, path } => { t.show(kind.message(), path); false }
+            Error.OriginalChanged { paths, .. } | Error.BothChanged { paths, .. } | Error.InTheWay(paths) => { t.show("refused", paths); false }
+            Error.NothingChanged { path, .. } => { t.show("nothing at", path); false }
+            std.NotFound => { t.show("not found", home); false }
+            std.Malformed { .. } | std.json.Bad { .. } => { t.show("malformed", home); false }
+            problem => { t.show("failed", problem.trouble().problem); false }
+        }
+    }
+}
+
+/// Whether a copy is the same as its project, a review of it lists exactly what commands changed, and git can apply that.
+priv fn is_reviewed(mut t: std.Tape, home: str) -> bool needs { Machine } fails { Error, std.sys.IoError, std.NotFound, std.Malformed } {
+    let work = "$home/work"
+    std.sys.Fs.make_dir_all(work)?
+    for step in 0..2u64 {
+        let commands = some_commands(mut t, "$home/away$step")
+        t.show("made", commands)
+        shell_in(work, commands)?
+    }
+    let box = create_sandbox(work, home)?
+    let before = tree_of(work)?
+    if tree_of(box.project())? != before || !review_sandbox(box)?.changes.is_empty() { return false }
+    let commands = some_commands(mut t, "$home/away")
+    t.show("commands", commands)
+    shell_in(box.project(), commands)?
+    let after = tree_of(box.project())?
+    let review = review_sandbox(box)?
+    let found = ["${change.path} ${change.letter()}" for change in review.changes]
+    found.sort()
+    t.show("found", found)
+    if found != differences(before, after) || !review.conflicts.is_empty() { return false }
+    // Git knows no folders, and it can't change the case of a name.
+    if (review.changes.any() { change => !change.replaces.is_empty() }) { return true }
+    put_file("$home/changes.patch", report_text(box)?)?
+    // It doesn't clear them away for a file either.
+    shell_in(work, "find . -mindepth 1 -type d -empty -delete")?
+    let applied = run_program(["/usr/bin/git", "-C", work.clone(), "apply", "--allow-empty", "$home/changes.patch"])?
+    t.show("git", applied.stderr)
+    [line.clone() for line in tree_of(work)? if !line.contains("\tfolder ")] == [line.clone() for line in after if !line.contains("\tfolder ")]
+}
+
+test "what a process writes after the review doesn't count as accepted" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        put_file("${box.project()}/a", "shown\n")?
+        let accepting = Accepting {}
+        accepting.paths.insert("a", std.sys.Fs.lstat("${box.project()}/a")?.changed.ns)
+        put_file("${box.original}/a", "shown\n")?
+        let_file_times_pass()
+        put_file("${box.project()}/a", "later\n")?
+        let next = box.settle(accepting, [], [])?
+        let review = review_sandbox(next)?
+        assert [change.path.clone() for change in review.changes] == ["a"]
+        assert std.text.from_utf8_lossy(patch_of(next, review.changes[0])?).contains("+later")
+    }
+}
+
+test "a review finds exactly what any commands changed, and git can apply it" { provide { Machine } { check_stories(20_271, .Reviewed)? } }
+
+test "accepting in any steps ends with what the copy holds" { provide { Machine } { check_stories(1_268, .InSteps)? } }
+
+test "no order of accepts loses what the user wrote" { provide { Machine } { check_stories(1_269, .WithUser)? } }
+
+test "an accept that is gone halfway loses nothing, and the next one ends it" { provide { Machine } { check_stories(1_270, .WithStops)? } }

@@ -1,0 +1,201 @@
+namespace purgatory
+
+test "every command line that Purgatory knows is understood" {
+    let launch = Launch { command: ["ls", "--", "-l"], cwd: "src", env: ["A=1", "B"], macos_certificates: true, allow: [.Host("a.b"), .HostsBelow("c.d")], listen: [3000] }
+    let options: Vec<str> = ["--allow", "a.b", "--macos-certificates", "--allow", "*.c.d", "--env", "A=1", "--cwd", "src", "--listen", "3000", "--env", "B", "--", "ls", "--", "-l"]
+    let run: Vec<str> = ["run"]
+    run.append_cloned(options)
+    let exec: Vec<str> = ["exec", "ab12"]
+    exec.append_cloned(options)
+    assert parse_request(run)? == .Run { launch: launch.clone(), accept: false, log: LogWish {} }
+    assert parse_request(exec)? == .Exec { id: "ab12", launch }
+    assert parse_request(["create", "--json"])? == .Create { json: true, log: LogWish {} }
+    assert parse_request(["list"])? == .List(false)
+    assert parse_request(["diff"])? == .Diff { id: .None, paths: [], only_list: false }
+    assert parse_request(["diff", "--list", "ab12"])? == .Diff { id: .Some("ab12"), paths: [], only_list: true }
+    for args in [["diff", "--json", "ab12", "--list", "src", "--", "--json"], ["diff", "ab12", "src", "--list", "--json", "--", "--json"]] {
+        assert parse_request([arg.clone() for arg in args])? == .Diff { id: .Some("ab12"), paths: ["src", "--json"], only_list: true, format: .Json }
+    }
+    assert parse_request(["accept", "ab12"])? == .Accept { id: .Some("ab12"), paths: [], merge: false }
+    assert parse_request(["accept", "--merge"])? == .Accept { id: .None, paths: [], merge: true }
+    assert parse_request(["discard"])? == .Discard([]) && parse_request(["discard", "ab12", "cd34"])? == .Discard(["ab12", "cd34"])
+    for args in [["ui", "--theme", "blood"], ["ui", "--theme=blood", ""]] { assert parse_request([arg.clone() for arg in args if !arg.is_empty()])? == .Ui(.Some(.Blood)) }
+    assert parse_request(["ui"])? == .Ui(.None) && parse_request(["guide"])? == .Guide && parse_request(["--version"])? == .Version
+}
+
+test "paths can follow the sandbox, or stand alone" {
+    assert parse_request(["diff", "ab12", "src/a", "b"])? == .Diff { id: .Some("ab12"), paths: ["src/a", "b"], only_list: false }
+    assert parse_request(["accept", "src", "--merge", "ab12"])? == .Accept { id: .None, paths: ["src", "ab12"], merge: true }
+    // Such a name could be an ID, and the others an option.
+    assert parse_request(["accept", "ab12", "--digest", "cd", "src"])? == .Accept { id: .Some("ab12"), paths: ["src"], merge: false, digest: .Some("cd") }
+    assert parse_request(["accept", "--branch=a", "--digest=cd"])? == .AcceptIntoBranch { id: .None, branch: "a", digest: .Some("cd") }
+    for twice in ["--digest", "--branch"] { assert (try parse_request(["accept", twice.clone(), "a", "$twice=b"])) is .Err(Misuse { trouble }) && trouble.problem == "$twice can be there only once." }
+    assert (try parse_request(["accept", "--digest", "a", "--digest"])).is_err()
+    assert parse_request(["diff", "--digest"])? == .Diff { id: .None, paths: [], only_list: false, format: .Digest }
+    assert parse_request(["accept", "--", "add", "--merge", "--"])? == .Accept { id: .None, paths: ["add", "--merge", "--"], merge: false }
+    assert parse_request(["accept", "ab12", "--"])? == .Accept { id: .Some("ab12"), paths: [], merge: false }
+}
+
+test "accept into a branch takes everything" {
+    let wanted = Request.AcceptIntoBranch { id: .Some("ab12"), branch: "feat/a" }
+    assert parse_request(["accept", "ab12", "--branch", "feat/a"])? == wanted && parse_request(["accept", "--branch=feat/a", "ab12"])? == wanted
+    assert parse_request(["accept", "--branch", "main"])? == .AcceptIntoBranch { id: .None, branch: "main" }
+    let mixed: Vec<Vec<str>> = [["accept", "ab12", "src", "--branch=a"], ["accept", "--merge", "--branch", "a"], ["accept", "ab12", "--branch"]]
+    for args in mixed { assert complaint(args).contains("--branch") }
+}
+
+test "help is about Purgatory only before the command begins" {
+    let about_all: Vec<Vec<str>> = [["--help"], ["-h"], ["help"], ["help", "--help"]]
+    for args in about_all { assert parse_request(args)? == .Help(.None) }
+    let about_run: Vec<Vec<str>> = [["help", "run"], ["run", "-h"], ["run", "--allow", "--help"], ["run", "--allow", "npm", "--help"]]
+    for args in about_run { assert parse_request(args)? == .Help(.Some("run")) }
+    let about_exec: Vec<Vec<str>> = [["exec", "--help"], ["exec", "ab12", "--help"]]
+    for args in about_exec { assert parse_request(args)? == .Help(.Some("exec")) }
+    assert parse_request(["mcp", "add", "--help"])? == .Help(.Some("mcp"))
+
+    assert parse_request(["run", "ls", "-h"])? == .Run { launch: Launch { command: ["ls", "-h"] }, accept: false, log: LogWish {} }
+    assert parse_request(["run", "--env", "-h", "git", "--help"])? == .Run { launch: Launch { command: ["git", "--help"], env: ["-h"] }, accept: false, log: LogWish {} }
+    assert parse_request(["exec", "ab12", "du", "-h"])? == .Exec { id: "ab12", launch: Launch { command: ["du", "-h"] } }
+}
+
+/// Some of the words that mean something to Purgatory, or almost do.
+const WORDS: [str; 34] = [
+    "run", "exec", "diff", "accept", "discard", "ui", "logs", "list", "create", "mcp", "config", "guide", "help", "add", "init", "--allow", "--auth",
+    "--cwd=src", "--env", "--listen", "--log", "--no-log-output", "--json", "--otel", "--merge", "--theme", "--project", "--", "-", "", "npm", "codex", "3000", "ab12",
+]
+
+/// A command and its options, as a user could type them in any order.
+priv fn some_launch(mut t: std.Tape) -> (Launch, Vec<str>) {
+    let launch = Launch { command: ["npm", "--", "--allow"] }
+    let args: Vec<str> = []
+    for _ in 0..t.pick(6) {
+        let port = (t.pick(65_535) + 1).to_u16()
+        let (option, value) = match t.pick(6) {
+            0 => { launch.env.push("A=$port="); ("--env", "A=$port=") }
+            1 => { launch.allow.push(.LocalPort(port)); ("--allow", "localhost:$port") }
+            2 => { launch.allow.push(.HostsBelow("p$port.com")); ("--allow", "*.P$port.com.") }
+            3 => { launch.listen.push(port); ("--listen", "$port") }
+            4 => { launch.cwd = "src/$port"; ("--cwd", "src/$port") }
+            _ => { launch.macos_certificates = true; ("--macos-certificates", "") }
+        }
+        if value.is_empty() { args.push(option.clone()) } else if t.bool() { args.push("$option=$value") } else { args.append_move([option.clone(), value.clone()]) }
+    }
+    // Only a command that starts with a dash needs them.
+    if t.bool() { args.push("--") }
+    args.append_cloned(launch.command)
+    (launch, args)
+}
+
+test "the options of a command can come in any order and spelling" {
+    verify.property(seed: 20_272, trials: 500) { mut t =>
+        let (launch, args) = some_launch(mut t)
+        t.show("args", args)
+        let exec: Vec<str> = ["exec", "ab12"]
+        exec.append_move(args)
+        try { parse_request(exec)? == .Exec { id: "ab12", launch } } catch { Misuse { trouble } => { t.show("refused", trouble.text()); false } }
+    }
+}
+
+test "no words end Purgatory, and it says what to type instead" {
+    verify.property(seed: 20_273, trials: 3000) { mut t =>
+        let args = [WORDS[t.pick(WORDS.len())].clone() for _ in 0..t.pick(6)]
+        t.show("args", args)
+        try { parse_request(args)?; true } catch { Misuse { trouble } => !trouble.problem.is_empty() && !trouble.fix.is_empty() }
+    }
+}
+
+test "a value can hold an equals sign, or nothing" {
+    let launch = Launch { command: ["env"], env: ["A=1=2", "B="], allow: [.Host("a.b")] }
+    assert parse_request(["run", "--env=A=1=2", "--allow=a.b", "--env", "B=", "env"])? == .Run { launch, accept: false, log: LogWish {} }
+}
+
+test "the server takes a value in the same word, too" {
+    let server = ServerOptions { launch: ["--allow=a.b"], project: .Some("/work") }
+    assert parse_request(["mcp", "--project=/work", "--allow=a.b"])? == .Mcp(server)
+}
+
+test "the server and its setup take the options of run" {
+    let launch: Vec<str> = ["--allow", "npm", "--env", "CI=1"]
+    let server = ServerOptions { launch, project: .Some("/work") }
+    let options: Vec<str> = ["--allow", "npm", "--project", "/work", "--env", "CI=1"]
+    let serve: Vec<str> = ["mcp"]
+    serve.append_cloned(options)
+    let config: Vec<str> = ["mcp", "config"]
+    config.append_cloned(options)
+    let add: Vec<str> = ["mcp", "add", "claude", "pi"]
+    add.append_cloned(options)
+    assert parse_request(serve)? == .Mcp(server.clone()) && parse_request(config)? == .McpConfig(server.clone())
+    assert parse_request(add)? == .McpAdd { agents: [.Claude, .Pi], server }
+    assert parse_request(["mcp"])? == .Mcp(ServerOptions {})
+    assert parse_request(["mcp", "remove", "codex"])? == .McpRemove([.Codex])
+}
+
+test "an agent that only reads takes no options for commands" {
+    assert parse_request(["mcp", "add", "claude", "--read-only"])? == .McpAdd { agents: [.Claude], server: ServerOptions { read_only: true } }
+    assert parse_request(["mcp", "--project", "/work", "--read-only"])? == .Mcp(ServerOptions { project: .Some("/work"), read_only: true })
+    for option in ["--allow=npm", "--env=A=1", "--no-log"] { assert complaint(["mcp", option.clone(), "--read-only"]).contains("runs nothing") }
+}
+
+/// What git may do over SSH after these arguments.
+priv fn ssh_access(args: Vec<str>) -> Option<SshAccess> { if (try parse_request(args)).ok() is .Some(.Run { launch, .. }) { launch.ssh } else { .None } }
+
+test "git gets the user's SSH only to fetch, unless it may push" {
+    assert ssh_access(["run", "git"]) == .None && ssh_access(["run", "--auth", "ssh", "git"]) == .Some(.Fetch)
+    assert ssh_access(["run", "--auth=ssh-push", "--auth", "ssh", "git"]) == .Some(.Push)
+    assert complaint(["run", "--auth", "github", "git"]).contains("ssh-push")
+}
+
+test "only a new run can accept by itself" {
+    assert parse_request(["run", "--accept", "--env", "A=1", "ls", "--accept"])? == .Run { launch: Launch { command: ["ls", "--accept"], env: ["A=1"] }, accept: true, log: LogWish {} }
+    assert complaint(["exec", "ab12", "--accept", "ls"]).contains("purgatory accept ab12")
+    assert complaint(["mcp", "--accept"]) != "" && complaint(["mcp", "add", "claude", "--accept"]) != ""
+}
+
+test "lending a login allows its hosts" {
+    let launch = Launch { command: ["codex"], codex_login: true, allow: parse_network_rules("codex") ?? [] }
+    assert parse_request(["run", "--auth", "codex", "--", "codex"])? == .Run { launch, accept: false, log: LogWish {} }
+}
+
+test "a new sandbox can have its own log settings" {
+    let log = LogWish { is_on: .Some(false), output: .Some(true) }
+    let launch = Launch { command: ["ls"] }
+    assert parse_request(["run", "--no-log", "--log-output", "ls"])? == .Run { launch, accept: false, log }
+    assert parse_request(["create", "--no-log", "--log-output", "--json"])? == .Create { json: true, log }
+    let options: Vec<str> = ["mcp", "--log", "--allow", "npm", "--no-log-output"]
+    assert parse_request(options)? == .Mcp(ServerOptions { launch: ["--allow", "npm"], log: ["--log", "--no-log-output"] })
+    for option in ["--log-output", "--no-log"] { assert complaint(["exec", "ab12", option.clone(), "ls"]).contains("keeps the log that it began with") }
+    assert parse_request(["exec", "ab12", "--no-log-output", "ls"])? == .Exec { id: "ab12", launch: Launch { command: ["ls"], logs_output: false } }
+    assert parse_request(["config"])? == .Config && parse_request(["config", "init", "--json"])? == .MakeConfig { json: true }
+    assert complaint(["config", "log", "true"]).contains("purgatory config init")
+    assert complaint(["create", "--log-outputs"]).contains("Did you mean '--log-output'?")
+}
+
+test "logs are for one sandbox or for all, in one format" {
+    assert parse_request(["logs"])? == .Logs { id: .None, format: .Text, follow: false }
+    assert parse_request(["logs", "ab12", "--json"])? == .Logs { id: .Some("ab12"), format: .Json, follow: false }
+    assert parse_request(["logs", "--otel"])? == .Logs { id: .None, format: .Otel, follow: false }
+    for args in [["logs", "a", "b"], ["logs", "--json", "--otel"], ["logs", "--xml", "a"], ["logs", "--folow", "a"]] { assert complaint([arg.clone() for arg in args]) != "" }
+}
+
+/// What Purgatory says about a command line that makes no sense.
+priv fn complaint(args: Vec<str>) -> str { try { parse_request(args)?; "" } catch { Misuse { trouble } => trouble.text() } }
+
+test "a command line with something missing or unknown is refused" {
+    let wrong: Vec<Vec<str>> = [
+        ["run"], ["run", "--"], ["run", "--cwd", "--", "ls"], ["run", "--allow", "localhos", "ls"], ["run", "--allow", "--", "ls"],
+        ["run", "--listen", "0", "ls"], ["run", "--listen", "localhost:3000", "ls"], ["exec"], ["exec", "ab12"], ["exec", "--", "ls"], ["ui", "--theme"], ["ui", "--theme", "pink"], ["ui", "blood"], ["ui", "--theme", "blood", "x"],
+        ["diff", "a", "-b"], ["list", "--xml"], ["discard", "--all"], ["accept", "--force"], ["run", "--auth", "claude", "claude"], ["ui", "ab12"], ["mcp", "--allow"],
+        ["mcp", "--allow", "localhos"], ["mcp", "--cwd", "src"], ["mcp", "--", "ls"], ["mcp", "npm"], ["mcp", "add"], ["mcp", "add", "cursor"], ["mcp", "add", "claude", "--project"],
+    ]
+    for args in wrong { assert complaint(args) != "" }
+}
+
+test "a complaint says what to type instead" {
+    assert complaint(["dif"]).contains("Did you mean 'diff'?") && !complaint(["frobnicate"]).contains("Did you mean")
+    assert complaint(["run", "--alow", "npm", "ls"]).contains("Did you mean '--allow'?")
+    assert complaint(["run", "--allow"]).contains("--allow npm")
+    assert complaint(["diff", "--jsn"]).contains("Did you mean '--json'?") && complaint(["diff", "--lst"]).contains("Did you mean '--list'?")
+    assert complaint(["accept", "--json"]) != "" && !complaint(["accept", "--json"]).contains("Did you mean")
+    assert complaint(["run", "--project", "x", "ls"]).contains("only for 'purgatory mcp'")
+    assert complaint(["run"]).contains("purgatory run npm test") && complaint(["mcp", "add", "zed"]).contains("purgatory mcp config")
+}

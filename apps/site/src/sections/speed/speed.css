@@ -1,0 +1,48 @@
+.race {
+  margin: var(--s6) 0 var(--s5);
+}
+.race .press {
+  min-width: min(12.4rem, 100%);
+  margin-top: var(--s5);
+}
+.race .track {
+  position: relative;
+}
+.race .track::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 var(--s5);
+  z-index: -1;
+  border-radius: 0.2rem;
+  background: var(--ground-raised);
+}
+.race .time {
+  transition: opacity 80ms linear;
+}
+.starts {
+  margin: var(--s7) 0 var(--s5);
+}
+.starts .track span {
+  height: 0.5rem;
+}
+
+/* before the race, the bars are empty and the times are hidden */
+@media (prefers-reduced-motion: no-preference) {
+  .js .race tr:not(.finished) .time {
+    opacity: 0;
+  }
+  .js .race tr:not(.finished) .track span {
+    clip-path: inset(0 100% 0 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .race .press,
+  .race-note {
+    display: none;
+  }
+}
+@media (width < 48rem) {
+  .race .track::before {
+    left: 0;
+  }
+}

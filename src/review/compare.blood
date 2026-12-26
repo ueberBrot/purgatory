@@ -1,0 +1,365 @@
+namespace purgatory
+
+/// What commands did to the copy, and what happened to the original meanwhile. Paths are relative to the project.
+@derive(Eq)
+pub struct Review {
+    /// Sorted by path, so a folder comes before what it holds.
+    pub changes: Vec<Change>
+    /// Changed in the original since it was copied.
+    pub conflicts: Vec<str>
+    /// Those of them that can't be merged, since a command changed them in a way that doesn't fit.
+    pub clashes: Vec<str> = []
+    /// Written by a command, but never copied back.
+    pub left_out: Vec<str>
+    /// Only in the original, such as the user's env files, while a command put something else in place of their folder.
+    pub in_the_way: Vec<str> = []
+    /// See `review_with_history`.
+    pub history: History = History {}
+}
+
+/// One entry before and after. An entry without `before` is new, one without `after` is deleted.
+@derive(Eq)
+pub struct Change {
+    pub path: str
+    /// What was copied under exactly this name. None where the base has nothing, see `is_without_base`.
+    pub copied: Option<std.sys.Stat> = .None
+    pub before: Option<std.sys.Stat>
+    pub after: Option<std.sys.Stat>
+    /// The entry of the original whose place a new one takes, although its name is spelled differently: most volumes
+    /// don't tell App from app, or the two spellings of an accent. Empty without one.
+    pub replaces: str = ""
+}
+
+/// Whether the folder stays, and only its mode changed.
+pub fn Change.is_folder_mode(change: Change) -> bool {
+    is_dir(change.before) && is_dir(change.after)
+}
+
+/// Whether an entry of the original goes for it: a deleted one, or one that gives its place to something of another kind.
+pub fn Change.deletes(change: Change) -> bool {
+    change.before is .Some(before) && !(change.after is .Some(after) && after.kind == before.kind)
+}
+
+/// The bits of a mode that say who may read, write and execute.
+const PERMISSIONS: u16 = 0o777
+
+/// The other bits are no change, such as the one that passes the group of a folder on. An accept leaves those of a folder
+/// alone, and a file that it replaces loses them, as when somebody writes to it.
+priv fn has_same_mode(a: std.sys.Stat, b: std.sys.Stat) -> bool { a.mode & PERMISSIONS == b.mode & PERMISSIONS }
+
+/// The letter that git uses for this change.
+pub fn Change.letter(change: Change) -> str {
+    if change.before.is_none() { "A" } else if change.after.is_none() { "D" } else { "M" }
+}
+
+/// A folder that exists on at least one side.
+priv struct Folder {
+    /// Ends in a slash, unless it is the project itself.
+    path: str
+    in_original: bool
+    in_copy: bool
+    /// Whether entries came or went in the original since the copy.
+    moved: bool = false
+    /// Whether this folder, or one above it, was put there after the copy. The change times of what it holds say nothing
+    /// then.
+    replaced_in_original: bool = false
+    replaced_in_copy: bool = true
+    /// Whether the user took it away, or put something else in its place, and no command touched it. It is a conflict
+    /// itself, so of what it holds only the changes count.
+    is_gone: bool = false
+}
+
+/// Compares the copy with the original.
+///
+/// Only the kernel sets a file's change time, and cloning gave every file in the copy one between `copy_began` and
+/// `copy_ended`. So a command can forge a file's other times, but it can't hide that it touched the file. Moving a folder
+/// touches only the folder itself, so `FolderInodes` tells which ones were moved.
+priv fn review_sandbox(box: Sandbox) -> Review needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let review = Review { changes: [], conflicts: [], left_out: [] }
+    let without_folder: Vec<str> = []
+    let inodes: FolderInodes = box.folder_record()?
+    let root = std.sys.Fs.lstat(box.original)?
+    let folders: Vec<Folder> = [Folder {
+        path: "", in_original: true, in_copy: true, moved: box.moved("", root),
+        replaced_in_original: inodes.original.get_cloned("") != .Some(root.inode),
+        // No command can move the copy itself.
+        replaced_in_copy: false,
+    }]
+    while !folders.is_empty() {
+        // Asking for the entries takes nearly all the time, so every folder of one depth is read at once.
+        let contents = std.tasks.par_map_dynamic(folders, FOLDERS_AT_ONCE) { folder => try box.read_folder(folder) }
+        let below: Vec<Folder> = []
+        while (try folders.pop()).ok() is .Some(folder) {
+            let FolderContent { originals, copies } = (contents.pop() ?? break)?
+            let names = Spellings {}
+            let base = BaseFolder { path: folder.path.clone(), is_there: inodes.copy.contains(folder.path) }
+            for name in originals.keys_view() {
+                let entry = Change { path: "${folder.path}$name", before: originals.lookup(name), after: copies.remove(name) }
+                if !folder.in_copy && box.keeps_apart(entry) && !entry.is_finder_note() { without_folder.push(entry.path.clone()) }
+                if review.add(box, inodes, move entry, folder, mut base)? is .Some(next) { below.push(next) }
+            }
+            for name in copies.keys_view() {
+                let path = "${folder.path}$name"
+                let entry = Change { replaces: box.replaced_by(path, originals, mut names)?, path, before: .None, after: copies.lookup(name) }
+                if review.add(box, inodes, move entry, folder, mut base)? is .Some(next) { below.push(next) }
+            }
+        }
+        folders = below
+    }
+    review.in_the_way = [path.clone() for path in without_folder if takes_place_of(review.changes, path)]
+    review.changes.sort_by() { a, b => a.path.cmp(b.path) }
+    review.conflicts.sort()
+    review.left_out.sort()
+    review.in_the_way.sort()
+    if !review.conflicts.is_empty() { review.clashes = box.merge(review)?.clashes }
+    review
+}
+
+/// What a folder holds on both sides, by name.
+priv struct FolderContent { originals: Map<str, std.sys.Stat>, copies: Map<str, std.sys.Stat> }
+
+const FOLDERS_AT_ONCE: u64 = 8
+
+priv fn Sandbox.read_folder(box: Sandbox, folder: Folder) -> FolderContent needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    FolderContent {
+        originals: if folder.in_original { entries_of("${box.original}/${folder.path}")? } else { Map.new() },
+        copies: if folder.in_copy { entries_of("${box.project()}/${folder.path}")? } else { Map.new() },
+    }
+}
+
+/// What was copied into a folder. It is only read when something in the folder needs it.
+priv struct BaseFolder {
+    path: str
+    /// Whether there was a folder with exactly this path. Most volumes find app under the name App, too.
+    is_there: bool
+    entries: Option<Map<str, std.sys.Stat>> = .None
+}
+
+/// What was copied to `path`, which is right in this folder.
+priv fn BaseFolder.entry(mut base: BaseFolder, box: Sandbox, path: str) -> Option<std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !base.is_there || is_without_base(path) { return .None }
+    if base.entries.is_none() { base.entries = .Some(entries_of("${box.base()}/${base.path}")?) }
+    if base.entries is .Some(entries) { entries.get_cloned(path[base.path.len()..path.len()]) } else { .None }
+}
+
+/// Judges one entry, and answers the folder to compare next when the entry is one.
+priv fn Review.add(mut review: Review, box: Sandbox, inodes: FolderInodes, move entry: Change, folder: Folder, mut base: BaseFolder) -> Option<Folder>
+    needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError }
+{
+    if box.keeps_apart(entry) {
+        let is_new = entry.before.is_none() && !folder.is_gone
+        if entry.after is .Some(after) && (is_new || folder.replaced_in_copy || box.touched(entry.path, after)) { review.left_out.push(entry.path) }
+        return .None
+    }
+    let was_folder = is_dir(entry.before)
+    let is_folder = is_dir(entry.after)
+    let below = Folder { path: "${entry.path}/", in_original: was_folder, in_copy: is_folder }
+    if entry.before is .Some(before) && was_folder {
+        below.replaced_in_original = folder.replaced_in_original || inodes.original.get_cloned(below.path) != .Some(before.inode)
+    }
+    if entry.before is .Some(before) && was_folder && entry.after is .Some(after) && is_folder {
+        let moved = box.moved(entry.path, before)
+        if !has_same_mode(before, after) {
+            entry.copied = base.entry(box, entry.path)?
+            review.add_folder_mode(box, move entry, below.replaced_in_original)
+        }
+        return .Some(Folder {
+            moved,
+            replaced_in_copy: folder.replaced_in_copy || inodes.copy.get_cloned(below.path) != .Some(after.inode),
+            ..below
+        })
+    }
+    if box.same_on_both_sides(entry, folder)? { return .None }
+
+    entry.copied = base.entry(box, entry.path)?
+    let may_be_by_others = folder.replaced_in_original || match entry.before {
+        // What came or went in a folder is compared by itself, and moves its time. Only the base tells whether its mode changed.
+        .Some(before) => below.replaced_in_original || ((!was_folder || entry.copied.is_some()) && box.moved(entry.path, before)),
+        // The user may have deleted what the command changed. The base can tell.
+        .None => !is_without_base(entry.path) || folder.moved || (is_folder && inodes.original.contains(below.path)),
+    }
+    let by_others = folder.is_gone || (may_be_by_others && !box.is_as_copied(entry)?)
+    let by_command = match entry.after {
+        .Some(after) => box.touched(entry.path, after) || (folder.replaced_in_copy && !box.is_settled(entry.path, after)),
+        .None => !by_others,
+    }
+    if if by_command { by_others } else { !folder.is_gone } { review.conflicts.push(entry.path.clone()) }
+    if entry.after is .Some(after) && is_folder && (folder.is_gone || !by_command) {
+        // Its own time doesn't tell what commands did in it.
+        below.is_gone = true
+        below.replaced_in_copy = folder.replaced_in_copy || inodes.copy.get_cloned(below.path) != .Some(after.inode)
+    }
+    if by_command { review.changes.push(entry) }
+    if is_folder || (was_folder && by_command) { .Some(below) } else { .None }
+}
+
+/// Adds a folder that is on both sides when a command changed who may read or write it.
+priv fn Review.add_folder_mode(mut review: Review, box: Sandbox, move entry: Change, is_replaced: bool) {
+    let (.Some(before), .Some(after)) = (entry.before, entry.after) else { return }
+    let (by_command, by_others) = match entry.copied {
+        .Some(folder) => (!has_same_mode(after, folder), !has_same_mode(before, folder)),
+        .None => (box.touched(entry.path, after), is_replaced || box.moved(entry.path, before)),
+    }
+    if !by_command { return }
+    if by_others { review.conflicts.push(entry.path.clone()) }
+    review.changes.push(entry)
+}
+
+/// Whether the place of `change` in the original is `path`, or on the way to it.
+pub fn Change.leads_to(change: Change, path: str) -> bool {
+    !change.is_folder_mode() && (path.starts_with("${change.path}/") || (!change.replaces.is_empty() && lies_at(path, change.replaces)))
+}
+
+/// The names in a folder of the original in lower case. They are only read when something is new in the copy.
+priv struct Spellings { lower: Set<str> = Set.new(), is_read: bool = false, has_accents: bool = false }
+
+/// Whether a volume could take `name` for one of the names in `originals`.
+priv fn Spellings.may_have(mut names: Spellings, name: str, originals: Map<str, std.sys.Stat>) -> bool {
+    if !names.is_read {
+        for other in originals.keys_view() {
+            if !other.is_ascii() { names.has_accents = true }
+            names.lower.insert(std.text.ascii_lower_str(other))
+        }
+        names.is_read = true
+    }
+    !originals.is_empty() && (names.has_accents || !name.is_ascii() || names.lower.contains(std.text.ascii_lower_str(name)))
+}
+
+/// See `Change.replaces`. `originals` is what the folder of the original holds.
+priv fn Sandbox.replaced_by(box: Sandbox, path: str, originals: Map<str, std.sys.Stat>, mut names: Spellings) -> str needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let name = std.path.file_name(path) ?? ""
+    // Only the volume knows, but asking it about every name would take long.
+    if !names.may_have(name, originals) || !std.sys.Fs.exists(box.in_original(path))? { return "" }
+    let found = std.sys.Fs.lstat(box.in_original(path))?.inode
+    let same = [other.clone() for other in originals.keys_view() if originals.lookup(other) is .Some(entry) && entry.inode == found]
+    // Several names can belong to one file. The kernel knows which of them this is.
+    let other = if same.len() == 1 { same[0].clone() } else { real_name(box.in_original(path))? }
+    "${path[0..path.len() - name.len()]}$other"
+}
+
+/// The inodes of the folders, with those that an accept made before it stopped.
+pub fn Sandbox.folder_record(box: Sandbox) -> FolderInodes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = box.folders_file()
+    let inodes: FolderInodes = try { std.json.decode(std.sys.Fs.read_text(at)?)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        _ => fail std.sys.IoError { kind: .Invalid, path: at }
+    }
+    if box.begun is .Some(stopped) { stopped.made.for_each() { path, inode => inodes.original.insert("$path/", inode) } }
+    inodes
+}
+
+/// Whether a command touched this entry of the copy, since the last accept if that took it.
+pub fn Sandbox.touched(box: Sandbox, path: str, entry: std.sys.Stat) -> bool {
+    (entry.changed.ns < box.copy_began || entry.changed.ns > box.copy_ended) && !box.is_settled(path, entry)
+}
+
+pub fn Sandbox.settled_at(box: Sandbox, path: str) -> Settled { box.settled.get_cloned(path) ?? Settled {} }
+
+/// Whether this entry of the copy is the one that an accept took, and nobody touched it since then.
+pub fn Sandbox.is_settled(box: Sandbox, path: str, entry: std.sys.Stat) -> bool {
+    let settled = box.settled_at(path)
+    settled.copy == entry.changed.ns && settled.inode == entry.inode
+}
+
+/// Whether someone else changed this entry of the original since the copy. Accepting itself changes only folders before
+/// it ends.
+pub fn Sandbox.moved(box: Sandbox, path: str, entry: std.sys.Stat) -> bool {
+    entry.changed.ns >= box.copy_began && !(box.begun.is_some() && entry.kind is .Dir) && box.settled_at(path).original != entry.changed.ns
+}
+
+/// Whether the original still has here what was copied. The change times only tell where to look: a program that puts a
+/// temporary file into a folder, or writes the same content again, moves them too.
+priv fn Sandbox.is_as_copied(box: Sandbox, entry: Change) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if is_without_base(entry.path) { return false }
+    let .Some(then) = entry.copied else { return entry.before.is_none() }
+    let .Some(now) = entry.before else {
+        // An accept that stopped may have removed it to make place for something else.
+        return box.begun.is_some() && entry.after is .Some(after) && after.kind != then.kind
+    }
+    // What a folder holds is compared by itself.
+    if now.kind is .Dir && then.kind is .Dir { return has_same_mode(now, then) }
+    same_entry(box.in_original(entry.path), now, box.in_base(entry.path), then)?
+}
+
+/// Whether no accept brings this path, whatever is there: Purgatory itself, and the user's secrets and env files, which the copy
+/// left out.
+pub fn Sandbox.never_takes(box: Sandbox, path: str) -> bool {
+    is_purgatory_itself(path) || box.removed.any() { removed => lies_at(std.text.ascii_lower_str(path), std.text.ascii_lower_str(removed)) }
+}
+
+/// Whether an entry stays on its own side: git's own data, Purgatory itself, the user's env files, Finder's notes, sockets and
+/// pipes.
+priv fn Sandbox.keeps_apart(box: Sandbox, entry: Change) -> bool {
+    let name = std.text.ascii_lower_str(std.path.file_name(entry.path) ?? "")
+    name == ".git" || box.never_takes(entry.path) || entry.is_finder_note() || (entry.before is .Some(before) && before.kind is .Other)
+        || (entry.after is .Some(after) && (after.kind is .Other || (after.kind is .Symlink && leads_to_purgatory(entry.path))))
+}
+
+/// Whether npm put Purgatory here, or would find it here: a folder with any name can become a `node_modules` through a link.
+/// A command that could change it would get out of the sandbox the next time Purgatory starts. No volume takes another letter
+/// for one in these names, except for a capital one.
+priv fn is_purgatory_itself(path: str) -> bool {
+    let parts = std.text.ascii_lower_str(path).split("/")
+    for i in 1..parts.len() {
+        let name = parts[i]
+        if parts[i - 1] == "@ueberbrot" && (name == "purgatory" || name.starts_with("purgatory-")) { return true }
+        if parts[i - 1] == ".bin" && name == "purgatory" { return true }
+    }
+    false
+}
+
+/// Whether a link with this name could lead to another Purgatory, in a folder where no name tells.
+priv fn leads_to_purgatory(path: str) -> bool {
+    let name = std.text.ascii_lower_str(std.path.file_name(path) ?? "")
+    name == "@ueberbrot" || name == ".bin"
+}
+
+priv fn Change.is_finder_note(entry: Change) -> bool { is_finder_name(entry.path) && !is_dir(entry.before) && !is_dir(entry.after) }
+
+priv fn is_finder_name(path: str) -> bool { std.text.ascii_lower_str(std.path.file_name(path) ?? "") == ".ds_store" }
+
+priv fn is_dir(entry: Option<std.sys.Stat>) -> bool { entry is .Some(stat) && stat.kind is .Dir }
+
+priv fn Sandbox.same_on_both_sides(box: Sandbox, entry: Change, folder: Folder) -> bool
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError }
+{
+    let .Some(before) = entry.before else { return false }
+    let .Some(after) = entry.after else { return false }
+    if before.kind != after.kind { return false }
+    if box.settled_at(entry.path).original == before.changed.ns && box.is_settled(entry.path, after) { return true }
+    if !box.moved(entry.path, before) && !box.touched(entry.path, after) && !folder.replaced_in_copy && !folder.replaced_in_original { return true }
+    same_entry(box.in_original(entry.path), before, box.in_copy(entry.path), after)?
+}
+
+/// Whether two files or links are the same: the kind, the mode of a file, and the content.
+priv fn same_entry(a: str, first: std.sys.Stat, b: str, second: std.sys.Stat) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if first.kind != second.kind { return false }
+    if first.kind is .Symlink { return link_target(a)? == link_target(b)? }
+    first.kind is .File && has_same_mode(first, second) && first.len == second.len && same_bytes(a, b)?
+}
+
+const COMPARED_AT_ONCE: u64 = 1_048_576
+
+priv fn same_bytes(a: str, b: str) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let left = open_file(a)?
+    defer std.sys.Fs.close_quiet(move left)
+    let right = open_file(b)?
+    defer std.sys.Fs.close_quiet(move right)
+    let from_left = std.bytes.Bytes.new()
+    let from_right = std.bytes.Bytes.new()
+    loop (at: u64 = 0) {
+        from_left.clear()
+        from_right.clear()
+        let read = std.sys.Fs.read_at(left, at, COMPARED_AT_ONCE, mut from_left)?
+        std.sys.Fs.read_at(right, at, COMPARED_AT_ONCE, mut from_right)?
+        if !from_left.view_of().eq(from_right) { break false }
+        if read == 0 { break true }
+        continue(at + read)
+    }
+}
+
+pub fn Sandbox.in_original(box: Sandbox, path: str) -> str { without_links("${box.original}/$path") }
+
+pub fn Sandbox.in_copy(box: Sandbox, path: str) -> str { without_links("${box.project()}/$path") }
+
+pub fn Sandbox.in_base(box: Sandbox, path: str) -> str { without_links("${box.base()}/$path") }

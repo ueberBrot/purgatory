@@ -1,0 +1,16 @@
+---
+import "./diff.css";
+
+interface Props {
+  text: string;
+}
+
+const kinds = new Map([
+  ["+", "a"],
+  ["-", "d"],
+]);
+
+const lines = Astro.props.text.split("\n");
+---
+
+<pre class="diff-lines"><code>{lines.map((line) => <span class={kinds.get(line.charAt(0))}><i>{line.charAt(0)}</i>{line.slice(1)}</span>)}</code></pre>

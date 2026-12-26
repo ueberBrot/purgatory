@@ -1,0 +1,248 @@
+namespace purgatory
+
+priv fn draw_at(mut dashboard: Dashboard, cols: u16, rows: u16) -> tui.TestApp<Message> {
+    let app = tui.TestApp.new<Message>(cols, rows)
+    dashboard.fit(cols.to_u64(), rows.to_u64(), .Unicode)
+    let _ = app.draw() { mut v => draw_dashboard(mut v, dashboard) }
+    app
+}
+
+/// Three sandboxes: changes in the first, a conflict in the second, and nothing yet in the third.
+priv fn full_dashboard() -> Dashboard {
+    let dashboard = listing(3)
+    let changes = added(["src/one", "two"])
+    learn_changes(mut dashboard, "box0", Review { changes, conflicts: [], left_out: [".env"] })
+    learn_changes(mut dashboard, "box1", Review { changes: added(["mine"]), conflicts: ["mine"], left_out: [] })
+    let diff = FileDiff { lines: [DiffLine { kind: .Added, text: "first line", new: 1 }], added: 1 }
+    dashboard.learn(.Compared { id: "box0", change: added(["src/one"])[0].clone(), diff })
+    dashboard
+}
+
+test "a wide screen shows the list, the changes and the diff" {
+    let dashboard = full_dashboard()
+    let app = draw_at(mut dashboard, 120, 36)
+    for text in ["work0", "+2", "✓ ready", "▲ to merge", "… reading"] { assert app.contains(text) }
+    for text in ["~/work0", ".env will stay behind", "src/one", "1 + first line"] { assert app.contains(text) }
+    let _ = dashboard.press(.Down)
+    let app = draw_at(mut dashboard, 120, 36)
+    assert app.contains("mine changed in your project after it was copied") && !app.contains("first line")
+}
+
+test "a narrow screen shows one pane at a time" {
+    let dashboard = full_dashboard()
+    let app = draw_at(mut dashboard, 80, 24)
+    assert app.contains("work2") && !app.contains("src/one")
+    let _ = dashboard.press(.Enter)
+    let app = draw_at(mut dashboard, 80, 24)
+    assert app.contains("src/one") && !app.contains("work2") && !app.contains("first line")
+    let _ = dashboard.press(.Enter)
+    let app = draw_at(mut dashboard, 60, 20)
+    assert app.contains("first line") && !app.contains("two")
+}
+
+test "in the blood theme, red is only for what is deleted" {
+    for depth in [terminal.ColorDepth.Truecolor, .C256] {
+        for theme in [tui.Theme.from(.Dark, depth), tui.Theme.from(.Light, depth)] {
+            let colors = Colors.of(Look.Blood.theme_on(theme))
+            assert colors.of_letter("D") == colors.theme.danger
+            assert colors.accent != colors.theme.danger && colors.of_letter("M") != colors.theme.danger
+            assert colors.focus != colors.theme.danger.foreground && colors.theme.mode is .Dark
+        }
+    }
+    let theme = tui.Theme.from(.Light, .C16)
+    assert Look.Blood.theme_on(theme).text == theme.text
+}
+
+test "every size can be drawn" {
+    for focus in [Pane.Sandboxes, Pane.Files, Pane.Diff, Pane.Log] {
+        for (cols, rows) in [(1u16, 1u16), (3, 2), (10, 3), (39, 9), (40, 10), (99, 12), (100, 10), (300, 90)] {
+            let dashboard = full_dashboard()
+            dashboard.focus = focus
+            dashboard.shows_log = focus is .Log
+            let _ = draw_at(mut dashboard, cols, rows)
+            // From the smallest usable size on, a window shows the way out of it.
+            let is_small = cols < 40 || rows < 10
+            let _ = dashboard.press(.Discard)
+            assert draw_at(mut dashboard, cols, rows).contains("esc") || is_small
+            let _ = dashboard.press(.Escape)
+            let _ = dashboard.press(.Help)
+            assert draw_at(mut dashboard, cols, rows).contains("esc") || is_small
+        }
+    }
+}
+
+test "the windows say what a yes does" {
+    let dashboard = full_dashboard()
+    let _ = dashboard.press(.Accept)
+    let app = draw_at(mut dashboard, 120, 36)
+    for text in ["Accept these changes?", "2 changes (2 new) will go into", "Not copied: .env.", "y/enter accept"] {
+        assert app.contains(text)
+    }
+    for key in [Key.Escape, Key.Enter] { let _ = dashboard.press(key) }
+    assert hint_words(dashboard).contains("accept file")
+    let _ = dashboard.press(.AcceptFile)
+    let app = draw_at(mut dashboard, 120, 36)
+    for text in ["Accept only this?", "src/one will go into", "The sandbox stays", "y/enter accept"] { assert app.contains(text) }
+    let _ = dashboard.press(.Escape)
+    let renamed = added(["App", "App/one", "app", "app/one", "app/two"])
+    renamed[0].replaces = "app"
+    if renamed[0].after is .Some(file) { renamed[0].after = .Some(std.sys.Stat { kind: .Dir, ..file }) }
+    for i in 2..renamed.len() { std.mem.swap(mut renamed[i].before, mut renamed[i].after) }
+    learn_changes(mut dashboard, "box0", Review { changes: renamed, conflicts: [], left_out: [] })
+    for key in [Key.Down, Key.AcceptFile, Key.AcceptFile] { let _ = dashboard.press(key) }
+    let app = draw_at(mut dashboard, 120, 36)
+    for text in ["App/one, 5 changes (2 new, 3 deleted), will", "Deleted there", "app/one and 1 more"] { assert app.contains(text) }
+    let _ = dashboard.press(.Escape)
+    // A new file can need the place of another one for its folder.
+    let grown = added(["book", "book/page"])
+    if grown[0].after is .Some(file) { grown[0] = Change { path: "book", before: .Some(file), after: .Some(std.sys.Stat { kind: .Dir, ..file }) } }
+    learn_changes(mut dashboard, "box0", Review { changes: grown, conflicts: [], left_out: [] })
+    for key in [Key.Down, Key.AcceptFile, Key.AcceptFile] { let _ = dashboard.press(key) }
+    assert draw_at(mut dashboard, 120, 36).contains("Deleted there to make place: book.")
+    for key in [Key.Escape, Key.Discard] { let _ = dashboard.press(key) }
+    let app = draw_at(mut dashboard, 120, 36)
+    assert app.contains("Discard this sandbox?") && app.contains("2 changes (1 changed, 1 new) will be lost") && app.contains("lost for good") && !app.contains("enter discard")
+    let _ = dashboard.press(.Escape)
+    let history = History { commits: [Commit { hash: "1", place: "side", subject: "x" }] }
+    learn_changes(mut dashboard, "box0", Review { changes: added(["a"]), conflicts: [], left_out: [], history })
+    let _ = dashboard.press(.Discard)
+    assert draw_at(mut dashboard, 120, 36).contains("1 change (1 new) and 1 commit will be lost for good.")
+    for key in [Key.Escape, Key.Accept, Key.Accept] { let _ = dashboard.press(key) }
+    assert draw_at(mut dashboard, 120, 36).contains("The sandbox stays, with the commits")
+}
+
+test "a discard names everything that is lost with the sandbox" {
+    let unread = History { is_unknown: true }
+    let left_out: Vec<str> = [".env"]
+    let changes = added(["a"])
+    let cases = [
+        (Review { changes: [], conflicts: [], left_out: [] }, "It has no changes."),
+        (Review { changes: [], conflicts: [], left_out: left_out.clone() }, ".env will be lost for good."),
+        (Review { changes: changes.clone(), conflicts: [], left_out }, "1 change (1 new) will be lost for good, and so will .env."),
+        (Review { changes, conflicts: [], left_out: [], history: unread.clone() }, "1 change (1 new) will be lost for good. So may commits, because the git history can't be read."),
+        (Review { changes: [], conflicts: [], left_out: [], history: unread }, "What a command changed in it will be lost for good."),
+    ]
+    for (review, loss) in cases {
+        let dashboard = listing(1)
+        learn_changes(mut dashboard, "box0", review)
+        assert loss_of(dashboard, dashboard.entries[0].box) == loss
+    }
+}
+
+test "long names from a sandbox leave the files and the keys on the screen" {
+    let long = std.text.repeat("\u{202E}long/", 100)
+    let paths = ["$long$i/.DS_Store" for i in 0..3]
+    let commits = [Commit { hash: "$i", place: "$long$i", subject: "x" } for i in 0..3]
+    for (cols, rows) in [(80u16, 24u16), (120, 36), (100, 12), (40, 10), (39, 5), (20, 3)] {
+        let dashboard = listing(1)
+        dashboard.fit(cols.to_u64(), rows.to_u64(), .Unicode)
+        learn_changes(mut dashboard, "box0", Review { changes: added(["evil"]), conflicts: paths.clone(), clashes: paths.clone(), left_out: paths.clone(), in_the_way: paths.clone(), history: History { commits: commits.clone() } })
+        let _ = dashboard.press(.Enter)
+        let app = draw_at(mut dashboard, cols, rows)
+        assert app.contains("evil") && (rows < 10 || app.contains("More: purgatory diff box0"))
+    }
+
+    let dashboard = listing(1)
+    learn_changes(mut dashboard, "box0", Review { changes: added(paths), conflicts: paths.clone(), left_out: paths })
+    let _ = dashboard.press(.Enter)
+    dashboard.fit(80, 24, .Unicode)
+    for key in [Key.Accept, .Discard, .AcceptFile] {
+        let _ = dashboard.press(key)
+        let app = draw_at(mut dashboard, 80, 24)
+        assert dashboard.window is .Confirm(_) && app.contains("esc cancel")
+        let _ = dashboard.press(.Escape)
+    }
+}
+
+test "accepting into a branch says which one, and what stays" {
+    let dashboard = listing(1)
+    let history = History { commits: [Commit { hash: "1", place: "", subject: "x" }] }
+    learn_changes(mut dashboard, "box0", Review { changes: added(["a"]), conflicts: [], left_out: [], history })
+    assert draw_at(mut dashboard, 120, 36).contains("b branch")
+    let _ = dashboard.press(.AcceptBranch)
+    let app = draw_at(mut dashboard, 120, 36)
+    for text in ["Accept into a branch?", "1 commit with 1 change (1 new) will go into a branch of", "The branch is purgatory/box0. Your files stay as they are.", "y/enter accept"] { assert app.contains(text) }
+}
+
+test "a merge says whose changes stay" {
+    let dashboard = full_dashboard()
+    let _ = dashboard.press(.Down)
+    dashboard.fit(120, 36, .Unicode)
+    let _ = dashboard.press(.Accept)
+    for (cols, rows) in [(120u16, 36u16), (40, 12)] {
+        let app = draw_at(mut dashboard, cols, rows)
+        assert app.contains("Merge both sides?") && app.contains("mine changed there") && app.contains("y/enter merge")
+    }
+}
+
+test "a long reason can be read to its end" {
+    let dashboard = listing(1)
+    let paths = ["file$i" for i in 0..50]
+    learn_changes(mut dashboard, "box0", Review { changes: added(paths), conflicts: [], left_out: [], in_the_way: paths })
+    dashboard.fit(80, 24, .Unicode)
+    let _ = dashboard.press(.Enter)
+    let _ = dashboard.press(.Accept)
+    let app = draw_at(mut dashboard, 80, 24)
+    assert app.contains("Not accepted") && !app.contains("file49")
+    for _ in 0..9 { let _ = dashboard.press(.PageDown) }
+    let app = draw_at(mut dashboard, 80, 24)
+    assert app.contains("file49") && dashboard.window is .Failed
+}
+
+priv fn hint_words(dashboard: Dashboard) -> Vec<str> { [hint.word.clone() for hint in hints_of(dashboard)] }
+
+test "the last row names only the keys that work" {
+    let dashboard = full_dashboard()
+    dashboard.fit(120, 36, .Unicode)
+    assert hint_words(dashboard).contains("accept") && hint_words(dashboard).contains("discard")
+    let _ = dashboard.press(.Down)
+    assert !hint_words(dashboard).contains("accept")
+    dashboard.entries[1].is_running = true
+    assert !hint_words(dashboard).contains("discard")
+    assert hint_words(Dashboard { home: "/" }) == ["refresh", "help", "quit"]
+}
+
+test "names from a sandbox can't write to the terminal" {
+    let dashboard = listing(1)
+    let changes = added(["\u{1b}[31mred\nline"])
+    learn_changes(mut dashboard, "box0", Review { changes, conflicts: [], left_out: [] })
+    let app = draw_at(mut dashboard, 120, 36)
+    assert app.contains("<U+001B>[31mred<U+000A>line") && !app.ansi_str().contains("\u{1b}[31mred")
+}
+
+test "a click chooses, and the wheel turns what is under it" {
+    let dashboard = listing(1)
+    let changes = added(["file$i" for i in 10..90])
+    learn_changes(mut dashboard, "box0", Review { changes, conflicts: [], left_out: [] })
+    dashboard.fit(120, 36, .Unicode)
+    dashboard.turn_wheel(true, 60, 8)
+    assert dashboard.entries[0].at == Place { chosen: 0, top: 3 } && dashboard.focus is .Sandboxes
+    assert dashboard.hear(.ChooseFile { at: 5 })
+    assert dashboard.focus is .Files && dashboard.entries[0].at == Place { chosen: 5, top: 3 }
+    // Not through a window.
+    let _ = dashboard.press(.Help)
+    dashboard.turn_wheel(true, 60, 8)
+    assert dashboard.hear(.ChooseFile { at: 7 }) && dashboard.entries[0].at == Place { chosen: 5, top: 3 }
+}
+
+test "what a new user sees names the commands to start with" {
+    for (cols, rows) in [(80u16, 24u16), (40, 12)] {
+        let app = draw_at(mut listing(0), cols, rows)
+        assert app.contains("No sandboxes yet") && app.contains("In a project folder:")
+        assert app.contains("purgatory run --allow claude claude")
+    }
+}
+
+test "ages and paths of projects are short" {
+    let hour = 60 * MINUTE_NS
+    let ages = [age_of(0, now) for now in [5i64, 5 * MINUTE_NS, 3 * hour, 24 * hour, 72 * hour]]
+    assert ages == ["just now", "5 min ago", "3 h ago", "1 day ago", "3 days ago"]
+    assert project_path("/home/me/code", "/home/me") == "~/code"
+    assert project_path("/home/me2/code", "/home/me") == "/home/me2/code"
+}
+
+test "the age and the id of a sandbox get shorter, but aren't cut" {
+    let box = Sandbox { id: "0123456789ab", root: "/box", original: "/work" }
+    let origins = [origin_of(box, 5 * MINUTE_NS, width) for width in [18u64, 17, 13, 5, 2]]
+    assert origins == ["5 min ago · 012345", "5 min · 012345", "012345", "5 min", ""]
+}

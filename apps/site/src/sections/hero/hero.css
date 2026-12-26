@@ -1,0 +1,129 @@
+/* everything stands on one line: the words and the city above it, the rest in the mirror below */
+.hero {
+  --city: clamp(34rem, min(56vw, (100svh - 13.5rem) / 0.88), 60rem);
+  --shore: calc(var(--city) * 0.44);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--city);
+  grid-template-rows: var(--shore) auto 1fr;
+  column-gap: var(--s6);
+  /* on a wide screen, the city takes some of the margin on its side */
+  padding: 0 min(var(--gutter), max(var(--s6), 50vw - 52rem)) 0 var(--gutter);
+}
+/* the edge of the stone, over the whole width of the page */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: var(--shore) 0 auto;
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--bone-faint) 6%,
+    var(--line) 40%,
+    var(--line) 94%,
+    transparent
+  );
+}
+.hero h1 {
+  align-self: end;
+  padding-bottom: 0.16em;
+  font: 900 min(var(--size-hero), var(--city) * 0.148) / 0.88 var(--face-name);
+}
+.hero h1 span {
+  display: block;
+}
+.hero em {
+  font-style: normal;
+  color: var(--stamp);
+}
+.lead {
+  max-width: 31rem;
+  margin-top: var(--s6);
+  font-size: var(--size-sub);
+  line-height: 1.65;
+}
+.table {
+  grid-area: 1 / 2 / -1;
+}
+.go {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-top: var(--s5);
+}
+.warn {
+  max-width: 31rem;
+  margin-top: var(--s5);
+  font-size: var(--size-small);
+  color: var(--bone-dim);
+}
+.warn strong {
+  color: var(--bone);
+  font-weight: 600;
+}
+.warn a {
+  white-space: nowrap;
+}
+
+.acts {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: var(--s3);
+  margin-top: var(--s4);
+  text-align: center;
+  outline: none;
+}
+.acts p {
+  color: var(--bone-dim);
+  font-size: var(--size-code);
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s3);
+}
+.table[data-state="changed"] [data-act="run"],
+.table:not([data-state="changed"])
+  :is([data-act="accept"], [data-act="discard"]) {
+  display: none;
+}
+
+@media (width < 72rem) {
+  .hero {
+    --city: clamp(30rem, 54vw, 40rem);
+  }
+}
+
+/* one column: the words, the city, and what comes next */
+@media (width < 60rem) {
+  .hero {
+    --city: min(100vw - 2 * var(--gutter), 40rem);
+    display: block;
+    padding: var(--s4) var(--gutter) 0;
+  }
+  .hero::before {
+    display: none;
+  }
+  .hero h1 {
+    padding: 0;
+    font-size: var(--size-hero);
+  }
+  .lead {
+    margin-top: var(--s4);
+    font-size: var(--size-body);
+    line-height: 1.6;
+  }
+  .table {
+    max-width: var(--city);
+    margin-top: var(--s5);
+  }
+  .acts p {
+    order: 1;
+  }
+  .next {
+    margin-top: var(--s6);
+  }
+}

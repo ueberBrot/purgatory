@@ -1,0 +1,291 @@
+namespace purgatory
+
+/// A key that works now, and what it does.
+@derive(Eq)
+priv struct Hint { keys: str, word: str, press: Key }
+
+priv fn hint(keys: str, word: str, press: Key) -> Hint { Hint { keys: keys.clone(), word: word.clone(), press } }
+
+/// The keys that do something now, the most useful ones first and last. A window shows its own.
+priv fn hints_of(dashboard: Dashboard) -> Vec<Hint> {
+    if !(dashboard.window is .None) { return [] }
+    let hints: Vec<Hint> = []
+    if dashboard.chosen() is .Some(entry) {
+        match dashboard.focus {
+            .Sandboxes => {
+                if dashboard.entries.len() > 1 { hints.push(hint("↑↓", "choose", .Down)) }
+                hints.push(hint("enter", if dashboard.shows(.Log) { "log" } else { "changes" }, .Enter))
+            }
+            .Files => {
+                if entry.files.len() > 1 { hints.push(hint("↑↓", "choose", .Down)) }
+                if !entry.files.is_empty() { hints.push(hint("enter", "diff", .Enter)) }
+                hints.push(hint("esc", "back", .Escape))
+            }
+            .Diff => {
+                if dashboard.diff_rows.len() > dashboard.rows_in(.Diff) { hints.push(hint("↑↓", "scroll", .Down)) }
+                if entry.files.len() > 1 { hints.push(hint("n/p", "file", .NextFile)) }
+                hints.push(hint("esc", "back", .Escape))
+            }
+            .Log => {
+                if dashboard.log.rows.len() > dashboard.rows_in(.Log) { hints.push(hint("↑↓", "scroll", .Down)) }
+                if dashboard.log.is_held { hints.push(hint("G", "newest", .Bottom)) }
+                hints.push(hint("esc", "back", .Escape))
+            }
+        }
+        if !dashboard.shows(.Log) { hints.push(hint("o", "log", .Log)) }
+        if entry.status() is .Ready { hints.push(hint("a", "accept", .Accept)) }
+        if entry.status() is .Diverged { hints.push(hint("a", "merge", .Accept)) }
+        if dashboard.focus is .Files | .Diff && !entry.is_running && entry.files.len() > 1 && entry.file() is .Some(file) && file.change.is_some() {
+            hints.push(hint("f", "accept file", .AcceptFile))
+        }
+        if !entry.is_running && entry.review is .Some(review) && review.history.brings_commits() { hints.push(hint("b", "branch", .AcceptBranch)) }
+        if !entry.is_running { hints.push(hint("d", "discard", .Discard)) }
+    }
+    hints.push(hint("r", "refresh", .Refresh))
+    hints.push(hint("?", "help", .Help))
+    hints.push(hint("q", "quit", .Quit))
+    // On a narrow screen, the help window tells the rest.
+    for key in [Key.Refresh, Key.NextFile, Key.Down, Key.Log, Key.Escape, Key.AcceptFile, Key.AcceptBranch, Key.Discard, Key.Accept, Key.Enter, Key.Help] {
+        if hints_width(hints) <= dashboard.cols { break }
+        hints.retain() { hint => hint.press != key }
+    }
+    hints
+}
+
+priv fn hints_width(hints: Vec<Hint>) -> u64 {
+    let width = 0
+    for hint in hints { width += ui.tokens.str_width_with(hint.keys, .Unicode) + hint.word.len() + 3 }
+    width
+}
+
+priv fn draw_hints(mut v: tui.View<Message>, hints: Vec<Hint>, colors: Colors) {
+    v.row(width: .Fill, height: .fixed(1), gap: 2, padding: .x(1)) { v =>
+        draw_keys(mut v, hints, colors)
+    }
+}
+
+priv fn draw_keys(mut v: tui.View<Message>, hints: Vec<Hint>, colors: Colors) {
+    for hint in hints {
+        v.rich() { v =>
+            v.span(hint.keys, tui.Style { bold: true, ..spanned(colors.accent) })
+            v.span(" ${hint.word}", spanned(colors.theme.quiet))
+        }
+        v.on_click(.Press { key: hint.press })
+    }
+}
+
+const INTRO: str = "Run an agent on a copy of a project, then review here what it changed."
+const INTRO_COLS: u64 = 50
+
+/// What a new user sees.
+priv fn draw_welcome(mut v: tui.View<Message>, dashboard: Dashboard, colors: Colors) {
+    v.col(width: .Fill, height: .Fill, align: .Center, justify: .Center) { v =>
+        if !dashboard.trouble.is_empty() { v.text_untrusted(dashboard.trouble, tui.TextOptions { wrap: true, ..written(colors.theme.text) }) } else if dashboard.now > 0 {
+            v.text("No sandboxes yet", tui.TextOptions { bold: true, ..written(colors.theme.title) })
+            v.spacer(.fixed(1), .fixed(1))
+            for line in wrapped(INTRO, std.num.min(dashboard.cols.saturating_sub(2), INTRO_COLS)) {
+                v.text(line, written(colors.theme.quiet))
+            }
+            v.spacer(.fixed(1), .fixed(1))
+            v.col() { v =>
+                v.text("In a project folder:", written(colors.theme.quiet))
+                v.text("purgatory run --allow claude claude", written(colors.accent))
+                v.text("purgatory run npm test", written(colors.accent))
+            }
+        }
+    }
+}
+
+const WINDOW_COLS: u64 = 68
+/// Below this, a window has no empty lines, so that its keys stay on the screen.
+const SPACED_ROWS: u64 = 14
+/// Below this, a window has no margin.
+const MARGIN_ROWS: u64 = 20
+
+/// The cells that the text in a window has.
+pub fn Dashboard.window_width(dashboard: Dashboard) -> u64 {
+    std.num.min(WINDOW_COLS, dashboard.cols.saturating_sub(2)).saturating_sub(6)
+}
+
+/// How many lines a window shows at once between its title and its keys.
+pub fn Dashboard.window_rows(dashboard: Dashboard) -> u64 {
+    let around: u64 = if dashboard.rows < SPACED_ROWS { 4 } else if dashboard.rows < MARGIN_ROWS { 6 } else { 10 }
+    std.num.max(dashboard.rows.saturating_sub(around), 1)
+}
+
+priv fn draw_window(mut v: tui.View<Message>, dashboard: Dashboard, colors: Colors) {
+    match dashboard.window {
+        .None => {},
+        .Help(top) => draw_help(mut v, dashboard, top, colors),
+        .Confirm(wish) | .Busy(wish) => draw_wish(mut v, dashboard, wish, colors),
+        .Failed { title, reason, top } => {
+            let lines = wrapped(reason, dashboard.window_width())
+            draw_frame(mut v, dashboard, colors, title, colors.theme.warn) { v =>
+                for i in top..std.num.min(top + dashboard.window_rows(), lines.len()) { v.text_untrusted(lines[i], written(colors.theme.text)) }
+                draw_scroll_keys(mut v, dashboard, top, lines.len(), colors)
+            }
+        }
+    }
+}
+
+/// A window in the middle of the screen. A click beside it closes it.
+@inline
+priv fn draw_frame(
+    mut v: tui.View<Message>, dashboard: Dashboard, colors: Colors, title: str, ink: tui.InkPen,
+    body: (mut tui.View<Message>) -> (),
+) {
+    let width = std.num.min(WINDOW_COLS, dashboard.cols.saturating_sub(2)).to_u16()
+    let margin: u8 = if dashboard.rows < MARGIN_ROWS { 0 } else { 1 }
+    let dimming: u8 = if fades_itself(colors.theme) { 0 } else { 110 }
+    v.overlay(
+        "window", width: .fixed(width), padding: .xy(2, margin), border: .Rounded, border_color: ink.foreground,
+        background: colors.theme.overlay, backdrop_alpha: dimming,
+    ) { v =>
+        v.text(title, tui.TextOptions { bold: true, ..written(ink) })
+        draw_space(mut v, dashboard)
+        body(mut v)
+    }
+    v.on_backdrop_click(.Press { key: .Escape })
+}
+
+priv fn draw_space(mut v: tui.View<Message>, dashboard: Dashboard) {
+    if dashboard.rows >= SPACED_ROWS { v.spacer(.fixed(1), .fixed(1)) }
+}
+
+priv fn draw_window_keys(mut v: tui.View<Message>, dashboard: Dashboard, hints: Vec<Hint>, colors: Colors) {
+    draw_space(mut v, dashboard)
+    v.row(gap: 3, height: .fixed(1)) { v =>
+        draw_keys(mut v, hints, colors)
+    }
+}
+
+/// Says exactly what a yes will do.
+priv fn draw_wish(mut v: tui.View<Message>, dashboard: Dashboard, wish: Wish, colors: Colors) {
+    let is_busy = dashboard.window is .Busy(_)
+    match wish {
+        .Accept { box, review: whole, only } => {
+            let is_part = !only.is_empty()
+            let review = if is_part { whole.only(only) } else { whole.clone() }
+            let merges = !review.conflicts.is_empty()
+            let title = if is_busy { "Accepting…" } else if merges { "Merge both sides?" } else if is_part { "Accept only this?" } else { "Accept these changes?" }
+            let name = if is_part { ui.tokens.fit_with(named(only[0]), SHORT_NAME, .Middle, .Unicode) } else { "" }
+            let what = if !is_part { tally(review) } else if review.changes.len() == 1 { name } else { "$name, ${tally(review)}," }
+            draw_frame(mut v, dashboard, colors, title, colors.accent) { v =>
+                draw_lines(mut v, dashboard, "$what will go into", colors)
+                draw_project(mut v, dashboard, box, colors)
+                if merges {
+                    let theirs = "${few_of(review.conflicts, SHORT_NAME)} changed there since the copy."
+                    draw_lines(mut v, dashboard, "$theirs Your changes stay.", colors)
+                }
+                let beside: Vec<str> = if is_part { [change.path.clone() for change in review.changes if change.deletes() && !lies_at_any(change.path, only)] } else { [] }
+                if !beside.is_empty() { draw_lines(mut v, dashboard, "Deleted there to make place: ${few_of(beside, SHORT_NAME)}.", colors) }
+                if !review.left_out.is_empty() {
+                    draw_lines(mut v, dashboard, "Not copied: ${few_of(review.left_out, SHORT_NAME)}.", colors)
+                }
+                let after = if is_part { "The sandbox stays, with its other changes." } else if review.keeps_sandbox(only) {
+                    "The sandbox stays, with the commits that accept leaves there."
+                } else { "The sandbox is deleted afterwards." }
+                if dashboard.rows >= SPACED_ROWS { v.text(after, written(colors.theme.quiet)) }
+                if !is_busy { draw_answers(mut v, dashboard, "y/enter", if merges { "merge" } else { "accept" }, colors) }
+            }
+        }
+        .Branch { box, review } => {
+            draw_frame(mut v, dashboard, colors, if is_busy { "Making the branch…" } else { "Accept into a branch?" }, colors.accent) { v =>
+                let parts: Vec<str> = []
+                let commits = review.history.count_taken()
+                if commits > 0 { parts.push(counted(commits, "commit")) }
+                if !review.changes.is_empty() { parts.push(tally(review)) }
+                draw_lines(mut v, dashboard, "${std.text.join(parts, " with ")} will go into a branch of", colors)
+                draw_project(mut v, dashboard, box, colors)
+                if dashboard.place_of(box.id) is .Some(i) && !dashboard.entries[i].about_hidden.is_empty() { draw_lines(mut v, dashboard, dashboard.entries[i].about_hidden, colors) }
+                draw_lines(mut v, dashboard, "The branch is ${box.own_branch()}. Your files stay as they are.", colors)
+                if !review.left_out.is_empty() { draw_lines(mut v, dashboard, "Not copied: ${few_of(review.left_out, SHORT_NAME)}.", colors) }
+                let after = if review.keeps_sandbox([]) { "The sandbox stays, with the commits of its other branches." } else { "The sandbox is deleted afterwards." }
+                if dashboard.rows >= SPACED_ROWS { v.text(after, written(colors.theme.quiet)) }
+                if !is_busy { draw_answers(mut v, dashboard, "y/enter", "accept", colors) }
+            }
+        }
+        .Discard(box) => {
+            let title = if is_busy { "Discarding…" } else { "Discard this sandbox?" }
+            draw_frame(mut v, dashboard, colors, title, colors.theme.danger) { v =>
+                draw_lines(mut v, dashboard, "This deletes the copy ${box.id} of", colors)
+                draw_project(mut v, dashboard, box, colors)
+                draw_lines(mut v, dashboard, loss_of(dashboard, box), colors)
+                if dashboard.rows >= SPACED_ROWS { v.text("The project itself stays as it is.", written(colors.theme.quiet)) }
+                if !is_busy { draw_answers(mut v, dashboard, "y", "discard", colors) }
+            }
+        }
+        _ => {},
+    }
+}
+
+priv fn draw_answers(mut v: tui.View<Message>, dashboard: Dashboard, keys: str, word: str, colors: Colors) {
+    draw_window_keys(mut v, dashboard, [hint(keys, word, .Yes), hint("esc", "cancel", .Escape)], colors)
+}
+
+/// What nobody gets back after a discard.
+priv fn loss_of(dashboard: Dashboard, box: Sandbox) -> str {
+    if dashboard.place_of(box.id) is .Some(i) && dashboard.entries[i].review is .Some(review) {
+        let parts: Vec<str> = []
+        if !review.changes.is_empty() { parts.push(tally(review)) }
+        if !review.history.commits.is_empty() { parts.push(counted(review.history.commits.len(), "commit")) }
+        // No accept brings these, so this is the last time that anybody sees them.
+        let left_out = if review.left_out.is_empty() { "" } else { few_of(review.left_out, SHORT_NAME) }
+        let unread = if review.history.is_unknown { " So may commits, because the git history can't be read." } else { "" }
+        if !parts.is_empty() {
+            let also = if left_out.is_empty() { "" } else { ", and so will $left_out" }
+            return "${std.text.join(parts, " and ")} will be lost for good$also.$unread"
+        }
+        if !left_out.is_empty() { return "$left_out will be lost for good.$unread" }
+        if review.history.is_empty() { return "It has no changes." }
+    }
+    "What a command changed in it will be lost for good."
+}
+
+priv fn draw_lines(mut v: tui.View<Message>, dashboard: Dashboard, text: str, colors: Colors) {
+    for line in wrapped(text, dashboard.window_width()) { v.text_untrusted(line, written(colors.theme.text)) }
+}
+
+priv fn draw_project(mut v: tui.View<Message>, dashboard: Dashboard, box: Sandbox, colors: Colors) {
+    v.text_untrusted(project_path(box.original, dashboard.home), tui.TextOptions { width: .Fill, cut: .Middle, bold: true, ..written(colors.theme.text) })
+    draw_space(mut v, dashboard)
+}
+
+/// The keys of a window with `count` lines, of which it may show only some.
+priv fn draw_scroll_keys(mut v: tui.View<Message>, dashboard: Dashboard, top: u64, count: u64, colors: Colors) {
+    let page = dashboard.window_rows()
+    let keys: Vec<Hint> = [hint("esc", "close", .Escape)]
+    if count > page { keys.push(hint("↑↓", "scroll (${position(top, page, count)})", .Down)) }
+    draw_window_keys(mut v, dashboard, keys, colors)
+}
+
+priv fn draw_help(mut v: tui.View<Message>, dashboard: Dashboard, top: u64, colors: Colors) {
+    draw_frame(mut v, dashboard, colors, "Keys", colors.accent) { v =>
+        for i in top..std.num.min(top + dashboard.window_rows(), KEYS.len()) {
+            let (keys, what) = KEYS[i]
+            v.row(width: .Fill, height: .fixed(1), gap: 2) { v =>
+                v.text(keys, tui.TextOptions { width: .fixed(12), bold: true, ..written(colors.accent) })
+                v.text(what, tui.TextOptions { width: .Fill, ..written(colors.theme.text) })
+            }
+        }
+        draw_scroll_keys(mut v, dashboard, top, KEYS.len(), colors)
+    }
+}
+
+const KEYS: [(str, str); 15] = [
+    ("↑ ↓  j k", "choose a row, or scroll the diff or the log"),
+    ("enter  esc", "go deeper, go back"),
+    ("← →  h l", "the pane beside"),
+    ("tab", "the next pane"),
+    ("n p", "the next or previous file"),
+    ("space  pgup", "a page down or up"),
+    ("g G", "the first or last row"),
+    ("o", "the log of the sandbox, live, or back to its changes"),
+    ("a", "accept the changes into the project"),
+    ("f", "accept only the chosen file or folder"),
+    ("b", "accept into a new branch, with the commits"),
+    ("d", "discard the sandbox"),
+    ("r", "read everything again"),
+    ("mouse", "click to choose, wheel to scroll"),
+    ("q", "quit"),
+]

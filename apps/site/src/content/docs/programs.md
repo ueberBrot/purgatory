@@ -1,0 +1,198 @@
+---
+title: Scripts and TypeScript
+description: Use Purgatory from shell scripts, from TypeScript, and with TanStack AI or Pi Durable.
+---
+
+## Scripts
+
+Each step of `purgatory run` also has its own command:
+
+```sh
+purgatory create --json     # prints the ID and the path of the copy
+purgatory exec ID npm test
+purgatory diff ID --json
+purgatory accept ID         # or: purgatory discard ID
+```
+
+`purgatory exec` returns the exit status of the command, or one of these:
+
+| Exit status | Meaning |
+| --- | --- |
+| 125 | Purgatory failed, or the program cannot run |
+| 127 | The program does not exist |
+| 128 plus signal number | That signal ended the command |
+
+While a command runs in a sandbox, you cannot accept or discard that sandbox.
+
+## Read changes as JSON
+
+`purgatory diff --json` prints one JSON object:
+
+```json
+{
+  "sandbox": "35c025014e96",
+  "digest": "9b74c989…",
+  "changes": [{ "path": "src/app.ts", "change": "changed", "kind": "file", "patch": "…" }],
+  "needs_merge": ["src/app.ts"],
+  "refused": [],
+  "left_out": [".env"],
+  "commits": []
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `digest` | Identifies exactly these changes, for `purgatory accept --digest` |
+| `needs_merge` | You changed these files too, so `purgatory accept` needs `--merge` |
+| `refused` | Files that `purgatory accept` refuses, even with `--merge` |
+| `left_out` | Files that Purgatory [never copies back](../review/#what-is-never-copied-back) |
+| `commits` | Commits that exist only in the sandbox |
+
+If Purgatory cannot show a change as a patch, such as for a binary file, the change has `"not_shown": true`.
+
+To accept only what your program read, pass the digest back:
+
+```sh
+purgatory accept ID --digest DIGEST
+```
+
+If anything changed since then, Purgatory accepts nothing and exits with 125.
+
+## TypeScript
+
+```sh
+npm install @ueberbrot/purgatory    # or: bun add @ueberbrot/purgatory
+```
+
+The package brings the `purgatory` program for your system. It works with Bun and with Node.js 22 or later. You can use it on its own, with TanStack AI, or with Pi Durable.
+
+```ts
+import { createSandbox } from "@ueberbrot/purgatory";
+
+await using sandbox = await createSandbox({
+  project: "/Users/me/my-project",
+  allow: ["npm"],
+});
+
+const { exitCode, stderr } = await sandbox.run("npm update && npm test");
+
+if (exitCode === 0) {
+  await sandbox.accept(await sandbox.changes());
+} else {
+  console.error(stderr);
+}
+```
+
+`await using` deletes the sandbox at the end of the block. To keep it, write `const sandbox` instead. Another program can continue with `openSandbox(id)`, and you can use `purgatory diff` and `purgatory accept`.
+
+### Sandboxes
+
+`createSandbox` and `openSandbox` return the same object:
+
+| Member | What it does |
+| --- | --- |
+| `run(command, options)` | Runs a command. Returns `exitCode`, `stdout`, and `stderr` |
+| `spawn(command, options)` | Starts a command, and gives you its input and output while it runs |
+| `changes()` | Returns the changes, the commits, and their `digest` |
+| `accept(changes, options)` | Accepts what you read, or only its `paths`. Takes `merge` or `branch` |
+| `discard()` | Ends the commands and deletes the sandbox |
+| `events(options)` | Streams [log](../logs/) events, such as blocked hosts |
+| `id`, `path`, `project` | The sandbox ID, the folder of the copy, and the original project |
+
+A command is a line for `/bin/sh`, or a list that no shell reads. Use a list for values that you do not control:
+
+```ts
+await sandbox.run(["git", "commit", "--message", title]);
+```
+
+A command that fails does not throw. If Purgatory refuses something, it throws a `PurgatoryError`. Its `fix` tells what to do.
+
+`accept` needs the result of `changes`. If a command changed something after you read it, Purgatory accepts nothing and throws.
+
+### Options
+
+All options are optional. They apply to each command of the sandbox:
+
+| Option | Meaning |
+| --- | --- |
+| `project` | The project folder. The default is the folder in which your app runs |
+| `allow` | Hosts, [groups](../network/#hosts), and local ports |
+| `auth` | Logins to lend: `codex`, `ssh`, or `ssh-push` |
+| `env` | Environment variables |
+| `listen` | Local ports on which commands can serve |
+| `log`, `logOutput` | What Purgatory [logs](../logs/) |
+| `purgatory` | The path to another `purgatory` program |
+
+`run` and `spawn` also take `allow`, `auth`, `env`, and `listen` for one command, and `cwd` and `signal`. `run` takes `input`:
+
+```ts
+await sandbox.run("npm publish --dry-run", {
+  cwd: "packages/core",
+  allow: ["npm"],
+  signal: AbortSignal.timeout(60_000),
+});
+```
+
+### Events
+
+TypeScript knows the fields of each event. With `only`, you get only the events that you name:
+
+```ts
+for await (const { host } of sandbox.events({ only: ["blocked"] })) {
+  console.log(`blocked: ${host}`);
+}
+```
+
+The loop runs until the sandbox is gone. To stop earlier, leave the loop or pass a `signal`. `followEvents` streams the events of all sandboxes, and `listSandboxes` returns all of them.
+
+### TanStack AI
+
+The agent and its commands run in the sandbox:
+
+```ts
+import { openSandbox } from "@ueberbrot/purgatory";
+import { purgatorySandbox, withPurgatoryBridge } from "@ueberbrot/purgatory/tanstack-ai";
+
+const options = { project: "/Users/me/my-project" };
+let id = "";
+
+const definition = defineSandbox({
+  id: "my-project",
+  provider: purgatorySandbox({ ...options, allow: ["claude", "npm"] }),
+  workspace: { source: { type: "none" } },
+  hooks: {
+    onReady: (handle) => {
+      id = handle.id;
+    },
+  },
+});
+
+await chat({
+  adapter: claudeCodeText("claude-sonnet-5-5"),
+  middleware: [withSandbox(definition), withPurgatoryBridge],
+  stream: false,
+  // …
+});
+
+const sandbox = await openSandbox(id, options);
+const read = await sandbox.changes();
+const paths = await letUserChoose(read.changes);
+await sandbox.accept(read, { paths, merge: read.needsMerge.length > 0 });
+```
+
+`withPurgatoryBridge` lets the agent call the tools of your app. Accept the changes before TanStack AI destroys the sandbox. For a project with many folders, set `fileEvents: false` in `defineSandbox`.
+
+### Pi Durable
+
+Pi runs outside the sandbox. Its tools do all their work inside:
+
+```ts
+import { purgatoryEnv } from "@ueberbrot/purgatory/pi-durable";
+
+const { env, sandbox, close } = await purgatoryEnv({ allow: ["npm"] });
+// Pass env to Pi Durable. After the work:
+await close();
+await sandbox.accept(await sandbox.changes());
+```
+
+To continue in a sandbox, pass its ID as `sandbox`.

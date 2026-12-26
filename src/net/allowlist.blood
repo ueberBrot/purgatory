@@ -1,0 +1,108 @@
+namespace purgatory
+
+/// Something that a command may reach.
+@derive(Eq)
+pub enum NetworkRule {
+    Host(str)
+    /// Every host below this one.
+    HostsBelow(str)
+    /// Every host on the public internet.
+    Internet
+    /// A port of this machine.
+    LocalPort(u16)
+    /// Every port of this machine, to connect to and to listen on. Tests that start servers often take any free one.
+    LocalPorts
+}
+
+const GROUPS: [str; 7] = ["claude", "codex", "github", "npm", "python", "rust", "go"]
+
+/// What a service, or the package manager of a language, needs. Empty when there is no such group.
+priv fn hosts_of(group: str) -> Vec<str> {
+    match group {
+        "claude" => ["api.anthropic.com", "platform.claude.com"],
+        "codex" => ["api.openai.com", "chatgpt.com", "auth.openai.com"],
+        "github" => [
+            "github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        ],
+        "npm" => ["registry.npmjs.org"],
+        "python" => ["pypi.org", "files.pythonhosted.org"],
+        "rust" => ["crates.io", "index.crates.io", "static.crates.io"],
+        "go" => ["proxy.golang.org", "sum.golang.org"],
+        _ => [],
+    }
+}
+
+/// What `--allow` means: `example.com`, `*.example.com` for the hosts below it, the name of a group such as `npm`,
+/// `internet` for every public host, `localhost:3000` for one local port, or `localhost` for all of them. None when it is
+/// nothing of that. An address isn't, since the allowlist only knows names.
+pub fn parse_network_rules(text: str) -> Option<Vec<NetworkRule>> {
+    let hosts = hosts_of(text)
+    if !hosts.is_empty() { return .Some([.Host(host.clone()) for host in hosts]) }
+    match text {
+        "internet" => return .Some([.Internet]),
+        "localhost" => return .Some([.LocalPorts]),
+        _ => {}
+    }
+    if text.starts_with("localhost:") { return .Some([.LocalPort(parse_port(text[10..text.len()])?)]) }
+    if text.starts_with("*.") { return .Some([.HostsBelow(full_host_name(text[2..text.len()])?)]) }
+    .Some([.Host(full_host_name(text)?)])
+}
+
+/// The group that this host belongs to.
+priv fn group_of(host: str) -> Option<str> {
+    for group in GROUPS { if hosts_of(group).contains(host) { return .Some(group.clone()) } }
+    .None
+}
+
+/// The rule as after `--allow`.
+pub fn NetworkRule.text(rule: NetworkRule) -> str {
+    match rule {
+        .Host(name) => name.clone(),
+        .HostsBelow(name) => "*.$name",
+        .Internet => "internet",
+        .LocalPort(port) => "localhost:$port",
+        .LocalPorts => "localhost",
+    }
+}
+
+pub fn NetworkRule.covers(rule: NetworkRule, host: str) -> bool {
+    match rule {
+        .Host(name) => host == name,
+        .HostsBelow(name) => host.ends_with(".$name"),
+        .Internet => true,
+        // The proxy isn't involved.
+        .LocalPort(_) | .LocalPorts => false,
+    }
+}
+
+priv fn parse_port(text: str) -> Option<u16> {
+    let port = (try std.num.parse_u64(text)).ok()?
+    if port == 0 || port > 65_535 { .None } else { .Some(port.to_u16()) }
+}
+
+/// A single word is a group with a typing error, or a name in the local network.
+priv fn full_host_name(text: str) -> Option<str> {
+    let host = host_name(text)?
+    if host.contains(".") { .Some(host) } else { .None }
+}
+
+/// A host name in the one spelling that the allowlist compares. None for addresses and for anything that isn't a name.
+priv fn host_name(text: str) -> Option<str> {
+    let host = std.text.ascii_lower_str(text)
+    if host.ends_with(".") { host = host[0..host.len() - 1].clone() }
+    if host.len() > 253 { return .None }
+    let labels = host.split(".")
+    for label in labels {
+        if label.is_empty() || label.len() > 63 { return .None }
+        for i in 0..label.len() {
+            let byte = label.byte(i)
+            let is_plain = (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-' || byte == '_'
+            if !is_plain { return .None }
+        }
+    }
+    // Every spelling of an IPv4 address ends in a number, also 127.1 and 0x7f.1, and no real top-level domain does.
+    let first_of_last = labels[labels.len() - 1].byte(0)
+    if first_of_last >= '0' && first_of_last <= '9' { return .None }
+    .Some(host)
+}

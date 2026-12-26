@@ -1,0 +1,93 @@
+namespace purgatory
+
+/// Bytes with their length in front.
+priv fn with_length(bytes: std.bytes.Bytes) -> std.bytes.Bytes {
+    let all = std.bytes.Bytes.new()
+    all.push_u16_be(bytes.len().to_u16())
+    all.push_bytes(bytes)
+    all
+}
+
+/// The extension of a `ClientHello` that names these hosts.
+priv fn naming(hosts: Vec<str>) -> std.bytes.Bytes {
+    let names = std.bytes.Bytes.new()
+    for host in hosts {
+        let name = std.bytes.Bytes.new()
+        name.push_str(host)
+        names.push_byte(0)
+        names.push_bytes(with_length(name))
+    }
+    let all = std.bytes.Bytes.new()
+    all.push_u16_be(0)
+    all.push_bytes(with_length(with_length(names)))
+    all
+}
+
+/// A `ClientHello` with these extensions, in pieces of at most `size` bytes.
+priv fn hello_with(extensions: Vec<std.bytes.Bytes>, size: u64 = 16_384) -> std.bytes.Bytes {
+    let own = std.bytes.Bytes.new()
+    // One that says nothing about the host.
+    own.push_bytes([0u8, 23, 0, 0])
+    for extension in extensions { own.push_bytes(extension) }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes([3u8, 3])
+    body.push_bytes(std.bytes.Bytes.zeroed(32))
+    body.push_bytes([2u8, 7, 7, 0, 2, 0x13, 1, 1, 0])
+    body.push_bytes(with_length(own))
+    let message = std.bytes.Bytes.new()
+    message.push_byte(1)
+    message.push_byte(0)
+    message.push_bytes(with_length(body))
+    let all = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < message.len() {
+        let piece = std.bytes.Bytes.new()
+        let end = std.num.min(at + size, message.len())
+        piece.push_bytes(message.view_of()[at..end])
+        all.push_bytes([22u8, 3, 1])
+        all.push_bytes(with_length(piece))
+        at = end
+    }
+    all
+}
+
+priv fn hello_for(host: str) -> std.bytes.Bytes { hello_with([naming([host.clone()])]) }
+
+test "the host of a TLS connection is read, however its first message is cut" {
+    verify.property(seed: 20_281, trials: 1500) { mut t =>
+        let size = t.pick(300) + 1
+        t.show("size", size)
+        let hello = hello_with([naming(["Web.Example"])], size)
+        let cut = t.pick(hello.len())
+        let start = hello.view_of()[0..cut]
+        let more = std.bytes.Bytes.new()
+        more.push_bytes(hello)
+        more.push_str("what comes next")
+        let waits = if read_hello(start) is .Unfinished(count) { count > cut && count <= hello.len() } else { false }
+        waits && read_hello(hello) == .For("web.example") && read_hello(more) == .For("web.example")
+    }
+}
+
+test "what doesn't name exactly one host is no TLS connection that Purgatory lets through" {
+    for hello in [
+        hello_with([]), hello_with([naming([])]), hello_with([naming(["a.example", "b.example"])]),
+        hello_with([naming(["a.example"]), naming(["b.example"])]), hello_for("1.1.1.1"), hello_for("a.example\u{0}"), hello_for(""), hello_for("localhost"),
+    ] {
+        assert read_hello(hello) == .Unusable
+    }
+    for text in ["GET / HTTP/1.1", "SSH-2.0-x", "\u{16}\u{3}\u{1}\u{0}\u{1}\u{2}", "\u{16}\u{3}\u{1}\u{0}\u{0}", "\u{16}\u{3}\u{1}\u{7f}\u{7f}"] {
+        assert read_hello(std.bytes.of_str(text)) == .Unusable
+    }
+}
+
+test "no bytes make trouble for who reads the beginning of a connection" {
+    verify.property(seed: 20_282, trials: 4000) { mut t =>
+        let hello = hello_with([naming(["web.example"])], t.pick(200) + 1).view_of().to_vec()
+        for _ in 0..t.pick(4) + 1 { hello[t.pick(hello.len())] = t.pick(256).to_u8() }
+        match read_hello(hello) {
+            .For(host) => full_host_name(host) == .Some(host.clone()),
+            .Unfinished(count) => count > hello.len(),
+            .Unusable => true,
+        }
+    }
+}
