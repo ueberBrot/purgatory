@@ -54,13 +54,13 @@ Docs live in `apps/site/src/content/docs`, and screenshots in `apps/site/src/ass
 
 `vp run pack ARCHIVES TO` builds the npm packages from release archives. The folders in `packages/` are private, because only packed packages contain the program.
 
-For user-facing changes, run `vp exec changeset`. `GITHUB_TOKEN=$(gh auth token) vp run version` writes `CHANGELOG.md` and updates versions everywhere.
+For user-facing changes, run `vp exec changeset`. Changesets sets every version, so do not change one by hand. To prepare a release, run `GITHUB_TOKEN=$(gh auth token) vp run version`. It writes `CHANGELOG.md` and updates the version everywhere. Commit and push the result.
 
 Pushing a tag such as `v0.0.1` starts a release. Each step needs the one before it:
 
 1. CI builds and tests Purgatory for all systems.
 2. CI publishes the packages to npm.
-3. The release on GitHub appears with `purgatory-macos-arm64.tar.gz` (macOS 15), `purgatory-linux-arm64.tar.gz` (glibc 2.34), and `purgatory-linux-x86_64.tar.gz` (glibc 2.34 with AVX2). From now on, `install.sh` installs this version.
+3. The release on GitHub appears with the text from `CHANGELOG.md`, and with `purgatory-macos-arm64.tar.gz` (macOS 15), `purgatory-linux-arm64.tar.gz` (glibc 2.34), and `purgatory-linux-x86_64.tar.gz` (glibc 2.34 with AVX2). From now on, `install.sh` installs this version.
 4. The website goes online.
 
 If a step fails, run the failed jobs again. CI skips packages that are already on npm.

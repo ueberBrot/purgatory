@@ -79,9 +79,11 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood build purgatory.main --release -o ./purgatory
-      - name: Check that the tag names this version
+      - name: Check that the tag names this version, and that the changelog has it
         if: github.ref_type == 'tag'
-        run: test "$(./purgatory --version)" = "purgatory ${GITHUB_REF_NAME#v}"
+        run: |
+          test "$(./purgatory --version)" = "purgatory ${GITHUB_REF_NAME#v}"
+          grep -qxF "## ${GITHUB_REF_NAME#v}" CHANGELOG.md
       - name: Pack it, and note its checksum for the release
         id: pack
         env:
@@ -274,8 +276,13 @@ jobs:
           for system in macos-arm64 linux-arm64 linux-x86_64; do mv "../archives/$system/purgatory-$system.tar.gz" .; done
           printf '%s  purgatory-%s.tar.gz\n' "$MACOS_ARM64" macos-arm64 "$LINUX_ARM64" linux-arm64 "$LINUX_X86_64" linux-x86_64 > SHA256SUMS.txt
           sha256sum --check --strict SHA256SUMS.txt
+      - name: Take the text for this version from the changelog
+        run: |
+          gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/CHANGELOG.md?ref=$GITHUB_SHA" |
+            awk -v version="## ${GITHUB_REF_NAME#v}" '/^## / { on = $0 == version; next } on' > notes.md
+          test -s notes.md
       - working-directory: release
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes purgatory-macos-arm64.tar.gz purgatory-linux-arm64.tar.gz purgatory-linux-x86_64.tar.gz SHA256SUMS.txt
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file ../notes.md purgatory-macos-arm64.tar.gz purgatory-linux-arm64.tar.gz purgatory-linux-x86_64.tar.gz SHA256SUMS.txt
 
   website:
     name: Deploy the website

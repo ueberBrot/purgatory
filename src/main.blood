@@ -1,6 +1,6 @@
 namespace purgatory
 
-const VERSION: str = "0.0.1"
+const VERSION: str = "0.0.0"
 /// The status that shells use when there is no such program.
 const NO_PROGRAM: u8 = 127
 
