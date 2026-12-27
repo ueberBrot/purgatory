@@ -1,0 +1,58 @@
+namespace purgatory
+
+test "text from the sandbox can't steer the terminal" {
+    let hostile = "ok\n\t\u{1b}[2K\r\u{9b}31m\u{202e}\u{200b}\u{feff}é😀\u{7f}"
+    let shown = "ok\n\t<U+001B>[2K<U+000D><U+009B>31m<U+202E><U+200B><U+FEFF>é😀<U+007F>"
+    assert visible(std.bytes.of_str(hostile)) == shown
+    assert Error.InTheWay(["a\u{1b}[2K\nb"]).trouble().problem.ends_with("\n  \"a\\033[2K\\012b\"")
+}
+
+test "no letter hides from the reader" {
+    // One of each kind that Unicode has, among them the ones that spell text in secret.
+    let hidden: [u32; 23] = [
+        0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B5, 0x180B, 0x180F, 0x200D, 0x2028, 0x2029, 0x2069, 0x3164, 0xFE00, 0xFE0F,
+        0xFFA0, 0xFFF9, 0x13430, 0x1BCA0, 0x1D173, 0xE0001, 0xE0041, 0xE0100,
+    ]
+    for char in hidden {
+        let name = "a${std.text.from_scalar(char)}"
+        assert visible(std.bytes.of_str(name)) == "a<U+${std.text.fmt_hex_u64_upper(char.to_u64(), 4)}>"
+        assert named(name).starts_with("\"a\\")
+    }
+    // A symbol keeps its color, but nothing goes on behind it.
+    assert visible(std.bytes.of_str("⚠\u{FE0F} ❤\u{FE0F}\u{FE0F}")) == "⚠\u{FE0F} ❤\u{FE0F}<U+FE0F>"
+    let plain = "Größe, naïve, 日本語, 한국어, عربي, हिन्दी, e\u{301}, ٪, 👍🏽"
+    assert visible(std.bytes.of_str(plain)) == plain
+}
+
+test "the screen never drops a letter without a sign" {
+    for char in 0..0x11_0000u32 {
+        if char >= 0xD800 && char < 0xE000 { continue }
+        assert !terminal.is_term_hazard(char) || is_hidden(char)
+    }
+}
+
+test "a message shows a name as it is, unless it could deceive" {
+    let names = [named(path) for path in ["Büro/日本.txt", "a b", "two\nlines", "say \"hi\"", "hid\u{200B}den"]]
+    assert names == ["Büro/日本.txt", "a b", "\"two\\012lines\"", "\"say \\\"hi\\\"\"", "\"hid\\342\\200\\213den\""]
+}
+
+test "nothing hidden gets into a message through a name" {
+    verify.property(seed: 20_264, trials: 500) { mut t =>
+        let hidden = ["\u{1b}", "\u{202E}", "\n", "\t", "\u{200B}", "\u{9B}", "\"", "\\", "ü", "a"]
+        let name = std.text.join([hidden[t.pick(10)].clone() for _ in t.vec(8, { mut t => t.draw<u8>() })], "")
+        let shown = named(name)
+        visible(std.bytes.of_str(shown)) == shown && !shown.contains("\n") && !shown.contains("\t")
+    }
+}
+
+test "the command that a hint names takes every path" {
+    let cases: Vec<(Vec<str>, str)> = [([], ""), (["a", "b c"], " a 'b c'"), (["a", "--notes"], " -- a --notes")]
+    for (only, expected) in cases {
+        assert Error.OriginalChanged { id: "ab12", paths: ["a"], only: only.clone() }.trouble().fix.ends_with("purgatory accept --merge ab12$expected")
+    }
+}
+
+test "a long list of names becomes short" {
+    assert few_of(["a"]) == "a" && few_of(["a", "b"]) == "a and b" && few_of(["a", "b", "c", "d"]) == "a, b and 2 more"
+    assert few_of(["short", "a/very/long/path"], 9) == "short and a/ve…path"
+}

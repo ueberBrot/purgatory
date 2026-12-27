@@ -1,0 +1,39 @@
+.diff {
+  border-radius: var(--round);
+  background: var(--ground-raised);
+  box-shadow: var(--edge-stone);
+  overflow-x: auto;
+  font-size: var(--size-code);
+  line-height: var(--leading-code);
+}
+.diff-lines {
+  min-width: max-content;
+  padding: var(--s4) 0;
+}
+.diff-lines span {
+  display: block;
+  min-height: 1lh;
+  padding: 0 1.35rem;
+}
+.diff-lines .a {
+  background: var(--add-ground);
+}
+.diff-lines .d {
+  background: var(--del-ground);
+  color: var(--bone-dim);
+}
+.diff-lines i {
+  font-style: normal;
+  color: var(--add);
+}
+.diff-lines .d i {
+  color: var(--red-text);
+}
+@media (width < 48rem) {
+  .diff {
+    font-size: var(--size-small);
+  }
+  .diff-lines span {
+    padding: 0 0.75rem;
+  }
+}

@@ -1,0 +1,49 @@
+---
+import lens from "../../assets/art/lens.svg?url";
+import { drawn, roofs } from "../../city.ts";
+import { files } from "../../webshop.ts";
+import RedCity from "./RedCity.astro";
+import { first, lensAt, spots, VIEW } from "./spots.ts";
+
+import "./copy.css";
+
+const start = lensAt(spots[first]);
+const copy = await drawn("copy", 2000);
+
+const changed = await Promise.all(
+  files.map(async ({ id }) => {
+    const { src } = await drawn(`copy-${id}`, roofs[id].width);
+
+    return { id, src, ...roofs[id] };
+  })
+);
+
+const red = { changed, sky: VIEW.height - 440, src: copy.src };
+---
+
+<svg
+  class="glass"
+  viewBox={`0 0 ${VIEW.width} ${VIEW.height}`}
+  role="img"
+  aria-labelledby="glass-title"
+>
+  <title id="glass-title">
+    The red city of the copy. The roofs that you keep are white, and a
+    magnifying glass is over the selected file.
+  </title>
+  <defs>
+    <clipPath id="pane">
+      <circle cx="130" cy="130" r="103"></circle>
+    </clipPath>
+  </defs>
+  <RedCity {...red} />
+  <g class="lens" style={`transform:${start.lens}`}>
+    <circle cx="130" cy="130" r="104"></circle>
+    <g clip-path="url(#pane)">
+      <g class="lens-in" style={`transform:${start.inside}`}>
+        <RedCity {...red} />
+      </g>
+    </g>
+    <image href={lens} width="380" height="345"></image>
+  </g>
+</svg>

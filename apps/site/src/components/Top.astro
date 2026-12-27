@@ -1,0 +1,21 @@
+---
+import { docs, github } from "../links.ts";
+import Brand from "./Brand.astro";
+
+import "./top.css";
+---
+
+<header class="top">
+  <Brand />
+  <nav aria-label="Main">
+    <a class="ruled wide" href={docs("install")}>
+      Install
+    </a>
+    <a class="ruled" href={docs("install")}>
+      Documentation
+    </a>
+    <a class="ruled" href={github}>
+      GitHub
+    </a>
+  </nav>
+</header>

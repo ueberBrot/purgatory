@@ -1,0 +1,40 @@
+---
+import "./measures.css";
+import { times } from "./times.ts";
+
+interface Props {
+  of: keyof typeof times;
+}
+
+const { caption, rows, unit } = times[Astro.props.of];
+const longest = Math.max(...rows.map(({ time }) => time));
+
+const written = (time: number) =>
+  unit === "s" ? time.toFixed(2) : String(time);
+---
+
+<table class="measures">
+  <caption>{caption}</caption>
+  <thead class="sr">
+    <tr>
+      <th scope="col">Setup</th>
+      <th scope="col">Time</th>
+    </tr>
+  </thead>
+  <tbody>
+    {rows.map(({ name, time }) => (
+      <tr class:list={{ us: name === "Purgatory" }}>
+        <th scope="row">{name}</th>
+        <td class="time">
+          {written(time)}&nbsp;{unit}
+        </td>
+        <td class="track" aria-hidden="true">
+          <span
+            style={`--share:${time / longest}`}
+            data-seconds={unit === "s" ? time : time / 1000}
+          />
+        </td>
+      </tr>
+    ))}
+  </tbody>
+</table>

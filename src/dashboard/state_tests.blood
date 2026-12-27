@@ -1,0 +1,472 @@
+namespace purgatory
+
+/// Does what the dashboard wishes until it has none left, as the reader beside the screen does.
+priv fn settle(mut dashboard: Dashboard) needs { Machine } {
+    let reader = Reader { home: dashboard.home.clone() }
+    loop {
+        dashboard.fit(dashboard.cols, dashboard.rows, .Unicode)
+        let .Some(wish) = dashboard.wish() else { return }
+        dashboard.asked = .Some(wish.clone())
+        dashboard.learn(reader.fulfill(wish))
+    }
+}
+
+priv fn press_keys(mut dashboard: Dashboard, keys: Vec<Key>) needs { Machine } {
+    for key in keys {
+        let _ = dashboard.press(key)
+        settle(mut dashboard)
+    }
+}
+
+/// A dashboard of `count` sandboxes with nothing behind them.
+priv fn listing(count: u64) -> Dashboard {
+    let dashboard = Dashboard { home: "/home", cols: 120, rows: 36 }
+    dashboard.learn(.Listed { found: found_sandboxes(0, count), now: 1, trouble: "" })
+    dashboard
+}
+
+priv fn found_sandboxes(first: u64, end: u64) -> Vec<Found> {
+    let found: Vec<Found> = []
+    for i in first..end {
+        let box = Sandbox { id: "box$i", root: "/box$i", original: "/home/work$i" }
+        found.push(Found { box, is_running: false })
+    }
+    found
+}
+
+priv fn added(paths: Vec<str>) -> Vec<Change> {
+    let after = std.sys.Stat { kind: .File, len: 1, modified: std.time.Timestamp { ns: 0 }, inode: 1 }
+    [Change { path: path.clone(), before: .None, after: .Some(after) } for path in paths]
+}
+
+/// Answers with a review, and draws it if it is on the screen.
+priv fn learn_changes(mut dashboard: Dashboard, id: str, review: Review) {
+    dashboard.learn(.Reviewed { id: id.clone(), review: .Some(review.clone()), trouble: "", now: 1, took: 0 })
+    dashboard.fit(dashboard.cols, dashboard.rows, .Unicode)
+}
+
+test "changes go into the project after a yes to what was on the screen" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        run_script(put_sandbox(home)?, home, "echo changed > edited", [])?
+        let dashboard = Dashboard { home: home.clone() }
+        settle(mut dashboard)
+
+        // On a narrow screen, only the list is there at first. So the first press shows the changes.
+        press_keys(mut dashboard, [.Accept])
+        assert dashboard.window is .None && dashboard.focus is .Files
+        press_keys(mut dashboard, [.Yes, .Enter, .Escape])
+        assert std.sys.Fs.read_text("$home/work/edited")? == "original\n"
+
+        press_keys(mut dashboard, [.Accept])
+        assert dashboard.window is .Confirm(.Accept)
+        press_keys(mut dashboard, [.Other, .Yes])
+        assert dashboard.window is .None
+        assert std.sys.Fs.read_text("$home/work/edited")? == "original\n"
+
+        press_keys(mut dashboard, [.Accept, .Yes])
+        assert std.sys.Fs.read_text("$home/work/edited")? == "changed\n"
+        assert dashboard.entries.is_empty() && dashboard.note == "Accepted 1 change into ~/work"
+    }
+}
+
+test "commits go into a branch of their own, and the files stay as they are" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        shell_in(box.project(), "echo 2 > b; git add b; git commit -qm two; echo rest >> a; echo log > .gitignore; echo l > log")?
+        let dashboard = Dashboard { home: "$at/home" }
+        settle(mut dashboard)
+
+        press_keys(mut dashboard, [.AcceptBranch, .AcceptBranch])
+        assert dashboard.window is .Confirm(.Branch)
+        press_keys(mut dashboard, [.Yes])
+        assert dashboard.entries.is_empty() && dashboard.note.contains("Made the branch purgatory/${box.id}")
+        // What isn't in the branch is gone with the sandbox, so the user hears of it.
+        assert dashboard.window is .Failed { reason, .. } && reason.contains("git ignores it: log")
+        assert shell_in("$at/work", "git log --format=%s purgatory/${box.id}; git status --short; ls")?
+            == "Changes in Purgatory sandbox ${box.id} that were not committed\ntwo\none\na\n"
+    }
+}
+
+test "one change can go into the project alone, and the others stay" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        run_script(put_sandbox(home)?, home, "echo changed > edited; mkdir new; echo made > new/a; echo made > new/b", [])?
+        let dashboard = Dashboard { home: home.clone(), cols: 120, rows: 36 }
+        settle(mut dashboard)
+
+        // First the user has to choose one.
+        press_keys(mut dashboard, [.AcceptFile])
+        assert dashboard.window is .None && dashboard.focus is .Files && dashboard.note.contains("press f")
+        press_keys(mut dashboard, [.Down, .AcceptFile])
+        assert dashboard.window is .Confirm(.Accept { only, .. }) && only == ["new"]
+        press_keys(mut dashboard, [.Yes])
+        assert dashboard.window is .None && dashboard.note == "Accepted new into ~/work" && dashboard.focus is .Files
+        assert std.sys.Fs.exists("$home/work/new/b")? && std.sys.Fs.read_text("$home/work/edited")? == "original\n"
+        assert [file.path.clone() for file in dashboard.entries[0].files] == ["edited"]
+
+        press_keys(mut dashboard, [.AcceptFile, .Enter])
+        assert std.sys.Fs.read_text("$home/work/edited")? == "changed\n"
+        assert dashboard.entries[0].status() is .Unchanged
+        press_keys(mut dashboard, [.AcceptFile])
+        assert dashboard.window is .None
+    }
+}
+
+test "changes that came after reading are not accepted" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo changed > edited", [])?
+        let dashboard = Dashboard { home: home.clone(), cols: 120, rows: 36 }
+        settle(mut dashboard)
+        press_keys(mut dashboard, [.Accept])
+        run_script(box, home, "echo sneaked > edited", [])?
+
+        press_keys(mut dashboard, [.Yes])
+        assert dashboard.window is .Failed { reason, .. } && reason.contains("changed after you read")
+        assert std.sys.Fs.read_text("$home/work/edited")? == "original\n"
+
+        // The failure made it read again. The first press says what is new, and the next one is about that.
+        press_keys(mut dashboard, [.Escape, .Accept])
+        assert dashboard.window is .None && dashboard.note == "Changed since you looked: edited. Press a again to go on."
+        press_keys(mut dashboard, [.Accept, .Enter])
+        assert std.sys.Fs.read_text("$home/work/edited")? == "sneaked\n"
+    }
+}
+
+test "the user hears of what changed while they looked elsewhere" {
+    let changes = added(["a", "b"])
+    changes[1].after = .Some(std.sys.Stat { kind: .File, len: 1, modified: std.time.Timestamp { ns: 0 }, changed: std.time.Timestamp { ns: 5 }, inode: 1 })
+    let news = Review { changes, conflicts: [], left_out: [], history: History { commits: [Commit { hash: "1", place: "", subject: "x" }] } }
+    let away: [Vec<Key>; 3] = [[.Log], [.Down], [.Accept]]
+    for keys in away {
+        for (key, name) in [(Key.Accept, "a"), (.AcceptFile, "f"), (.AcceptBranch, "b")] {
+            let dashboard = listing(2)
+            learn_changes(mut dashboard, "box0", Review { changes: added(["a", "b"]), conflicts: [], left_out: [] })
+            for away_key in keys { let _ = dashboard.press(away_key) }
+            learn_changes(mut dashboard, "box0", news)
+            for back in [Key.Escape, .Up, .Enter] { let _ = dashboard.press(back) }
+            dashboard.fit(120, 36, .Unicode)
+
+            let _ = dashboard.press(key)
+            assert dashboard.window is .None && dashboard.note == "Changed since you looked: b and the commit x. Press $name again to go on."
+            let _ = dashboard.press(key)
+            assert dashboard.window is .Confirm(_)
+        }
+    }
+}
+
+test "a new diff never has the rows of the one before it" {
+    let dashboard = listing(2)
+    dashboard.fit(80, 24, .Unicode)
+    let change = added(["a"])[0].clone()
+    let newer = Change { before: change.after, ..change.clone() }
+    let keys: Vec<Key> = [.Enter, .Enter]
+    for (shown, text) in [(change, "x = 1"), (newer, "x = 1; evil()")] {
+        // The second time, the other sandbox is chosen.
+        learn_changes(mut dashboard, "box0", Review { changes: [shown.clone()], conflicts: [], left_out: [] })
+        let line = DiffLine { kind: .Added, new: 1, text: text.clone() }
+        dashboard.learn(.Compared { id: "box0", change: shown.clone(), diff: FileDiff { lines: [line] } })
+        for key in keys { let _ = dashboard.press(key) }
+        dashboard.fit(80, 24, .Unicode)
+        assert dashboard.diff_rows == [DiffRow { line: 0, from: 0, to: text.len() }]
+        for key in [Key.Escape, .Escape, .Down] { let _ = dashboard.press(key) }
+        dashboard.fit(80, 24, .Unicode)
+        keys = [.Up, .Enter, .Enter]
+    }
+}
+
+test "a diff that was made while a command ran goes with it" {
+    let dashboard = listing(1)
+    let changes = added(["file"])
+    learn_changes(mut dashboard, "box0", Review { changes: changes.clone(), conflicts: [], left_out: [] })
+    dashboard.learn(.Compared { id: "box0", change: changes[0].clone(), diff: FileDiff { lines: [remark("old")] }, is_running: true })
+    assert dashboard.entries[0].diff().is_some() && dashboard.entries[0].status() is .Running
+    // The list never had this command, because it was over so soon.
+    dashboard.learn(.Listed { found: found_sandboxes(0, 1), now: 2, trouble: "" })
+    assert dashboard.entries[0].diff().is_none() && dashboard.entries[0].status() is .Ready
+}
+
+test "long diffs go when nobody looks at them, also when they are a single line" {
+    let dashboard = listing(1)
+    let changes = added(["a", "b", "c"])
+    learn_changes(mut dashboard, "box0", Review { changes: changes.clone(), conflicts: [], left_out: [] })
+    let long = "x".repeat(MOST_KEPT_BYTES / 2)
+    for change in changes { dashboard.learn(.Compared { id: "box0", change: change.clone(), diff: FileDiff { lines: [remark(long)] } }) }
+    assert dashboard.entries[0].diffs.len() == 1 && dashboard.entries[0].diff().is_some() && dashboard.entries[0].counts.len() == 3
+}
+
+test "a file that was away while its diff was made is read again" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "mkdir new; echo here > new/file", [])?
+        let reader = Reader { home: home.clone() }
+        let dashboard = Dashboard { home: home.clone(), cols: 120, rows: 36 }
+        dashboard.learn(reader.fulfill(.List))
+        dashboard.learn(reader.fulfill(.Review { box: box.clone() }))
+        for key in [Key.Enter, .Down] { let _ = dashboard.press(key) }
+        dashboard.fit(120, 36, .Unicode)
+
+        // Moving a folder leaves no trace on what is in it.
+        std.sys.Fs.rename(box.in_copy("new"), box.in_copy("away"))?
+        let .Some(wish) = dashboard.wish() else { assert false; return }
+        assert wish is .Compare { change, .. } && change.path == "new/file"
+        dashboard.learn(reader.fulfill(wish))
+        assert draw_at(mut dashboard, 120, 36).contains("This changed while Purgatory read it")
+        std.sys.Fs.rename(box.in_copy("away"), box.in_copy("new"))?
+        dashboard.learn(reader.fulfill(.Review { box: box.clone() }))
+        assert dashboard.wish() == .Some(wish.clone())
+        dashboard.learn(reader.fulfill(wish))
+        assert draw_at(mut dashboard, 120, 36).contains("1 + here")
+    }
+}
+
+test "a discard needs a y, and the neighbour is chosen after it" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let first = put_sandbox(home)?
+        let second = create_sandbox("$home/work", home)?
+        let third = create_sandbox("$home/work", home)?
+        let dashboard = Dashboard { home: home.clone() }
+        settle(mut dashboard)
+
+        press_keys(mut dashboard, [.Down, .Discard, .Enter])
+        press_keys(mut dashboard, [.Discard, .Escape, .Yes])
+        assert list_sandboxes(home)?.len() == 3
+
+        press_keys(mut dashboard, [.Discard, .Yes])
+        assert !std.sys.Fs.exists(second.root)?
+        assert dashboard.chosen() is .Some(entry) && entry.box.id == first.id
+        press_keys(mut dashboard, [.Discard, .Yes])
+        assert dashboard.chosen() is .Some(entry) && entry.box.id == third.id
+        assert list_sandboxes(home)? == [third]
+    }
+}
+
+test "the dashboard starts at the newest sandbox of the current folder" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let old = put_sandbox(home)?
+        let new = create_sandbox(old.original, home)?
+        put_file("$home/other/file", "x")?
+        let other = create_sandbox("$home/other", home)?
+        for (here, first) in [(old.original.clone(), new.clone()), ("${old.original}/old", new), ("$home/nowhere", other)] {
+            let dashboard = Dashboard { home: home.clone(), here: here.clone() }
+            settle(mut dashboard)
+            assert dashboard.chosen() is .Some(entry) && entry.box.id == first.id
+        }
+    }
+}
+
+test "a sandbox with a command in it is running, and stays" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo changed > edited", [])?
+        let dashboard = Dashboard { home: home.clone(), cols: 120, rows: 36 }
+        settle(mut dashboard)
+        assert dashboard.entries[0].status() is .Ready
+
+        let command = hold_sandbox(box, .Shared)?
+        press_keys(mut dashboard, [.Refresh])
+        assert dashboard.entries[0].status() is .Running
+        for key in [Key.Accept, Key.Discard] {
+            press_keys(mut dashboard, [key])
+            assert dashboard.window is .Failed { reason, .. } && reason.contains("still running")
+            press_keys(mut dashboard, [.Yes])
+        }
+        // The user doesn't know for sure what a file holds that a command can still change, whatever its time says.
+        assert !dashboard.entries[0].diffs.is_empty()
+        dashboard.entries[0].seen = dashboard.entries[0].review.clone()
+        // Looking took no lock.
+        std.sys.Fs.close_quiet(move command)
+        std.sys.Fs.close_quiet(hold_sandbox(box, .ExclusiveNonBlocking)?)
+        let reader = Reader { home: home.clone() }
+        dashboard.learn(reader.fulfill(.List))
+        assert dashboard.entries[0].diffs.is_empty() && dashboard.entries[0].seen.is_none()
+        press_keys(mut dashboard, [.Refresh])
+        assert dashboard.entries[0].status() is .Ready
+    }
+}
+
+test "a sandbox whose project is gone says so" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let _ = put_sandbox(home)?
+        std.sys.Fs.rename("$home/work", "$home/elsewhere")?
+        let dashboard = Dashboard { home: home.clone(), cols: 120, rows: 36 }
+        settle(mut dashboard)
+        assert dashboard.entries[0].status() is .Unreadable
+        assert dashboard.entries[0].trouble.starts_with("$home/work: No such file")
+        press_keys(mut dashboard, [.Accept])
+        assert dashboard.window is .None
+        press_keys(mut dashboard, [.Discard, .Yes])
+        assert dashboard.entries.is_empty()
+    }
+}
+
+test "the status tells what accept would do" {
+    let dashboard = listing(3)
+    assert dashboard.entries[0].status() is .Unread
+    let changes = added(["a"])
+    learn_changes(mut dashboard, "box0", Review { changes, conflicts: ["a"], left_out: [] })
+    learn_changes(mut dashboard, "box1", Review { changes: [], conflicts: [], left_out: [".env"] })
+    learn_changes(mut dashboard, "box2", Review { changes: [], conflicts: ["b"], left_out: [] })
+    assert [entry.status() for entry in dashboard.entries] == [.Diverged, .Unchanged, .Unchanged]
+
+    let _ = dashboard.press(.Accept)
+    assert dashboard.window is .Confirm(.Accept)
+    let _ = dashboard.press(.Escape)
+    let _ = dashboard.press(.Down)
+    let _ = dashboard.press(.Accept)
+    assert dashboard.window is .None && dashboard.note.contains("nothing to accept")
+
+    // Commits alone are nothing that accept brings, but they are lost with the sandbox.
+    let history = History { commits: [Commit { hash: "1", place: "side", subject: "x" }] }
+    learn_changes(mut dashboard, "box1", Review { changes: [], conflicts: [], left_out: [], history })
+    let _ = dashboard.press(.Accept)
+    assert dashboard.window is .None && dashboard.entries[1].status() is .OnlyCommits
+    // This one is on another branch, so a branch of the project wouldn't get it either.
+    for _ in 0..2 { let _ = dashboard.press(.AcceptBranch) }
+    assert dashboard.window is .None && dashboard.note.contains("nothing that a branch could take")
+    let notices = notices_on(dashboard.entries[1])
+    assert notices.len() == 1 && notices[0].contains("Accept leaves 1 commit in the sandbox: side.")
+
+    // A merge that would fail isn't offered.
+    let _ = dashboard.press(.Up)
+    learn_changes(mut dashboard, "box0", Review { changes: added(["a", "b"]), conflicts: ["a", "b"], clashes: ["b"], left_out: [] })
+    // The other one can still go alone, once the user heard what is new.
+    for _ in 0..3 { let _ = dashboard.press(.AcceptFile) }
+    assert dashboard.window is .Confirm(.Accept)
+    let _ = dashboard.press(.Escape)
+    let _ = dashboard.press(.Accept)
+    assert dashboard.entries[0].status() is .Conflict
+    assert [file.note.clone() for file in dashboard.entries[0].files] == ["changed in your project too", "doesn't fit your changes"]
+    assert dashboard.window is .Failed { reason, .. } && reason.contains("  b\n") && reason.contains("/project")
+    let _ = dashboard.press(.Escape)
+
+    learn_changes(mut dashboard, "box0", Review { changes: added(["old"]), conflicts: [], left_out: [], in_the_way: ["old/mine"] })
+    let _ = dashboard.press(.Accept)
+    assert dashboard.entries[0].status() is .Conflict
+    assert dashboard.window is .Failed { reason, .. } && reason.contains("old/mine\n") && reason.contains("out of the project")
+}
+
+test "the keys move the focus and what it is on" {
+    let dashboard = listing(3)
+    learn_changes(mut dashboard, "box0", Review { changes: added(["a", "b", "c"]), conflicts: [], left_out: [] })
+    // Nothing is chosen in a pane that is empty.
+    let _ = dashboard.press(.Down)
+    let _ = dashboard.press(.Enter)
+    let _ = dashboard.press(.Enter)
+    assert dashboard.at.chosen == 1 && dashboard.focus is .Files
+    let _ = dashboard.press(.Escape)
+    let _ = dashboard.press(.Top)
+
+    let _ = dashboard.press(.Enter)
+    let _ = dashboard.press(.Down)
+    let _ = dashboard.press(.Enter)
+    assert dashboard.focus is .Diff && dashboard.entries[0].at.chosen == 1
+    let _ = dashboard.press(.NextFile)
+    let _ = dashboard.press(.NextFile)
+    assert dashboard.focus is .Diff && dashboard.entries[0].at.chosen == 2
+    let _ = dashboard.press(.NextPane)
+    assert dashboard.focus is .Sandboxes
+    let _ = dashboard.press(.PreviousPane)
+    let _ = dashboard.press(.Left)
+    let _ = dashboard.press(.Top)
+    assert dashboard.focus is .Files && dashboard.entries[0].at.chosen == 0
+    let _ = dashboard.press(.Escape)
+    let _ = dashboard.press(.Bottom)
+    assert dashboard.at.chosen == 2
+
+    // A low window scrolls.
+    dashboard.fit(60, 10, .Unicode)
+    let _ = dashboard.press(.Help)
+    let _ = dashboard.press(.Down)
+    dashboard.turn_wheel(true, 1, 1)
+    assert dashboard.window is .Help { top: 2 }
+    let _ = dashboard.press(.PageDown)
+    let _ = dashboard.press(.PageDown)
+    assert dashboard.window is .Help { top } && top == KEYS.len() - 6
+    let _ = dashboard.press(.Escape)
+
+    // A window gets all the keys.
+    let _ = dashboard.press(.Help)
+    assert dashboard.press(.Quit) && dashboard.window is .None
+    assert !dashboard.press(.Quit)
+}
+
+test "news from the reader leaves the user's place alone" {
+    let dashboard = listing(3)
+    learn_changes(mut dashboard, "box1", Review { changes: added(["b", "c"]), conflicts: [], left_out: [] })
+    let _ = dashboard.press(.Down)
+    let _ = dashboard.press(.Enter)
+    let _ = dashboard.press(.Down)
+    dashboard.learn(.Listed { found: found_sandboxes(1, 5), now: 2, trouble: "" })
+    learn_changes(mut dashboard, "box1", Review { changes: added(["a", "b", "c"]), conflicts: [], left_out: [] })
+    assert dashboard.at.chosen == 0 && dashboard.focus is .Files
+    assert dashboard.entries[0].file() is .Some(file) && file.path == "c"
+    assert dashboard.note.contains("changed meanwhile")
+
+    // When it is gone, so is a question about it.
+    let _ = dashboard.press(.Discard)
+    assert dashboard.window is .Confirm(_)
+    dashboard.learn(.Listed { found: found_sandboxes(3, 5), now: 3, trouble: "" })
+    assert dashboard.window is .None && dashboard.focus is .Sandboxes && dashboard.at.chosen == 0
+}
+
+test "the chosen file and the place in its diff stay on the screen when others come before it" {
+    let dashboard = listing(1)
+    let files = ["m$i" for i in 10..60u64]
+    learn_changes(mut dashboard, "box0", Review { changes: added(files), conflicts: [], left_out: [] })
+    for key in [Key.Enter, Key.Bottom] { let _ = dashboard.press(key) }
+    for _ in 0..30 { let _ = dashboard.press(.Up) }
+    dashboard.fit(120, 36, .Unicode)
+    let row = dashboard.entries[0].at.chosen - dashboard.entries[0].at.top
+    let more = ["a$i" for i in 10..40u64]
+    more.append_move(files)
+    learn_changes(mut dashboard, "box0", Review { changes: added(more), conflicts: [], left_out: [] })
+    dashboard.fit(120, 36, .Unicode)
+    assert dashboard.entries[0].at.chosen == 49 && dashboard.entries[0].at.chosen - dashboard.entries[0].at.top == row
+
+    // Its new diff takes a moment.
+    let change = added(["m29"])[0]
+    let long = FileDiff { lines: [DiffLine { kind: .Added, new: i + 1, text: "line $i" } for i in 0..200u64] }
+    dashboard.learn(.Compared { id: "box0", change: change.clone(), diff: long.clone() })
+    let _ = dashboard.press(.Enter)
+    dashboard.fit(120, 36, .Unicode)
+    dashboard.scroll_to(.Diff, 50)
+    let changed = [other.clone() for other in added(more)]
+    changed[49].before = changed[49].after
+    learn_changes(mut dashboard, "box0", Review { changes: changed.clone(), conflicts: [], left_out: [] })
+    dashboard.fit(120, 36, .Unicode)
+    dashboard.learn(.Compared { id: "box0", change: changed[49].clone(), diff: long })
+    dashboard.fit(120, 36, .Unicode)
+    assert dashboard.entries[0].diff_top == 50
+}
+
+test "scrolling shows the chosen row, and no empty ones" {
+    let place = Place {}
+    place.choose(9, 20, 5)
+    assert place == Place { chosen: 9, top: 5 }
+    place.choose(6, 20, 5)
+    assert place == Place { chosen: 6, top: 5 }
+    place.choose(99, 20, 5)
+    assert place == Place { chosen: 19, top: 15 }
+    place.scroll_to(0, 20, 5)
+    assert place == Place { chosen: 19, top: 0 }
+    place.choose(0, 0, 5)
+    assert place == Place {}
+}

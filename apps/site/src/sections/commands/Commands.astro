@@ -1,0 +1,42 @@
+---
+import "./commands.css";
+---
+
+<section class="line" id="how">
+  <ol>
+    <li>
+      <h2>
+        <span>purgatory </span>run
+      </h2>
+      <b aria-hidden="true">run</b>
+      <p>
+        Copies your project and runs your command or coding agent in the copy.
+        Each run gets its own copy.
+      </p>
+    </li>
+    <li>
+      <h2>
+        <span>purgatory </span>diff
+      </h2>
+      <b aria-hidden="true">di<i>f</i>f</b>
+      <p>
+        Lists every changed file, even files that git ignores, and shows a patch
+        for text files. It also marks new symlinks, new programs, and changed
+        file modes.
+      </p>
+    </li>
+    <li>
+      <h2>
+        <span>purgatory </span>accept
+      </h2>
+      <p>
+        Copies the changes into your project, or puts them on a branch. Name
+        files to accept only those. <code>purgatory discard</code> deletes the
+        copy instead.
+      </p>
+    </li>
+  </ol>
+</section>
+<script>
+  import "./commands.ts";
+</script>

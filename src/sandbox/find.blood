@@ -1,0 +1,91 @@
+namespace purgatory
+
+/// Every sandbox under `home`, newest first.
+priv fn list_sandboxes(home: str) -> Vec<Sandbox> needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let purgatory = purgatory_folder(home)?
+    let boxes: Vec<Sandbox> = []
+    for entry in std.sys.Fs.list(purgatory)? {
+        // Without a readable record, a sandbox is still being made or was never finished.
+        if (try read_record("$purgatory/${entry.name}")).ok() is .Some(box) { boxes.push(if box.begun.is_some() { (try box.after_accept()).ok() ?? box } else { box }) }
+    }
+    boxes.sort_by() { a, b => b.copy_began.cmp(a.copy_began) }
+    boxes
+}
+
+/// Ends an accept that stopped. Another Purgatory may still be at it, and then this fails.
+priv fn Sandbox.after_accept(box: Sandbox) -> Sandbox
+    needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let lock = hold_sandbox(box, .ExclusiveNonBlocking)?
+    defer std.sys.Fs.close_quiet(move lock)
+    read_record(box.root)?.recovered()?
+}
+
+priv fn read_record(root: str) -> Sandbox needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode(std.sys.Fs.read_text("$root/record.json")?)?
+}
+
+/// The sandbox whose id begins with `id`, or without one the only sandbox of the project that `project` lies in.
+priv fn find_sandbox(home: str, project: str, id: Option<str>) -> Sandbox
+    needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    let boxes = list_sandboxes(home)?
+    if id is .Some(wanted) {
+        let known = whole_id([box.id.clone() for box in boxes], wanted)? ?? ""
+        let named = [box.clone() for box in boxes if box.id == known]
+        return named.pop() ?? fail .UnknownSandbox(wanted.clone())
+    }
+    let original = real_folder(project) ?? fail .NotAFolder(project.clone())
+    let own = sandboxes_around(boxes, original)
+    if own.len() > 1 { fail .SeveralSandboxes([box.id.clone() for box in own]) }
+    own.pop() ?? fail .NoSandbox(original)
+}
+
+/// The same for `accept`. The beginning of an id can also be the name of a file, and a command in the sandbox can give a
+/// file such a name. Who wants only that file must not get everything.
+priv fn sandbox_to_accept(home: str, project: str, id: Option<str>) -> Sandbox
+    needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    let box = find_sandbox(home, project, id)?
+    let .Some(word) = id else { return box }
+    if word == box.id { return box }
+    let .Some(folder) = real_folder(project) else { return box }
+    for near in sandboxes_around(list_sandboxes(home)?, folder) {
+        // Paths count from the top of the project, but who is in a folder of it can mean a file there.
+        let below = "${folder[near.original.len()..folder.len()]}/$word"
+        for path in [word.clone(), below[1..below.len()].clone()] {
+            for top in [near.project(), near.original.clone()] {
+                if (try std.sys.Fs.lstat("$top/$path")).is_ok() { fail .IdOrPath { path: path.clone(), id: box.id.clone() } }
+            }
+        }
+    }
+    box
+}
+
+/// The only one of the `ids` that begins with `wanted`.
+priv fn whole_id(ids: Vec<str>, wanted: str) -> Option<str> fails { Error } {
+    let named = [id.clone() for id in ids if !wanted.is_empty() && id.starts_with(wanted)]
+    if named.len() > 1 { fail .AmbiguousId { id: wanted.clone(), ids: named } }
+    named.get_cloned(0)
+}
+
+/// The sandboxes of the innermost project that holds `folder`, so that a command also works below the top of a project.
+priv fn sandboxes_around(boxes: Vec<Sandbox>, folder: str) -> Vec<Sandbox> {
+    let at = folder.clone()
+    loop {
+        let own = [box.clone() for box in boxes if box.original == at]
+        if !own.is_empty() { break own }
+        at = std.path.parent(at) ?? break []
+    }
+}
+
+const MINUTE_NS: i64 = 60_000_000_000
+
+/// How long ago something happened, in nanoseconds since 1970.
+priv fn age_of(then: i64, now: i64) -> str {
+    let minutes = std.num.max(now - then, 0) / MINUTE_NS
+    if minutes < 1 { return "just now" }
+    if minutes < 60 { return "$minutes min ago" }
+    if minutes < 24 * 60 { return "${minutes / 60} h ago" }
+    "${counted((minutes / 60 / 24).to_u64(), "day")} ago"
+}

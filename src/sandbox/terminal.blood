@@ -1,0 +1,157 @@
+namespace purgatory
+
+/// How long a new window size or a signal to Purgatory can go unnoticed.
+const TERMINAL_CHECK_NS: u64 = 50_000_000
+/// How often to look whether a command has ended that closed its terminal.
+const ENDING_CHECK_NS: u64 = 5_000_000
+const TYPED_AT_ONCE: u64 = 65_536
+const SHOWN_AT_ONCE: u64 = 65_536
+const MUCH_OUTPUT: u64 = 512
+
+const FROM_USER: std.sys.Token = std.sys.Token { raw: 0 }
+const FROM_COMMAND: std.sys.Token = std.sys.Token { raw: 1 }
+
+/// The descriptors of the terminal that the user sits at.
+@derive(Copy, Eq)
+pub struct UserTerminal {
+    pub input: i32 = 0
+    pub output: i32 = 1
+}
+
+/// Runs the sandboxed command in a new terminal and connects that to the user's, until the command ends. The command never
+/// holds the user's own terminal, so it can't type there or leave it in a strange mode. Answers its exit status.
+priv fn run_in_terminal(sandboxed: std.sys.Command, user: UserTerminal, mut recorder: Recorder) -> u8
+    needs { pty.PtySys, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.sys.Signals, std.sys.Tty }
+    fails { std.sys.IoError }
+{
+    let input = std.os.from_raw(user.input)
+    defer { let _ = std.os.into_raw(move input) }
+    let signals = watch_stops()?
+    defer signals.close()?
+    let mode = std.sys.Tty.raw_mode(input)?
+    defer { let _ = try std.sys.Tty.restore(input, mode) }
+
+    let command = pty.Pty.spawn(sandboxed.program, sandboxed.args, pty.SpawnOptions {
+        cwd: sandboxed.cwd.clone(),
+        env: .Clear(variables(sandboxed.env ?? [])),
+        size: window_size(input)?,
+    })?
+    let leader = pty.Pty.process_id(command).raw().to_i32()
+    recorder.leader = leader
+    defer {
+        // macOS gives the name of this terminal to the next one that the user opens, so first nothing may be left that is
+        // allowed to use it.
+        if !is_linux() { recorder.has_leftovers = !end_session(leader, recorder.run) }
+        let _ = pty.Pty.kill_and_close(move command)
+        if is_linux() { recorder.has_leftovers = !end_session(leader, recorder.run) }
+    }
+    connect_terminals(input, user.output, mut command, signals, mut recorder)?
+}
+
+/// Moves bytes both ways, and passes on new window sizes, until the command ends or a signal tells Purgatory to stop.
+priv fn connect_terminals(input: std.os.Fd, output: i32, mut command: pty.Pty, signals: std.sys.SignalWatcher, mut recorder: Recorder) -> u8
+    needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Tty } fails { std.sys.IoError }
+{
+    let master = pty.Pty.wait_handle(command).as_raw_fd() ?? -1
+    // A command that doesn't read what the user types must not keep Purgatory from reading what it writes.
+    std.os.fcntl_nonblocking(master, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let edge = std.sys.Interest.of(.Readable).with(.Edge)
+    std.sys.Poll.register_fd(mut poller, input.borrow(), FROM_USER, edge)?
+    std.sys.Poll.register(mut poller, master, FROM_COMMAND, edge.with(.Writable))?
+
+    let size = window_size(input)?
+    let typed = std.bytes.Bytes.new()
+    let events: Vec<std.sys.PollEvent> = []
+    let user_typed = false
+    let reads_after_end: u64 = 0
+    loop {
+        let ended = pty.Pty.try_wait(mut command)
+        let was_quiet = copy_output(mut command, output, signals, mut recorder)?
+        if was_quiet is .Err(signal) { break recorder.stopped_by(signal) }
+        let is_quiet = was_quiet is .Ok(true)
+        recorder.keep_up()
+        if std.sys.Signals.try_recv(signals)? is .Some(signal) { break recorder.stopped_by(signal) }
+        if ended is .Some(status) {
+            reads_after_end += 1
+            if is_quiet || reads_after_end > MOST_READS_AFTER_END { break terminal_status(status) }
+        }
+
+        let now = window_size(input)?
+        if now != size {
+            pty.Pty.resize(command, now)?
+            size = now
+        }
+
+        let patience = if !is_quiet { 0 } else if command.is_eof() { ENDING_CHECK_NS } else { TERMINAL_CHECK_NS }
+        std.sys.Poll.wait(mut poller, mut events, .Some(patience))?
+        if (events.any() { event => event.token == FROM_USER }) { user_typed = true }
+        if user_typed && typed.is_empty() {
+            user_typed = false
+            let read = typed.read_from_borrowed_fd_upto(input.borrow(), TYPED_AT_ONCE) catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, "terminal")
+            }
+            // The user closed the window.
+            if read == 0 { break recorder.stopped_by(.Hup) }
+        }
+        type_into(mut command, mut typed)?
+    }
+}
+
+/// Shows what the command wrote, up to one buffer so that the user can always interrupt. Answers whether there was nothing, or
+/// the signal that told Purgatory to stop while the user's terminal took no more.
+priv fn copy_output(mut command: pty.Pty, output: i32, signals: std.sys.SignalWatcher, mut recorder: Recorder) -> Result<bool, std.sys.Signal>
+    needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { std.sys.IoError }
+{
+    let written = std.bytes.Bytes.new()
+    let master = pty.Pty.wait_handle(command).as_raw_fd() ?? -1
+    // macOS gives no more than a kilobyte at a time. While a lot comes, waiting for more right here is faster than looking at
+    // everything else in between.
+    while written.len() < SHOWN_AT_ONCE {
+        let read = command.read_some(mut written) catch {
+            std.sys.IoError { kind, .. } if kind is .WouldBlock => 0,
+            _ => ?,
+        }
+        if read == 0 && (written.len() < MUCH_OUTPUT || std.os.term_poll(master, CAN_READ, 1) <= 0 || command.is_eof()) { break }
+    }
+    let stopped = write_unless_stopped(output, written, signals) catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal"), _ => ? }
+    if stopped is .Some(signal) { return .Err(signal) }
+    recorder.take(.Terminal, written)
+    .Ok(written.is_empty())
+}
+
+/// Gives the command as much of `typed` as it has room for, and keeps the rest.
+priv fn type_into(mut command: pty.Pty, mut typed: std.bytes.Bytes)
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError }
+{
+    if typed.is_empty() { return }
+    let taken = command.write_some(typed) catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => return,
+        _ => ?,
+    }
+    typed.consume(taken)
+}
+
+priv fn window_size(terminal: std.os.Fd) -> pty.WinSize needs { std.sys.Tty } fails { std.sys.IoError } {
+    let size = std.sys.Tty.winsize(terminal)?
+    pty.WinSize { rows: size.rows, cols: size.cols, xpixel: size.x_pixels, ypixel: size.y_pixels }
+}
+
+priv fn terminal_status(status: pty.ExitStatus) -> u8 {
+    match status {
+        .Exited(code) => code.to_u8(),
+        .Signaled(number) => 128 + number.to_u8(),
+        .Unknown => PURGATORY_FAILED,
+    }
+}
+
+/// `NAME=VALUE` as pairs.
+priv fn variables(entries: Vec<str>) -> Vec<(str, str)> {
+    let pairs: Vec<(str, str)> = []
+    for entry in entries {
+        let (name, given) = split_value(entry)
+        if given is .Some(value) { pairs.push((name, value.clone())) }
+    }
+    pairs
+}

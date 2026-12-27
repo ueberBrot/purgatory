@@ -1,0 +1,105 @@
+import path from "node:path";
+
+import { call, holds, PurgatoryError } from "./call.ts";
+import type { PurgatoryProject } from "./call.ts";
+import type { SandboxOptions } from "./commands.ts";
+
+/** Where a sandbox is. */
+export interface SandboxPlace {
+  /** What names it in every `purgatory` command. */
+  id: string;
+  /** The folder with the copy. A command can put links in there that lead out of it. */
+  path: string;
+  /** The folder of the project that it is a copy of. */
+  project: string;
+}
+
+interface Printed {
+  id: string;
+  original: string;
+  project: string;
+}
+
+const isPrinted = (value: unknown): value is Printed =>
+  holds(value, ["id", "original", "project"]);
+
+const placesIn = (output: string) =>
+  output.split("\n").flatMap((line) => {
+    const parsed: unknown = line === "" ? undefined : JSON.parse(line);
+
+    if (!isPrinted(parsed)) {
+      return [];
+    }
+
+    const place: SandboxPlace = {
+      id: parsed.id,
+      path: parsed.project,
+      project: parsed.original,
+    };
+
+    return [place];
+  });
+
+/** Tells where all sandboxes are, those of other projects too. */
+export const listSandboxes = async (options: PurgatoryProject = {}) =>
+  placesIn(await call(options, ["list", "--json"]));
+
+export const findPlace = async (options: PurgatoryProject, id: string) => {
+  const all = await listSandboxes(options);
+
+  const [found, other] = all.filter(
+    (place) => id !== "" && place.id.startsWith(id)
+  );
+
+  if (other !== undefined) {
+    throw new PurgatoryError(`purgatory: several sandboxes begin with ${id}`);
+  }
+
+  return found;
+};
+
+export const requirePlace = async (options: PurgatoryProject, id: string) => {
+  const place = await findPlace(options, id);
+
+  if (place === undefined) {
+    throw new PurgatoryError(`purgatory: there is no sandbox ${id}`);
+  }
+
+  return place;
+};
+
+const logArguments = ({ log, logOutput }: SandboxOptions) => [
+  ...(log === undefined ? [] : [log ? "--log" : "--no-log"]),
+  ...(logOutput === undefined
+    ? []
+    : [logOutput ? "--log-output" : "--no-log-output"]),
+];
+
+export const makePlace = async (options: SandboxOptions) => {
+  const [place] = placesIn(
+    await call(options, ["create", "--json", ...logArguments(options)])
+  );
+
+  if (place === undefined) {
+    throw new PurgatoryError("purgatory: `create` answered something unknown");
+  }
+
+  return place;
+};
+
+export const discardPlace = async (options: PurgatoryProject, id: string) => {
+  const place = await findPlace(options, id);
+
+  if (place !== undefined) {
+    await call(options, ["discard", place.id]);
+  }
+};
+
+export const isOutside = (relative: string) =>
+  relative === ".." || relative.startsWith("../");
+
+export const seenFromInside = (place: SandboxPlace, file: string) => {
+  const inProject = path.relative(place.project, file);
+
+  return isOutside(inProject) ? file : path.join(place.path, inProject);
+};

@@ -1,0 +1,351 @@
+namespace purgatory
+
+/// Runs a shell script in the sandbox and answers what it printed.
+priv fn run_script(box: Sandbox, home: str, script: str, args: Vec<str>) -> str
+    needs { Machine } fails { Error, std.sys.IoError, std.Malformed }
+{
+    let command: Vec<str> = ["/bin/sh", "-c", "exec > \"$$HOME/output\" 2> /dev/null; $script", "sh"]
+    command.append_cloned(args)
+    exec_in_sandbox(box, home, Launch { command })?
+    std.sys.Fs.read_text("${box.home()}/output")?
+}
+
+test "a command runs in the copy, with the folder and the variables that it asks for" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["sub/file"])?
+        for (script, status) in [("exit 0", 0u8), ("exit 7", 7), ("kill -9 $$$$", 137)] {
+            assert exec_in_sandbox(box, home, Launch { command: ["/bin/sh", "-c", script.clone()] })?.status == status
+        }
+        run_script(box, home, "echo made > new", [])?
+        assert run_script(box, home, "cat new; pwd", [])? == "made\n${box.project()}\n"
+        let command: Vec<str> = ["/bin/sh", "-c", "pwd > \"$$HOME/output\"; echo \"$$GREETING\" >> \"$$HOME/output\""]
+        exec_in_sandbox(box, home, Launch { command, cwd: "sub", env: ["GREETING=hi"] })?
+        assert std.sys.Fs.read_text("${box.home()}/output")? == "${box.project()}/sub\nhi\n"
+    }
+}
+
+test "background processes end with the command" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        // With job control, each job has a group of its own.
+        for (shell, seconds) in [("", "60"), ("set -m; ", "61")] {
+            // Nobody else sleeps this long. On Linux, the command knows its processes by other numbers.
+            let long = "$seconds.${box.copy_began}"
+            assert run_script(box, home, "${shell}sleep $long & kill -0 $$! && echo runs", [])? == "runs\n"
+            // The kernel needs a moment to clear a killed process away.
+            let gone = "for i in $$(seq 100); do pgrep -f \"sleep[ ]$$1\" > /dev/null || exit 0; sleep 0.05; done; exit 1"
+            assert run_program(["/bin/sh", "-c", gone, "sh", long])?.status == .Code(0)
+        }
+    }
+}
+
+test "a command gets no file that something else left open in Purgatory" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/file", "x")?
+        put_file("$home/secret", "secret\n")?
+        let box = create_sandbox("$home/work", home)?
+        let left = std.sys.Fs.open("$home/secret", .Read)?
+        defer std.sys.Fs.close_quiet(move left)
+        let _ = std.os.Libc.fcntl(left.borrow().raw_fd(), std.os.F_SETFD, 0)?
+        assert run_script(box, home, "cat <&\"$$1\"; echo end", ["${left.borrow().raw_fd()}"])? == "end\n"
+    }
+}
+
+test "a program that can't run is told from one that isn't there" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["script.sh", "not-mine.sh"] { put_file("$home/work/sub/$name", "echo hi\n")? }
+        run_program(["/bin/chmod", "601", "$home/work/sub/not-mine.sh"])?
+        std.sys.Fs.symlink("/usr/bin/true", "$home/work/linked")?
+        let box = create_sandbox("$home/work", home)?
+        let answers: Vec<str> = []
+        for name in ["./linked", "sub/script.sh", "sub/not-mine.sh", "./sub", "", "./none", "no-such-program"] {
+            answers.push(try { exec_in_sandbox(box, home, Launch { command: [name.clone()] })?; "ran" } catch {
+                Error.NotAProgram(_) => "can't run"
+                Error.NoProgram(_) => "isn't there"
+                _ => ?
+            })
+        }
+        assert answers == ["ran", "can't run", "can't run", "can't run", "isn't there", "isn't there", "isn't there"]
+    }
+}
+
+test "a command that waited for an accept hears that the sandbox is gone" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        let lock = hold_sandbox(box, .ExclusiveNonBlocking)?
+        let has_answer = std.sync.Atomic.new<i64>(0)
+        let answer = scope {
+            let waiting = fork {
+                defer has_answer.store(1, .Release)
+                try {
+                    std.sys.Fs.close_quiet(hold_sandbox(box, .Shared)?)
+                    "got it"
+                } catch {
+                    Error.UnknownSandbox(_) => "gone"
+                    std.sys.IoError { kind, .. } => kind.message()
+                    problem => problem.trouble().problem
+                }
+            }
+            assert !comes_true(100) { has_answer.load(.Acquire) == 1 }
+            let deleted = try delete_sandbox(box)
+            std.sys.Fs.close_quiet(move lock)
+            let answer = std.tasks.Task.join_ok(move waiting)
+            if deleted.is_ok() { answer } else { "not deleted" }
+        }
+        assert answer == "gone"
+    }
+}
+
+test "a command gets the sandbox's folders and three host variables" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("PATH", "/opt/bin:/bin")
+        std.sys.Env.Test.set("LANG", "de_DE.UTF-8")
+        std.sys.Env.Test.set("HOME", "/Users/me")
+        std.sys.Env.Test.set("TMPDIR", "/var/folders/me")
+        std.sys.Env.Test.set("AWS_SECRET_ACCESS_KEY", "secret")
+        std.sys.Env.Test.set("SSH_AUTH_SOCK", "/tmp/agent")
+        let entries = command_environment(Sandbox { id: "box", root: "/box", original: "/work" }, [], ProxyAddress { port: 8080 })
+        let own = [entry.clone() for entry in entries if !entry.contains("8080") && !entry.starts_with("SSL_CERT_FILE=")]
+        own.sort()
+        assert entries.len() - own.len() == if is_linux() { 4 } else { 5 }
+        assert is_linux() || entries.contains("SSL_CERT_FILE=/etc/ssl/cert.pem")
+        assert own == [
+            "CLAUDE_CODE_TMPDIR=/box/tmp",
+            "GIT_CONFIG_COUNT=2",
+            "GIT_CONFIG_KEY_0=commit.gpgsign",
+            "GIT_CONFIG_KEY_1=tag.gpgsign",
+            "GIT_CONFIG_VALUE_0=false",
+            "GIT_CONFIG_VALUE_1=false",
+            "HOME=/box/home",
+            "LANG=de_DE.UTF-8",
+            "NODE_USE_ENV_PROXY=1",
+            "NO_PROXY=localhost,127.0.0.1,::1",
+            "PATH=/opt/bin:/bin",
+            "TEMP=/box/tmp",
+            "TMP=/box/tmp",
+            "TMPDIR=/box/tmp",
+            "XDG_RUNTIME_DIR=/box/tmp",
+            "no_proxy=localhost,127.0.0.1,::1",
+        ]
+    }
+}
+
+test "a command gets the variables that the user asks for" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("PATH", "/bin")
+        std.sys.Env.Test.set("TOKEN", "secret")
+        std.sys.Env.Test.set("HOME", "/Users/me")
+        std.sys.Env.Test.set("HTTPS_PROXY", "http://proxy.company")
+        std.sys.Env.Test.set("SSL_CERT_FILE", "/company.pem")
+        let box = Sandbox { id: "box", root: "/box", original: "/work" }
+        let entries = command_environment(box, ["TOKEN", "MISSING", "SSL_CERT_FILE", "HOME", "HTTPS_PROXY", "PATH=/mine", "EMPTY=", "SUM=1+1=2"], ProxyAddress { port: 8080 })
+        for expected in ["TOKEN=secret", "SSL_CERT_FILE=/company.pem", "HOME=/box/home", "HTTPS_PROXY=http://127.0.0.1:8080", "PATH=/mine", "EMPTY=", "SUM=1+1=2"] { assert entries.contains(expected) }
+        assert entries.len() == 23
+    }
+}
+
+test "Claude Code only calls the hosts that it needs, unless the whole internet is allowed" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let box = Sandbox { id: "box", root: "/box", original: "/work" }
+        let (claude, npm) = (parse_network_rules("claude") ?? [], parse_network_rules("npm") ?? [])
+        let everything = claude.clone()
+        everything.push(.Internet)
+        let quiet = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+        for (allow, is_quiet) in [(claude.clone(), true), (npm, false), (everything, false)] {
+            assert command_environment(box, [], ProxyAddress { port: 8080 }, allow).contains(quiet) == is_quiet
+        }
+        assert !command_environment(box, ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="], ProxyAddress { port: 8080 }, claude).contains(quiet)
+    }
+}
+
+test "the variables of a command don't stay on the disk" {
+    if !is_linux() { return }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        let look = "for i in $$(seq 200); do [ -e $GATES/environment ] || { echo \"$$TOKEN\" > seen; exit; }; sleep 0.05; done"
+        assert exec_in_sandbox(box, home, Launch { command: ["/bin/sh", "-c", look], env: ["TOKEN=x"] })?.status == 0
+        assert text_at("${box.project()}/seen") == "x\n"
+    }
+}
+
+test "a command finds Apple's git without the detour, but after the user's own" {
+    if is_linux() { return }
+    provide { std.sys.MemFs } {
+        assert with_apple_git("/opt/bin:/usr/bin:/bin") == "/opt/bin:/usr/bin:/bin"
+        let (chosen, small) = ("/var/db/xcode_select_link/usr/libexec/git-core", "/Library/Developer/CommandLineTools/usr/libexec/git-core")
+        for (folder, path, expected) in [
+            (small, "/opt/bin:/usr/bin:/bin", "/opt/bin:$small:/usr/bin:/bin"),
+            (chosen.clone(), "/opt/bin:/usr/bin:/bin", "/opt/bin:$chosen:/usr/bin:/bin"),
+            (chosen, "/opt/bin:/bin", "/opt/bin:/bin"),
+        ] {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.write_text("$folder/git", "")?
+            assert with_apple_git(path) == expected
+        }
+    }
+}
+
+test "Apple's git doesn't complain in a sandbox" {
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        let script = "PATH=\"$$1\"; git --version > said 2>&1"
+        exec_in_sandbox(box, home, Launch { command: ["/bin/sh", "-c", script, "sh", with_apple_git("/usr/bin:/bin")] })?
+        let said = text_at("${box.project()}/said")
+        assert said.starts_with("git version") && !said.contains("cache")
+    }
+}
+
+test "a command finds the Rust toolchains of the user" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/me")
+        std.sys.Fs.make_dir_all("/me/.rustup")?
+        let box = Sandbox { id: "box", root: "/box", original: "/work" }
+        assert command_environment(box, [], ProxyAddress { port: 8080 }).contains("RUSTUP_HOME=/me/.rustup")
+        assert command_environment(box, ["RUSTUP_HOME=/mine"], ProxyAddress { port: 8080 }).contains("RUSTUP_HOME=/mine")
+        // Inside the copy, a command could change it, and an accept would bring that back.
+        std.sys.Fs.make_dir_all("tools")?
+        std.sys.Env.Test.set("RUSTUP_HOME", "tools")
+        assert !(command_environment(box, [], ProxyAddress { port: 8080 }).any() { entry => entry.starts_with("RUSTUP_HOME=") })
+    }
+}
+
+/// Starts its arguments as a program that belongs to no terminal, and to no other program any more.
+const LEAVE_SESSION: str = "use POSIX; fork and exit; setsid; fork and exit; exec @ARGV"
+
+test "a process that leaves the session of its command ends with it, too" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        let (own, other) = ("62.${box.copy_began}", "63.${box.copy_began}")
+        // What another command of this sandbox started goes on.
+        let rules = SandboxRules { run: .Some("other"), ..box.rules(home)? }
+        let running = std.sys.spawn_io(command_of(confined(rules, ["/bin/sleep", other.clone()])?, box.project(), ["PATH=/usr/bin:/bin"]), std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+        })?
+        defer running.abort()
+        let leave = "/usr/bin/perl -e \"$$1\" /bin/sh -c 'echo left > \"$$0\"; exec sleep \"$$0\"' \"$$2\" > /dev/null; for i in $$(seq 200); do [ -s \"$$2\" ] && break; sleep 0.05; done; cat \"$$2\""
+        assert run_script(box, home, leave, [LEAVE_SESSION, own.clone()])? == "left\n"
+        assert runs_no_more(own) && !runs_no_more(other, 1)
+
+        // Git starts programs of a command while Purgatory reads the history.
+        let third = "64.${box.copy_began}"
+        let said = output_in_sandbox(script_call(box, home, leave, [LEAVE_SESSION, third.clone()])?, "")? ?? std.bytes.Bytes.new()
+        assert said.view_of().eq("left\n")
+        assert runs_no_more(third)
+    }
+}
+
+/// Hands over to a new process again and again, and each one leaves the session of the one before. It gives up after a while.
+const KEEP_FLEEING: str = "use POSIX; $$end = time + 20; while (time < $$end) { fork and POSIX::_exit(0); setsid; utime undef, undef, 'alive' }"
+
+test "a process that keeps handing over to a new one ends with its command, too" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for _ in 0..5 {
+            let box = put_sandbox(home, ["alive"])?
+            let flee: Vec<str> = ["/bin/sh", "-c", "for i in $$(seq 30); do /usr/bin/perl -e \"$$1\" < /dev/null > /dev/null 2>&1 & done; sleep 0.5", "sh", KEEP_FLEEING]
+            assert !exec_in_sandbox(box, home, Launch { command: flee })?.has_leftovers
+            let last = std.sys.Fs.lstat("${box.project()}/alive")?.modified
+            assert last != std.sys.Fs.lstat("$home/work/alive")?.modified
+            assert !comes_true(100) { (try std.sys.Fs.lstat("${box.project()}/alive")).ok().map({ move file => file.modified }) != .Some(last) }
+        }
+    }
+}
+
+/// Whether nobody sleeps this long, or soon will no more. The kernel needs a moment to clear a killed process away.
+priv fn runs_no_more(long: str, tries: u64 = 100) -> bool needs { std.sys.Process } {
+    let look = "for i in $$(seq \"$$2\"); do pgrep -f \"sleep[ ]$$1\" > /dev/null || exit 0; sleep 0.05; done; exit 1"
+    (try run_program(["/bin/sh", "-c", look, "sh", long.clone(), "$tries"])).ok().map({ move ran => ran.status }) == .Some(.Code(0))
+}
+
+test "what a command asks for in its environment doesn't change the programs that make the sandbox" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(at, ["sub/file"])?
+        if !is_linux() {
+            // macOS itself keeps such variables from its own programs, unless its System Integrity Protection is off.
+            let library = "DYLD_INSERT_LIBRARIES=./sub/file"
+            let launch = Launch { command: ["/bin/echo", "said"], env: [library.clone(), "A=b"] }
+            let sandboxed = sandboxed_command(box, at, launch, .None, ProxyAddress { port: 1 }, .None, "run")?
+            let variables = sandboxed.env.clone() ?? []
+            assert variables.contains("A=b") && !(variables.any() { entry => entry.starts_with("DYLD_") })
+            assert std.text.join(sandboxed.args, " ").ends_with(" -- /usr/bin/env $library /bin/echo said")
+            let command: Vec<str> = ["/bin/sh", "-c", "echo \"$$LD_ANY $$A\" > \"$$HOME/output\""]
+            assert exec_in_sandbox(box, at, Launch { command, env: ["LD_ANY=x y", "A=b"] })?.status == 0
+            assert std.sys.Fs.read_text("${box.home()}/output")? == "x y b\n"
+            return
+        }
+        // With this, every program that starts writes how it finds its libraries. The same way, it would take one from the copy.
+        std.sys.Fs.make_dir_all("$at/seen")?
+        let env: Vec<str> = ["LD_DEBUG=libs", "LD_DEBUG_OUTPUT=$at/seen/by", "PATH=${box.project()}/tools:/usr/bin:/bin", "LINES=a\nb"]
+        put_file("${box.project()}/tools/own-tool", "#!/bin/sh\necho \"$$LD_DEBUG $$LINES $$PWD\" > \"$$HOME/output\"\n")?
+        set_mode("${box.project()}/tools/own-tool", 0o755)?
+        assert exec_in_sandbox(box, at, Launch { command: ["own-tool"], cwd: "sub", env })?.status == 0
+        assert std.sys.Fs.read_text("${box.home()}/output")? == "libs a\nb ${box.project()}/sub\n"
+        assert std.sys.Fs.list("$at/seen")?.is_empty()
+    }
+}
+
+test "a script of Purgatory can't use the user's terminal" {
+    // On macOS, the profile keeps it away.
+    if !is_linux() { return }
+    provide { Machine } {
+        // The sixth word is the session, which has the number of its first process.
+        let ask = std.sys.Command { args: ["-c", "echo $$$$; cut -d ' ' -f 6 /proc/$$$$/stat"], ..std.sys.command("/bin/sh") }
+        let said = std.text.from_utf8_lossy(output_of(ask, "")? ?? std.bytes.Bytes.new()).split("\n")
+        assert said.len() == 3 && said[0] == said[1]
+    }
+}
+
+test "a script of Purgatory starts again only when it never began" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        // The first two times, it ends before it says a word, as when bubblewrap can't make the sandbox.
+        for (script, answer, starts) in [("printf '!yes'", "yes", 3u64), ("printf '!no'; exit 1", "none", 3u64), ("exit 1", "none", 5u64)] {
+            put_file("$at/starts", "")?
+            let call = std.sys.Command { args: ["-c", "echo >> \"$$1\"; [ $$(wc -l < \"$$1\") -gt 2 ] || exit 1; $script", "sh", "$at/starts"], ..std.sys.command("/bin/sh") }
+            let printed = output_in_sandbox(ScriptCall { command: call, run: "none" }, "")?
+            assert (if printed is .Some(text) { std.text.from_utf8_lossy(text) } else { "none" }) == answer
+            assert std.sys.Fs.read_text("$at/starts")?.len() == starts
+        }
+    }
+}
+
+/// More than macOS gives to any process.
+const NO_PROCESS: i32 = 1_000_000
+
+test "a process that starts a sandbox of its own is no part of another run" {
+    if is_linux() { return }
+    provide { Machine } {
+        let (seen, others): (u64, u64) = (0, 0)
+        scope {
+            // Each of them has no sandbox at first, and then one that knows nothing of runs.
+            let starting = fork { (try run_program(["/bin/sh", "-c", "for i in $$(seq 400); do /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup)' /usr/bin/true & done; wait"])).is_ok() }
+            for _ in 0..1500u64 {
+                others += (all_processes().filter() { process => is_of_run(process, NO_PROCESS, "nobody") }).len()
+                seen += 1
+            }
+            assert std.tasks.Task.join_ok(move starting)
+        }
+        assert seen == 1500 && others == 0
+    }
+}

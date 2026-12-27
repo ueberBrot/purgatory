@@ -1,0 +1,159 @@
+namespace purgatory
+
+/// A command that tries more hosts than this is told about the first ones.
+const MOST_REPORTED: u64 = 20
+
+const PROXY_USER: str = "purgatory"
+
+/// Where a command finds its proxy.
+pub struct ProxyAddress {
+    port: u16
+    /// On macOS, every program of this computer can reach the port. This keeps out those that aren't of the command.
+    key: str = ""
+}
+
+pub fn ProxyAddress.url(proxy: ProxyAddress) -> str {
+    "http://${if proxy.key.is_empty() { "" } else { "$PROXY_USER:${proxy.key}@" }}127.0.0.1:${proxy.port}"
+}
+
+priv fn new_proxy_key() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { code } => fail std.sys.io_of(code, "getentropy") }
+}
+
+/// Serves HTTP proxy requests on `listener` until its task is cancelled. It only opens tunnels for TLS connections to the
+/// `allowed` hosts, passes on what goes through them unread, and notes once what it `blocked`. The log of this `run` names
+/// such a host before the command hears of it.
+priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<NetworkRule>, blocked: std.sync.Mutex<Vec<Refusal>>, box: Sandbox, run: str)
+    needs { NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+{
+    serve_each(.Clients(listener.borrow().raw_fd())) { client => serve_proxy_client(client, key, allowed, blocked, box, run) }
+}
+
+/// Where connections come from: the clients of a listener, those that a server in the sandbox gets from outside, or the
+/// other end of these. See `call_in`.
+priv enum Source {
+    Clients(i32)
+    /// Owns the listener, and closes it when the server is gone. Clients from before that stay connected.
+    Visitors { listener: i32, server: i32 }
+    Calls(Gate)
+}
+
+/// The next one. None when the task is cancelled, or when nobody can come any more.
+priv fn Source.next(source: Source, busy: std.sync.Atomic<i64>) -> Option<std.os.Fd> from {} needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    match source {
+        .Clients(raw) => {
+            let listener = std.os.from_raw(raw)
+            defer { let _ = std.os.into_raw(move listener) }
+            next_client(listener)
+        }
+        .Visitors { listener, server } => next_visitor(listener, server, busy),
+        .Calls(lines) => next_call(lines),
+    }
+}
+
+priv fn next_client(listener: std.os.Fd) -> Option<std.os.Fd> from {} needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let waiter = Waiter.on(listener) catch { std.sys.IoError { .. } => return .None }
+    defer waiter.close()
+    while waiter.wait(.None) {
+        // The client may be gone again by now.
+        if move (try std.sys.Net.accept_nonblocking(listener)) is .Ok(client) { return .Some(client) }
+    }
+    .None
+}
+
+/// Whether somebody connected. Only for a listener that nobody serves.
+priv fn has_client(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let client = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move client)
+    true
+}
+
+/// More clients wait their turn, so that a command can't use up Purgatory's file descriptors.
+const SERVED_AT_ONCE: i64 = 64
+
+/// Serves several connections at once, until there is no next one.
+priv fn serve_each(source: Source, serve: std.os.Fd -> ()) needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let clients = std.sync.Channel.new<std.os.Fd>(1)
+    // Clients that are served or wait for that.
+    let busy = std.sync.Atomic.new<i64>(0)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while move source.next(busy) is .Some(client) {
+            // A task takes one client after the other. There is a new one only when all others have something to do.
+            if busy.fetch_add(1, .Relaxed) >= tasks.len().to_i64() && tasks.len().to_i64() < SERVED_AT_ONCE {
+                tasks.push_linear(fork {
+                    while move (try clients.recv()) is .Ok(taken) {
+                        serve(taken)
+                        std.sys.Net.close_quiet(move taken)
+                        let _ = busy.fetch_sub(1, .Relaxed)
+                    }
+                })
+            }
+            match move clients.send(move client) {
+                .Ok(_) => {},
+                .Err(.Full { item: refused }) => std.sys.Net.close_quiet(move refused),
+                .Err(.Closed { item: refused }) => std.sys.Net.close_quiet(move refused),
+            }
+        }
+        std.sync.Channel.close(clients)
+        Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
+    }
+    std.sync.Channel.close_drain(move clients) { move client => std.sys.Net.close_quiet(move client) }
+}
+
+priv fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, blocked: std.sync.Mutex<Vec<Refusal>>, box: Sandbox, run: str)
+    needs { NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+{
+    let refusal: Option<Refusal> = try {
+        serve_client(client, key, allowed)?
+        .None
+    } catch {
+        // A connection that broke has nobody left to tell.
+        std.sys.IoError { .. } => .None,
+        refusal => .Some(refusal),
+    }
+    if refusal is .Some(reason) {
+        if reason.is_block() && note_blocked(blocked, reason) && reason.host() is .Some(host) {
+            // Whether the log can be written, the user hears at the end of the command.
+            let _ = log_event(box, .Blocked { host }, run)
+        }
+        std.sys.Net.send(client, reason.answer()) ?? ()
+    }
+}
+
+/// Whether it is noted for the first time. A host counts once, whatever the reasons were, and what names no host counts apart.
+priv fn note_blocked(blocked: std.sync.Mutex<Vec<Refusal>>, refusal: Refusal) -> bool {
+    blocked.with { mut refusals =>
+        let host = refusal.host()
+        if (refusals.any() { known => known == refusal || (host.is_some() && known.host() == host) }) { return false }
+        let has_more = refusals.contains(.More)
+        let alike = [known.host() for known in refusals if known != Refusal.More && known.host().is_some() == host.is_some()]
+        if alike.len() >= MOST_REPORTED {
+            if !has_more { refusals.push(Refusal.More) }
+            return false
+        }
+        // That there were more comes last.
+        if has_more { let _ = refusals.pop() ?? Refusal.More }
+        refusals.push(refusal.clone())
+        if has_more { refusals.push(Refusal.More) }
+        true
+    }
+}
+
+/// Reads one request and serves its tunnel until both ends are done.
+priv fn serve_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>)
+    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+{
+    let waiter = Waiter.new()?
+    defer waiter.close()
+    waiter.watch(client, .Client)?
+    let request = read_head(client, mut waiter)?
+    if !key.is_empty() && !has_key(request.head, key) { fail .NoKey }
+    let wanted = parse_connect(request.head)?
+    if !(allowed.any() { rule => rule.covers(wanted.host) }) { fail .NotAllowed(wanted.host) }
+    // Who names a host knows where it is. Who allows many of them may not think of those in the network of a company.
+    let server = connect_to(wanted, allowed.contains(.Host(wanted.host.clone())), mut waiter)?
+    defer std.sys.Net.close_quiet(move server)
+    std.sys.Net.send(client, "HTTP/1.1 200 Connection Established\r\n\r\n")?
+    relay(client, server, check_hello(client, wanted, request.rest, allowed, mut waiter)?, mut waiter)?
+}

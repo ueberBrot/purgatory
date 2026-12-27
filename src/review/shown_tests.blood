@@ -1,0 +1,147 @@
+namespace purgatory
+
+/// Whether an accept takes what there is now.
+priv fn takes(box: Sandbox, home: str, reading: Reading, only: Vec<str> = []) -> bool needs { Machine } fails { Error, std.sys.IoError } {
+    try { accept_sandbox(box, home, reading, false, only)?; true } catch { Error.ReviewOutdated(_) => false, _ => ? }
+}
+
+priv fn note_all(box: Sandbox) needs { Machine } fails { std.sys.IoError } {
+    let review = review_sandbox(box)?
+    box.note_shown(review, review)?
+}
+
+test "what changed after the user looked is not accepted" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let changes: Vec<str> = ["echo bad > edited", "echo x > late", "mkdir late", "chmod 755 edited", "ln -s x late", "mv new other", "chmod 700 dir"]
+        for i in 0..changes.len() {
+            let own = "$home/$i"
+            let box = put_sandbox(own)?
+            run_script(box, own, "echo good > edited; echo x > new; mkdir dir", [])?
+            note_all(box)?
+            run_script(box, own, changes[i], [])?
+            let brought = takes(box, own, .AsShown)?
+            assert (changes[i].clone(), brought) == (changes[i].clone(), false)
+            note_all(box)?
+            assert takes(box, own, .AsShown)?
+        }
+    }
+}
+
+test "single files are compared with what the user saw of them" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo a > edited; mkdir dir; echo a > dir/a; echo b > b", [])?
+        note_all(box)?
+        run_script(box, home, "echo bad > b; echo c > dir/c", [])?
+        assert !takes(box, home, .AsShown, ["b"])? && !takes(box, home, .AsShown, ["dir"])?
+        assert takes(box, home, .AsShown, ["edited"])? && takes(box, home, .AsShown, ["dir/a"])?
+        // A closer look at one of them is none at the others.
+        let whole = review_sandbox(box)?
+        box.note_shown(whole, box.narrowed(whole, ["b"])?)?
+        assert !takes(box, home, .AsShown)? && takes(box, home, .AsShown, ["b"])?
+        assert !takes(box, home, .AsShown)?
+        note_all(box)?
+        assert takes(box, home, .AsShown)?
+    }
+}
+
+test "what the user saw and a command took back stops an accept of everything" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo good > edited; echo x > new; echo y > dir", [])?
+        note_all(box)?
+        run_script(box, home, "echo original > edited; rm new", [])?
+        assert !takes(box, home, .AsShown)?
+        // One file is as the user saw it. After that, the rest has to be, too.
+        assert takes(box, home, .AsShown, ["dir"])? && !takes(box, home, .AsShown)?
+    }
+}
+
+test "after a part was accepted, the rest is still what the user saw" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo good > edited; mkdir dir; echo x > dir/a; echo y > dir/b", [])?
+        note_all(box)?
+        assert takes(box, home, .AsShown, ["dir/a"])? && takes(box, home, .AsShown)?
+        assert std.sys.Fs.exists("$home/work/dir/b")? && list_sandboxes(home)?.is_empty()
+    }
+}
+
+test "a list tells no content, so it doesn't stand for another look" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo good > edited", [])?
+        let review = review_sandbox(box)?
+        box.note_listed(review, review)?
+        assert takes(box, home, .AsShown, ["edited"])?
+        run_script(box, home, "echo bad > edited; echo x > new", [])?
+        let news = review_sandbox(box)?
+        box.note_listed(news, news)?
+        assert !takes(box, home, .AsShown)?
+        note_all(box)?
+        assert takes(box, home, .AsShown)?
+    }
+}
+
+test "what a program has read says nothing about the user" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo a > edited; echo b > b", [])?
+        note_all(box)?
+        run_script(box, home, "echo bad > b", [])?
+        let review = review_sandbox(box)?
+        box.note_shown(review, review, true)?
+        assert !takes(box, home, .AsShown)? && takes(box, home, .ShownToProgram, ["edited"])?
+        run_script(box, home, "echo c > c", [])?
+        assert !takes(box, home, .ShownToProgram)? && takes(box, home, .ShownToProgram, ["b"])?
+    }
+}
+
+test "what is read while a command runs has to be read again" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo changed > edited", [])?
+        let review = review_with_history(box, home)?
+        let digest = {
+            let command = hold_sandbox(box, .Shared)?
+            defer std.sys.Fs.close_quiet(move command)
+            note_all(box)?
+            box.digest_now(review)
+        }
+        assert !takes(box, home, .AsShown)? && !takes(box, home, .Digest { digest })? && box.digest_now(review) == review.digest()
+        // It was over before the last part was read.
+        assert box.digest_now(review, true) != review.digest()
+        note_all(box)?
+        assert takes(box, home, .AsShown)?
+    }
+}
+
+test "a digest stands for the changes and the commits that were read" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let (box, home) = (put_history(at)?, "$at/home")
+        shell_in(box.project(), "echo x > a; echo x > b")?
+        let digest = review_with_history(box, home)?.digest()
+        assert digest.len() == 64 && review_with_history(box, home)?.digest() == digest
+        shell_in(box.project(), "git commit -q --allow-empty -m late")?
+        assert !takes(box, home, .Digest(digest.clone()))?
+        let refused = try { accept_into_branch(box, home, "late", .Digest(digest))?; false } catch { Error.ReviewOutdated(_) => true, _ => ? }
+        assert refused && takes(box, home, .Digest(review_with_history(box, home)?.digest()), ["a"])?
+        assert takes(box, home, .Digest(review_with_history(box, home)?.digest()))?
+    }
+}

@@ -1,0 +1,146 @@
+namespace purgatory
+
+/// What the client's model does with one file in the copy of the project.
+@derive(Eq)
+pub enum FileWork {
+    /// From the line `first` on, counted from 1. Without `most`, as many lines as fit into an answer.
+    Read { first: u64, most: Option<u64> }
+    Write { content: str }
+    /// Only when `old` is there exactly once.
+    Edit { old: str, new: str }
+}
+
+/// Prints one word about the file $1, and after `text` what is in it. A link counts as what it leads to. The x at the end
+/// keeps the shell from taking a line break off a name.
+const READ_FILE: str = """
+    at=$$(realpath -- "$$1" 2> /dev/null && echo x) || { echo missing; exit; }
+    at=$${at%??}
+    case "$$at" in "$$(pwd -P)"/*) ;; *) echo outside; exit;; esac
+    if [ -d "$$at" ]; then echo folder; exit; fi
+    if ! [ -e "$$at" ]; then echo missing; exit; fi
+    if ! [ -f "$$at" ]; then echo special; exit; fi
+    if [ "$$(wc -c < "$$at")" -gt 4000000 ]; then echo big; exit; fi
+    echo text
+    exec cat -- "$$at"
+    """
+
+/// Prints nothing, or why it couldn't write.
+const WRITE_FILE: str = """
+    if [ -d "$$1" ]; then echo "It is a folder."; exit; fi
+    if [ -e "$$1" ] && ! [ -f "$$1" ]; then echo "It is no ordinary file."; exit; fi
+    { mkdir -p -- "$${1%/*}" && cat > "$$1"; } 2>&1
+    exit 0
+    """
+
+/// Does it inside the sandbox, so a link that a command put there leads no further than the command itself gets.
+/// Answers what the client's model reads.
+priv fn work_on_file(box: Sandbox, home: str, path: str, work: FileWork) -> str
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, Unfulfilled, std.sys.IoError }
+{
+    let place = place_in_copy(box, path)?
+    let lock = hold_sandbox(box, .Shared)?
+    defer std.sys.Fs.close_quiet(move lock)
+    match work {
+        .Read { first, most } => portion(text_in_copy(box, home, place)?, first, most),
+        .Write(content) => {
+            write_in_copy(box, home, place, content)?
+            "Wrote $place in the sandbox."
+        }
+        .Edit { old, new } => {
+            write_in_copy(box, home, place, edited(text_in_copy(box, home, place)?, Replacement { place: place.clone(), old: old.clone(), new: new.clone() })?)?
+            "Edited $place in the sandbox."
+        }
+    }
+}
+
+/// The path seen from the top of the project. A model often knows a file by its place in the real project.
+priv fn place_in_copy(box: Sandbox, path: str) -> str fails { Unfulfilled } {
+    let whole = std.path.normalize(std.path.join(box.project(), path))
+    for top in [box.project(), box.original.clone()] {
+        if whole.starts_with("$top/") { return whole[top.len() + 1..whole.len()].clone() }
+    }
+    fail Unfulfilled { reason: "$path is no file in the project. Give its path from the top of the project, such as src/index.ts." }
+}
+
+priv fn text_in_copy(box: Sandbox, home: str, place: str) -> str
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Unfulfilled, std.sys.IoError }
+{
+    let answer = output_in_sandbox(script_call(box, home, READ_FILE, ["${box.project()}/$place"])?, "")? ?? fail no_answer(place)
+    let end = std.bytes.find(answer, 0, answer.len(), "\n")
+    let word = std.text.from_utf8_lossy(answer.view_of()[0..end])
+    if word != "text" {
+        let reason = match word {
+            "missing" => "There is no file $place in the sandbox.",
+            "outside" => "$place is a link that leads out of the project.",
+            "folder" => "$place is a folder, not a file.",
+            "special" => "$place is no ordinary file.",
+            "big" => "$place is larger than 4 MB.",
+            _ => fail no_answer(place),
+        }
+        fail Unfulfilled { reason }
+    }
+    answer.consume(end + 1)
+    answer.to_str() catch { _ => fail Unfulfilled { reason: "$place isn't text in UTF-8." } }
+}
+
+priv fn write_in_copy(box: Sandbox, home: str, place: str, text: str)
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Unfulfilled, std.sys.IoError }
+{
+    let problem = output_in_sandbox(script_call(box, home, WRITE_FILE, ["${box.project()}/$place"])?, text)? ?? fail no_answer(place)
+    if problem.len() > 0 { fail Unfulfilled { reason: "Purgatory couldn't write $place. ${std.text.from_utf8_lossy(problem).trim()}" } }
+}
+
+priv fn no_answer(place: str) -> Unfulfilled {
+    Unfulfilled { reason: "The sandbox gave no answer about $place within ${LONGEST_SCRIPT_NS / 1_000_000_000} seconds. Try again." }
+}
+
+/// In the file at `place`, `new` comes where `old` was.
+priv struct Replacement { place: str, old: str, new: str }
+
+priv fn edited(text: str, wanted: Replacement) -> str fails { Unfulfilled } {
+    let Replacement { place, old, new } = wanted
+    if old.is_empty() { fail Unfulfilled { reason: "old_text is empty. To write a whole file, use write." } }
+    if old == new { fail Unfulfilled { reason: "old_text and new_text are the same, so nothing changed." } }
+    let at = std.text.find(text, old) catch {
+        _ => fail Unfulfilled { reason: "old_text isn't in $place, so nothing changed. It has to match exactly, spaces and line ends included. Read the file first." }
+    }
+    // The second one can begin inside the first.
+    let again = std.bytes.find(std.bytes.of_str(text), at + 1, text.len(), std.bytes.of_str(old))
+    if again < text.len() {
+        fail Unfulfilled { reason: "old_text is in $place more than once, so nothing changed. Add lines around it, until only one place matches." }
+    }
+    "${text[0..at]}$new${text[at + old.len()..text.len()]}"
+}
+
+/// The wanted lines of a text, as far as they fit into an answer, and how to read on.
+priv fn portion(text: str, first: u64, most: Option<u64>) -> str {
+    if text.is_empty() { return "[The file is empty.]" }
+    let count = line_count(text)
+    let skipped = std.num.max(first, 1) - 1
+    if skipped >= count { return "[The file has only ${counted(count, "line")}.]" }
+    // Not once per line, because a file can have millions of them.
+    let bytes = std.bytes.of_str(text)
+    let start: u64 = 0
+    for _ in 0..skipped { start = line_end(bytes, start) }
+    let wanted = std.num.min(std.num.max(most ?? count, 1), count - skipped)
+    let end = start
+    let taken: u64 = 0
+    while taken < wanted && line_end(bytes, end) - start <= LONGEST_OUTPUT {
+        end = line_end(bytes, end)
+        taken += 1
+    }
+    if taken == 0 {
+        let head = std.text.from_utf8_lossy(bytes[start..start + LONGEST_OUTPUT])
+        let next = if skipped + 1 < count { " For the next line, set from_line to ${skipped + 2}." } else { "" }
+        return "$head\n[Line ${skipped + 1} of $count goes on, but it is too long for one answer.$next]"
+    }
+    let shown = text[start..end].clone()
+    let last = skipped + taken
+    if last == count { return shown }
+    "$shown[Lines ${skipped + 1} to $last of $count. To read on, set from_line to ${last + 1}.]"
+}
+
+/// Where the line that begins at `start` ends, with its line end.
+priv fn line_end(bytes: [u8], start: u64) -> u64 { std.num.min(std.bytes.find_byte(bytes, start, bytes.len(), '\n') + 1, bytes.len()) }
+
+priv fn line_count(text: str) -> u64 { std.text.count(text, "\n") + if text.ends_with("\n") { 0 } else { 1 } }

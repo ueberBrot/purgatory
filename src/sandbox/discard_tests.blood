@@ -1,0 +1,55 @@
+namespace purgatory
+
+test "a discarded sandbox is deleted, also when a command locked its files" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/outside/file", "x")?
+        let box = put_sandbox(home)?
+        let lock_up = "ln -s \"$$1\" link; mkdir shut; echo x > shut/file; chmod 0 shut; chflags uchg same"
+        run_script(box, home, lock_up, ["$home/outside"])?
+        discard_sandbox(box)?
+        assert !std.sys.Fs.exists(box.root)? && list_sandboxes(home)?.is_empty()
+        assert trash_empties(home)?
+        assert std.sys.Fs.read_text("$home/outside/file")? == "x" && std.sys.Fs.exists("$home/work/same")?
+    }
+}
+
+test "sandboxes discarded right after each other are all deleted" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let nest = "for i in $$(seq 18); do for j in $$(seq 20); do mkdir -p $$i/a/b/$$j/c; echo x > $$i/a/b/$$j/c/file; done; done"
+        std.sys.Fs.make_dir_all("$home/work")?
+        run_program(["/bin/sh", "-c", "cd \"$$1\" && $nest", "sh", "$home/work"])?
+        let boxes: Vec<Sandbox> = []
+        for i in 0..6 { boxes.push(create_sandbox("$home/work", home)?) }
+        for box in boxes { discard_sandbox(box)? }
+        assert trash_empties(home)?
+    }
+}
+
+test "a sandbox that was never finished is deleted, once nobody can be working on it" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let whole = put_sandbox(home)?
+        let purgatory = purgatory_folder(home)?
+        for id in ["00000000dead", "00000000feed", "00000000beef", "backup"] {
+            put_file("$purgatory/$id/project/.env", "SECRET=1")?
+            put_file("$purgatory/$id/lock", "")?
+        }
+        for id in [whole.id.clone(), "00000000dead", "00000000beef", "backup"] { run_program(["/usr/bin/touch", "-t", "202001010000", "$purgatory/$id/lock"])? }
+        let held = hold_sandbox(Sandbox { id: "00000000beef", root: "$purgatory/00000000beef", original: "" }, .Shared)?
+        defer std.sys.Fs.close_quiet(move held)
+        delete_unfinished(purgatory)?
+        let left = [id.clone() for id in ["00000000dead", "00000000feed", "00000000beef", whole.id.clone(), "backup"] if std.sys.Fs.exists("$purgatory/$id")?]
+        assert left == ["00000000feed", "00000000beef", whole.id.clone(), "backup"]
+    }
+}
+
+/// Whether the trash is empty within a minute.
+priv fn trash_empties(home: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let wait = "for i in $$(seq 1200); do [ -z \"$$(ls \"$$1\")\" ] && exit 0; sleep 0.05; done; exit 1"
+    run_program(["/bin/sh", "-c", wait, "sh", "$home/.purgatory/deleted"])?.status == .Code(0)
+}

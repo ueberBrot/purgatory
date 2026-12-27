@@ -1,0 +1,241 @@
+namespace purgatory
+
+/// How old a review may be, in nanoseconds: that of the chosen sandbox, and that of another.
+const REVIEW_CHOSEN_EVERY_NS: i64 = 2_000_000_000
+const REVIEW_OTHERS_EVERY_NS: i64 = 30_000_000_000
+/// A review of a big project keeps several cores busy for a while, so it has to pause this many times longer.
+const REVIEW_PAUSES: i64 = 100
+/// How many lines of diffs stay in memory before the ones that nobody looks at go.
+const MOST_KEPT_LINES: u64 = 200_000
+/// How many bytes they may have. A single line can hold a whole file.
+const MOST_KEPT_BYTES: u64 = 67_108_864
+
+/// What to read or do next, most urgent first.
+pub fn Dashboard.wish(dashboard: Dashboard) -> Option<Wish> {
+    if dashboard.window is .Busy(wish) { return .Some(wish.clone()) }
+    if dashboard.now == 0 { return .Some(.List) }
+    let wanted = if dashboard.shows_log && dashboard.chosen() is .Some(entry) { entry.box.id.clone() } else { "" }
+    if wanted != dashboard.log.id { return .Some(.Follow { id: wanted }) }
+    if dashboard.chosen() is .Some(entry) {
+        if entry.is_unread() { return .Some(.Review { box: entry.box.clone() }) }
+        if entry.missing_diff(dashboard.rows_in(.Files)) is .Some(change) {
+            return .Some(.Compare { box: entry.box.clone(), change })
+        }
+    }
+    for entry in dashboard.entries { if entry.is_unread() { return .Some(.Review { box: entry.box.clone() }) } }
+    // So that moving to a sandbox shows its first diff at once.
+    for entry in dashboard.entries {
+        if entry.files.get_view(0) is .Some(file) && file.change is .Some(change) && !entry.counts.contains(file.path) {
+            return .Some(.Compare { box: entry.box.clone(), change: change.clone() })
+        }
+    }
+    if dashboard.chosen() is .Some(entry) && entry.is_old(dashboard.now, REVIEW_CHOSEN_EVERY_NS) {
+        return .Some(.Review { box: entry.box.clone() })
+    }
+    for entry in dashboard.entries {
+        if entry.is_old(dashboard.now, REVIEW_OTHERS_EVERY_NS) { return .Some(.Review { box: entry.box.clone() }) }
+    }
+    .None
+}
+
+priv fn Entry.is_unread(entry: Entry) -> bool { entry.review.is_none() && entry.trouble.is_empty() }
+
+priv fn Entry.is_old(entry: Entry, now: i64, limit: i64) -> bool {
+    now - entry.read_at > std.num.max(limit, entry.took * REVIEW_PAUSES)
+}
+
+/// The next change whose diff the screen needs: the chosen one, then those whose count is on the screen.
+priv fn Entry.missing_diff(entry: Entry, page: u64) -> Option<Change> {
+    if entry.file() is .Some(file) && file.change is .Some(change) && !entry.diffs.contains(file.path) {
+        return .Some(change.clone())
+    }
+    for i in entry.at.top..std.num.min(entry.at.top + page, entry.files.len()) {
+        let file = entry.files[i]
+        if file.change is .Some(change) && !entry.counts.contains(file.path) { return .Some(change.clone()) }
+    }
+    .None
+}
+
+/// Takes what the reader found out.
+pub fn Dashboard.learn(mut dashboard: Dashboard, move answer: Answer) {
+    // The reader also sends the list and what is new in the log without being asked.
+    let is_answer = match answer {
+        .Listed => dashboard.asked is .Some(.List),
+        .Logged { id, .. } => dashboard.asked == .Some(.Follow { id: id.clone() }),
+        _ => true,
+    }
+    if is_answer { dashboard.asked = .None }
+    match move answer {
+        .Listed { found, now, trouble } => {
+            dashboard.now = now
+            if trouble.is_empty() { dashboard.learn_list(move found) }
+            dashboard.trouble = trouble
+        }
+        .Reviewed { id, review, trouble, now, took, has_leftovers } => {
+            let .Some(i) = dashboard.place_of(id) else { return }
+            dashboard.entries[i].read_at = now
+            dashboard.entries[i].took = took
+            dashboard.entries[i].trouble = trouble
+            dashboard.entries[i].has_leftovers = has_leftovers
+            dashboard.entries[i].forget_outdated()
+            let .Some(fresh) = move review else { return }
+            if dashboard.entries[i].review == .Some(fresh.clone()) { return }
+            let was_read = dashboard.entries[i].review.is_some()
+            dashboard.entries[i].learn_review(move fresh)
+            dashboard.diff_rows_of = DiffRowsOf {}
+            if i != dashboard.at.chosen { return }
+            if dashboard.focus is .Diff && !dashboard.has_file() { dashboard.focus = .Files }
+            if was_read && !dashboard.shows_log && !dashboard.entries[i].is_running && dashboard.window is .None {
+                let name = project_name(dashboard.entries[i].box)
+                dashboard.note = "$name changed meanwhile. This is what it holds now."
+            }
+        }
+        .Compared { id, change, diff, is_running } => {
+            let .Some(i) = dashboard.place_of(id) else { return }
+            // The next list says that it is over, and then this diff goes again.
+            if is_running { dashboard.entries[i].is_running = true }
+            // The change may have changed again.
+            if !(dashboard.entries[i].files.any() { file => file.change is .Some(known) && known == change }) { return }
+            // The rows may be of this diff, even when another sandbox is chosen now.
+            dashboard.diff_rows_of = DiffRowsOf {}
+            let counts = FileDiff { lines: [], note: diff.note.clone(), ..diff }
+            dashboard.entries[i].counts.insert(change.path.clone(), counts)
+            let bytes: u64 = 0
+            for line in diff.lines { bytes += line.text.len() }
+            dashboard.entries[i].diffs.insert(change.path.clone(), FileDiff { bytes, ..diff })
+            dashboard.drop_long_diffs()
+        }
+        .Logged { id, news, trouble } => {
+            if id != dashboard.log.id { dashboard.log = LogView { id } }
+            dashboard.log.trouble = trouble
+            dashboard.log.add(news)
+        }
+        .Decided { wish, trouble, missing } => dashboard.learn_outcome(wish, trouble, missing),
+    }
+}
+
+pub fn Dashboard.place_of(dashboard: Dashboard, id: str) -> Option<u64> {
+    dashboard.entries.find_index() { entry => entry.box.id == id }
+}
+
+/// The chosen sandbox stays chosen. When it is gone, the one that takes its place is.
+priv fn Dashboard.learn_list(mut dashboard: Dashboard, move found: Vec<Found>) {
+    let id = if dashboard.chosen() is .Some(entry) { entry.box.id.clone() } else { "" }
+    let known: Map<str, Entry> = Map.new()
+    for entry in move std.mem.take(mut dashboard.entries) {
+        let id = entry.box.id.clone()
+        known.insert(id, entry)
+    }
+    for Found { box, is_running } in move found {
+        let entry = known.remove(box.id) ?? Entry { box: box.clone() }
+        // The command that ended may have changed anything.
+        if entry.is_running != is_running { entry.read_at = 0 }
+        // Through memory that it shares with a file, it can do so without a new time of change. So nothing that was read
+        // meanwhile counts.
+        if entry.is_running && !is_running {
+            entry.diffs = Map.new()
+            entry.counts = Map.new()
+            entry.seen = .None
+        }
+        entry.is_running = is_running
+        entry.box = box
+        dashboard.entries.push(entry)
+    }
+    let row = dashboard.at.chosen
+    if dashboard.place_of(id) is .Some(i) { row = i } else {
+        if id.is_empty() {
+            let own = sandboxes_around([entry.box.clone() for entry in dashboard.entries], dashboard.here)
+            if own.get_view(0) is .Some(newest) { row = dashboard.place_of(newest.id) ?? 0 }
+        }
+        dashboard.forget_place()
+    }
+    dashboard.at.choose(row, dashboard.entries.len(), dashboard.rows_in(.Sandboxes))
+}
+
+/// After the chosen sandbox went away.
+priv fn Dashboard.forget_place(mut dashboard: Dashboard) {
+    dashboard.focus = .Sandboxes
+    if dashboard.window is .Confirm(_) { dashboard.window = .None }
+}
+
+/// So that they are asked for again.
+priv fn Entry.forget_outdated(mut entry: Entry) {
+    for file in entry.files {
+        if !(entry.counts.get_view(file.path) is .Some(known) && known.is_outdated) { continue }
+        let _ = entry.diffs.remove(file.path)
+        let _ = entry.counts.remove(file.path)
+    }
+}
+
+/// The chosen file stays chosen, and a diff stays when its file is as it was.
+priv fn Entry.learn_review(mut entry: Entry, move review: Review) {
+    let path = entry.chosen_path()
+    let files = file_rows(review)
+    let changes: Map<str, Change> = Map.new()
+    for change in review.changes { changes.insert(change.path.clone(), change.clone()) }
+    for file in entry.files {
+        if file.change != changes.lookup(file.path) {
+            let _ = entry.diffs.remove(file.path)
+            let _ = entry.counts.remove(file.path)
+        }
+    }
+    entry.about_commits = about_commits(review, entry.box.id)
+    let hidden = review.hidden_files()
+    entry.about_hidden = if hidden.is_empty() { "" } else { about_hidden(hidden, SHORT_NAME) }
+    entry.review = .Some(review)
+    entry.files = files
+    let row = entry.files.find_index() { file => file.path == path }
+    if row.is_none() { entry.diff_top = 0 }
+    let was = entry.at.chosen
+    entry.at.chosen = std.num.min(row ?? was, entry.files.len().saturating_sub(1))
+    // It also stays in the same row of the screen, whatever comes before it now.
+    entry.at.top = (entry.at.top + entry.at.chosen).saturating_sub(was)
+}
+
+/// Keeps only the chosen diff when all of them together are long.
+priv fn Dashboard.drop_long_diffs(mut dashboard: Dashboard) {
+    let (lines, bytes): (u64, u64) = (0, 0)
+    for entry in dashboard.entries {
+        entry.diffs.for_each() { _path, diff =>
+            lines += diff.lines.len()
+            bytes += diff.bytes
+        }
+    }
+    if lines <= MOST_KEPT_LINES && bytes <= MOST_KEPT_BYTES { return }
+    for i in 0..dashboard.entries.len() {
+        let is_chosen = i == dashboard.at.chosen
+        let path = if is_chosen { dashboard.entries[i].chosen_path() } else { "" }
+        let chosen = dashboard.entries[i].diffs.remove(path)
+        dashboard.entries[i].diffs = Map.new()
+        if move chosen is .Some(diff) { dashboard.entries[i].diffs.insert(path, diff) }
+    }
+}
+
+priv fn Dashboard.learn_outcome(mut dashboard: Dashboard, wish: Wish, trouble: str, missing: str) {
+    dashboard.window = if missing.is_empty() { .None } else { .Failed { title: "The branch is made", reason: missing.clone(), top: 0 } }
+    let stays = (wish is .Accept { review, only, .. } && review.keeps_sandbox(only)) || (wish is .Branch { review, .. } && review.keeps_sandbox([]))
+    let (box, title, done) = match wish {
+        .Accept { box, review, only } => {
+            let changes = if !only.is_empty() { named(only[0]) } else { counted(review.changes.len(), "change") }
+            (box.clone(), "Not accepted", "Accepted $changes into ${project_path(box.original, dashboard.home)}")
+        }
+        .Branch { box, .. } => (box.clone(), "Not accepted", "Made the branch ${box.own_branch()} in ${project_path(box.original, dashboard.home)}"),
+        .Discard(box) => (box.clone(), "Not discarded", "Discarded the sandbox of ${project_name(box)}"),
+        _ => return,
+    }
+    if !trouble.is_empty() {
+        dashboard.window = .Failed { title, reason: trouble.clone(), top: 0 }
+        return dashboard.read_again()
+    }
+    if stays && dashboard.place_of(box.id) is .Some(i) {
+        // Its record is another one now, so the list comes first.
+        dashboard.entries[i].review = .None
+        dashboard.now = 0
+        dashboard.note = done
+        return
+    }
+    dashboard.entries.retain() { entry => entry.box.id != box.id }
+    dashboard.forget_place()
+    dashboard.at.choose(dashboard.at.chosen, dashboard.entries.len(), dashboard.rows_in(.Sandboxes))
+    dashboard.note = done
+}

@@ -1,0 +1,189 @@
+namespace purgatory
+
+/// A place that takes connections: a port of this machine, or a socket in a folder.
+@derive(Eq)
+pub enum Gate { Port(u16), Socket(str) }
+
+/// Listens at a place. The backlog holds the clients that come while others are served.
+priv fn listen_at(gate: Gate) -> std.os.Fd from {} needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+    let listener = match gate {
+        .Port(port) => std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?,
+        .Socket(path) => std.os.unix_listen(path, 128) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) },
+    }
+    errdefer std.sys.Net.close_quiet(move listener)
+    // A client can be gone again when it is accepted, and waiting for the next one would never end.
+    std.sys.Net.set_nonblocking(listener, true)?
+    listener
+}
+
+/// None when nobody listens there.
+priv fn connect_at(gate: Gate, mut waiter: Waiter) -> Option<std.os.Fd> from {}
+    needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    match gate {
+        .Port(port) => {
+            if move dial(std.sys.SocketAddr.localhost(port), mut waiter)? is .Some(server) { return .Some(server) }
+            // Some servers only listen on ::1.
+            dial(std.sys.SocketAddr.from_ip(.V6(std.sys.Ipv6Addr.LOCALHOST), port), mut waiter)?
+        }
+        .Socket(path) => {
+            let server = std.os.unix_connect_nonblocking(path) catch { std.os.Errno { .. } => return .None }
+            errdefer std.sys.Net.close_quiet(move server)
+            waiter.watch(server, .Server)?
+            .Some(server)
+        }
+    }
+}
+
+/// Passes every client of `listener` on to a place, until its task is cancelled.
+priv fn forward(listener: std.os.Fd, to: Gate) needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } {
+    // A client whose connection fails sees that by itself.
+    serve_each(.Clients(listener.borrow().raw_fd())) { client => pass_on(client, to) ?? () }
+}
+
+priv fn pass_on(client: std.os.Fd, to: Gate) needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let waiter = Waiter.new()?
+    defer waiter.close()
+    waiter.watch(client, .Client)?
+    if move connect_at(to, mut waiter)? is .Some(server) {
+        defer std.sys.Net.close_quiet(move server)
+        relay(client, server, std.bytes.Bytes.new(), mut waiter)?
+    }
+}
+
+/// How often to look for a server in the sandbox, or whether a port is free by now.
+const PORT_CHECK_MS: i64 = 50
+
+/// Passes the clients of a `port` into a sandbox for as long as a server there listens on it. Otherwise the port stays
+/// free for others.
+///
+/// Nothing out here can connect to a network in there. So the sandbox connects to `servers` while it has a server, and it
+/// always keeps one of the `lines` open, see `answer_calls`. A byte on it says that somebody calls.
+priv fn call_in(port: u16, servers: std.os.Fd, lines: std.os.Fd, blocked: std.sync.Mutex<Vec<Refusal>>)
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+{
+    serve_each(.Clients(servers.borrow().raw_fd())) { server => call_server(port, server, lines, blocked) }
+}
+
+priv fn call_server(port: u16, server: std.os.Fd, lines: std.os.Fd, blocked: std.sync.Mutex<Vec<Refusal>>)
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+{
+    let listener = loop {
+        if is_gone(server) { return }
+        match move (try listen_at(.Port(port))) {
+            .Ok(listener) => break listener,
+            .Err(_) => {
+                let _ = note_blocked(blocked, .PortTaken(port))
+                std.tasks.sleep(std.time.millis(PORT_CHECK_MS)) catch { std.tasks.Cancelled => return }
+            }
+        }
+    }
+    let visitors = Source.Visitors { listener: std.os.into_raw(move listener), server: server.borrow().raw_fd() }
+    serve_each(visitors) { client => put_through(client, lines) ?? () }
+}
+
+/// Whether the other end closed this connection. It never says anything.
+priv fn is_gone(connection: std.os.Fd) -> bool needs { std.sys.Net } {
+    let said = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(connection, mut said, 1) catch {
+        std.sys.IoError { kind, .. } => return !(kind is .WouldBlock)
+    }
+    true
+}
+
+/// The next client from outside for this server. None when the server is gone, and then the listener is, too.
+priv fn next_visitor(listener_number: i32, server_number: i32, busy: std.sync.Atomic<i64>) -> Option<std.os.Fd> from {}
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+{
+    let listener = std.os.from_raw(listener_number)
+    let server = std.os.from_raw(server_number)
+    defer { let _ = std.os.into_raw(move server) }
+    let waiter = Waiter.on(listener) catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move listener); return .None } }
+    defer waiter.close()
+    waiter.watch(server, .Server) catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move listener); return .None } }
+    // Also while nobody can be served, the port has to be free as soon as the server is gone.
+    while busy.load(.Relaxed) >= SERVED_AT_ONCE && !is_gone(server) {
+        std.tasks.sleep(std.time.millis(PORT_CHECK_MS)) catch { std.tasks.Cancelled => break }
+    }
+    while waiter.wait(.None) && !is_gone(server) {
+        if move (try std.sys.Net.accept_nonblocking(listener)) is .Ok(client) {
+            let _ = std.os.into_raw(move listener)
+            return .Some(client)
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+    .None
+}
+
+priv fn put_through(client: std.os.Fd, lines: std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    if move next_client(lines) is .Some(line) {
+        defer std.sys.Net.close_quiet(move line)
+        let waiter = Waiter.new()?
+        defer waiter.close()
+        waiter.watch(client, .Client)?
+        waiter.watch(line, .Server)?
+        let call = std.bytes.Bytes.new()
+        call.push_str(CALL)
+        relay(client, line, call, mut waiter)?
+    }
+}
+
+const CALL: str = "!"
+
+/// The other end of `call_in`, in the sandbox: it passes every call on to the server on this port.
+priv fn answer_calls(lines: Gate, port: u16) needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } {
+    serve_each(.Calls(lines.clone())) { line => pass_on(line, .Port(port)) ?? () }
+}
+
+/// Stays connected to a socket out there while a server in the sandbox listens on the port.
+priv fn tell_of_servers(outside: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.os.Libc, std.tasks.Tasks } {
+    while wait_for_server(port, true) {
+        let connection = std.os.unix_connect_nonblocking(outside) catch { std.os.Errno { .. } => return }
+        defer std.sys.Net.close_quiet(move connection)
+        if !wait_for_server(port, false) { return }
+    }
+}
+
+/// Waits until something listens on the port, or until nothing does. False when the task is cancelled.
+priv fn wait_for_server(port: u16, wanted: bool) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    while has_server(port) != wanted { std.tasks.sleep(std.time.millis(PORT_CHECK_MS)) catch { std.tasks.Cancelled => return false } }
+    true
+}
+
+/// Whether something in this network listens on the port. Connecting would tell, too, but the server would see it.
+priv fn has_server(port: u16) -> bool needs { std.sys.Fs } {
+    for list in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for line in text_at(list).lines() { if is_listening(line, port) { return true } }
+    }
+    false
+}
+
+/// A line of the kernel's list, such as `0: 0100007F:0BB8 00000000:0000 0A …`: the address of the socket and its port, the
+/// other end, and `0A` when it listens.
+priv fn is_listening(line: str, port: u16) -> bool {
+    let words = [word.clone() for word in line.split(" ") if !word.is_empty()]
+    if words.len() < 4 || words[3] != "0A" { return false }
+    let (high, low) = ((port >> 8).to_u8(), (port & 255).to_u8())
+    words[1].ends_with(":${std.text.ascii_upper_str(std.enc.hex_str([high, low]))}")
+}
+
+/// Opens a line and waits for a call. None when nobody can call any more.
+priv fn next_call(lines: Gate) -> Option<std.os.Fd> from {} needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } {
+    let waiter = Waiter.new() catch { std.sys.IoError { .. } => return .None }
+    defer waiter.close()
+    let line = move (try connect_at(lines, mut waiter)).ok() ?? return .None
+    let line = line ?? return .None
+    let call = std.bytes.Bytes.new()
+    while waiter.wait(.None) {
+        let read = std.sys.Net.recv_upto(line, mut call, 1) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock { continue }
+                0
+            }
+        }
+        if read == 0 { break }
+        return .Some(line)
+    }
+    std.sys.Net.close_quiet(move line)
+    .None
+}

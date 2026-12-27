@@ -1,0 +1,488 @@
+namespace purgatory
+
+/// What `purgatory ui` shows. Nothing here touches a file: `wish` says what the dashboard wants to know next, and `learn`
+/// takes the answer.
+pub struct Dashboard {
+    home: str
+    /// The project in whose folder the dashboard was started. Its newest sandbox is chosen first.
+    here: str = ""
+    entries: Vec<Entry> = []
+    /// The chosen sandbox.
+    at: Place = Place {}
+    focus: Pane = .Sandboxes
+    /// Whether the log of the chosen sandbox stands in the place of its changes.
+    shows_log: bool = false
+    /// Where the user was before they opened it.
+    before_log: Pane = .Sandboxes
+    log: LogView = LogView {}
+    window: Window = .None
+    /// What just happened, until the next key.
+    note: str = ""
+    /// Why the list of sandboxes can't be read.
+    trouble: str = ""
+    /// The size of the screen.
+    cols: u64 = 80
+    rows: u64 = 24
+    /// Nanoseconds since 1970, as of the last reading of the list. 0 before the first one.
+    now: i64 = 0
+    /// What the reader is busy with.
+    asked: Option<Wish> = .None
+    ground: Ground = .Unknown
+    look: Look = .Terminal
+    /// The chosen diff in rows as wide as its pane, and what they were made for.
+    diff_rows: Vec<DiffRow> = []
+    diff_rows_of: DiffRowsOf = DiffRowsOf {}
+}
+
+@derive(Eq)
+pub struct DiffRowsOf { id: str = "", path: str = "", width: u64 = 0 }
+
+/// A sandbox and what is known about it.
+pub struct Entry {
+    box: Sandbox
+    is_running: bool = false
+    review: Option<Review> = .None
+    /// The review as it was when the user last looked at its files or heard what came into it. They accept only that.
+    seen: Option<Review> = .None
+    /// The sentences of `about_commits`. The screen needs them again and again, and there can be many commits.
+    about_commits: Vec<str> = []
+    /// What only the commits hold, for the window of a branch.
+    about_hidden: str = ""
+    has_leftovers: bool = false
+    /// Why there is no review.
+    trouble: str = ""
+    /// When it was reviewed, and how long that took. 0 when that has to happen again soon.
+    read_at: i64 = 0
+    took: i64 = 0
+    /// The review as a list to choose from.
+    files: Vec<FileRow> = []
+    at: Place = Place {}
+    /// The first row of the diff on the screen.
+    diff_top: u64 = 0
+    /// By path. Long ones go again when they aren't chosen.
+    diffs: Map<str, FileDiff> = Map.new()
+    /// The same without the lines, so that the list can show it.
+    counts: Map<str, FileDiff> = Map.new()
+}
+
+@derive(Eq)
+pub struct FileRow {
+    path: str
+    change: Option<Change> = .None
+    /// Why this isn't just a change, or empty.
+    note: str = ""
+    /// The note as a sentence, where there is no diff to show.
+    about: str = ""
+    refuses: bool = false
+}
+
+@derive(Eq, Copy)
+pub enum Pane { Sandboxes, Files, Diff, Log }
+
+/// What lies over the panes and gets all the keys.
+pub enum Window {
+    None
+    Help { top: u64 }
+    /// Asks for a yes before `wish` is sent. Until then the user can't do anything else, so what they accept is what
+    /// they were shown.
+    Confirm { wish: Wish }
+    Busy { wish: Wish }
+    Failed { title: str, reason: str, top: u64 }
+}
+
+/// What is known about the terminal's background.
+@derive(Eq, Copy)
+pub enum Ground { Unknown, Told, Silent }
+
+@derive(Eq, Copy)
+pub enum Status { Unread, Unreadable, Running, Conflict, Diverged, Unchanged, OnlyCommits, Ready }
+
+/// What a key or a click means.
+@derive(Eq, Copy)
+pub enum Key {
+    Up, Down, PageUp, PageDown, Top, Bottom, Left, Right, NextPane, PreviousPane, NextFile, PreviousFile
+    Enter, Escape, Log, Accept, AcceptFile, AcceptBranch, Discard, Yes, Refresh, Help, Quit, Other
+}
+
+/// What the screen and the reader tell the dashboard.
+pub enum Message {
+    Press { key: Key }
+    ChooseSandbox { at: u64 }
+    ChooseFile { at: u64 }
+    Focus { pane: Pane }
+    Told { answer: Answer }
+}
+
+/// The chosen row of a list, and the first one on the screen.
+@derive(Eq, Copy)
+pub struct Place { pub chosen: u64 = 0, pub top: u64 = 0 }
+
+/// Chooses a row, and scrolls as little as it takes to show it.
+pub fn Place.choose(mut place: Place, row: u64, count: u64, page: u64) {
+    place.chosen = std.num.min(row, count.saturating_sub(1))
+    place.top = std.num.clamp(place.top, (place.chosen + 1).saturating_sub(page), place.chosen)
+    place.scroll_to(place.top, count, page)
+}
+
+pub fn Place.scroll_to(mut place: Place, top: u64, count: u64, page: u64) {
+    place.top = std.num.min(top, count.saturating_sub(page))
+}
+
+/// How many entries were changed, added and deleted.
+@derive(Eq, Copy)
+pub struct Total { changed: u64 = 0, added: u64 = 0, deleted: u64 = 0 }
+
+pub fn Total.of(review: Review) -> Total {
+    let total = Total {}
+    for change in review.changes {
+        match change.letter() {
+            "A" => total.added += 1,
+            "D" => total.deleted += 1,
+            _ => total.changed += 1,
+        }
+    }
+    total
+}
+
+pub fn Entry.status(entry: Entry) -> Status {
+    if entry.is_running { return .Running }
+    if !entry.trouble.is_empty() { return .Unreadable }
+    let .Some(review) = entry.review else { return .Unread }
+    if !review.clashes.is_empty() || !review.in_the_way.is_empty() { return .Conflict }
+    if review.changes.is_empty() { return if review.history.is_empty() { .Unchanged } else { .OnlyCommits } }
+    if review.conflicts.is_empty() { .Ready } else { .Diverged }
+}
+
+pub fn Entry.file(entry: Entry) -> Option<view FileRow> { entry.files.get_view(entry.at.chosen) }
+
+/// The path of the chosen file. Empty without one.
+pub fn Entry.chosen_path(entry: Entry) -> str { if entry.file() is .Some(file) { file.path.clone() } else { "" } }
+
+/// What came into the review since the user saw it. None when they never did.
+pub fn Entry.news(entry: Entry) -> Option<Vec<str>> {
+    let .Some(seen) = entry.seen else { return .None }
+    let .Some(review) = entry.review else { return .Some([]) }
+    if review == seen { return .Some([]) }
+    let changes: Map<str, Change> = Map.new()
+    for change in seen.changes { changes.insert(change.path.clone(), change.clone()) }
+    let commits = set_of(["${commit.hash} ${commit.place}" for commit in seen.history.commits])
+    let news = [change.path.clone() for change in review.changes if changes.lookup(change.path) != .Some(change.clone())]
+    for commit in review.history.commits { if !commits.contains("${commit.hash} ${commit.place}") { news.push("the commit ${commit.subject}") } }
+    .Some(news)
+}
+
+/// The diff of the chosen file, once it is made.
+pub fn Entry.diff(entry: Entry) -> Option<view FileDiff> {
+    let .Some(file) = entry.file() else { return .None }
+    entry.diffs.get_view(file.path)
+}
+
+priv fn set_of(texts: Vec<str>) -> Set<str> {
+    let set: Set<str> = Set.new()
+    for text in texts { set.insert(text.clone()) }
+    set
+}
+
+/// The changes, followed by what else the user should know about.
+priv fn file_rows(review: Review) -> Vec<FileRow> {
+    let conflicts = set_of(review.conflicts)
+    let clashes = set_of(review.clashes)
+    let rows: Vec<FileRow> = Vec.with_capacity(review.changes.len())
+    for change in review.changes {
+        let refuses = conflicts.remove(change.path)
+        rows.push(FileRow {
+            path: change.path.clone(), change: .Some(change.clone()), refuses,
+            note: if clashes.contains(change.path) { "doesn't fit your changes" } else if refuses { "changed in your project too" } else { note_of(change) },
+        })
+    }
+    for path in review.conflicts {
+        if !conflicts.contains(path) { continue }
+        let about = "This changed in your project after it was copied. The sandbox still has it as it was."
+        rows.push(FileRow { path: path.clone(), note: "changed in your project", about, refuses: true })
+    }
+    for path in review.in_the_way {
+        let about = "This is only in your project, but the sandbox no longer has the folder that it is in."
+        rows.push(FileRow { path: path.clone(), note: "only in your project", about, refuses: true })
+    }
+    for path in review.left_out {
+        let about = "This changed in the sandbox. Accept never replaces your own env files or Purgatory itself, and never copies .DS_Store, sockets and pipes."
+        rows.push(FileRow { path: path.clone(), note: "stays behind", about })
+    }
+    rows
+}
+
+pub fn Dashboard.chosen(dashboard: Dashboard) -> Option<view Entry> { dashboard.entries.get_view(dashboard.at.chosen) }
+
+/// Answers a key, a click or the reader. False when the user wants to leave.
+pub fn Dashboard.hear(mut dashboard: Dashboard, move message: Message) -> bool {
+    let is_covered = !(dashboard.window is .None)
+    match move message {
+        .Told(answer) => dashboard.learn(answer),
+        .Press(key) => return dashboard.press(key),
+        .ChooseSandbox(row) => if !is_covered {
+            dashboard.focus = .Sandboxes
+            dashboard.choose(row)
+        },
+        .ChooseFile(row) => if !is_covered {
+            dashboard.focus = .Files
+            dashboard.choose(row)
+        },
+        .Focus(pane) => if !is_covered { dashboard.focus_on(pane) },
+    }
+    true
+}
+
+pub fn Dashboard.press(mut dashboard: Dashboard, key: Key) -> bool {
+    dashboard.note = ""
+    match std.mem.replace(mut dashboard.window, .None) {
+        .None => {},
+        .Help(top) => {
+            if scrolled(key, top, KEYS.len(), dashboard.window_rows()) is .Some(moved) { dashboard.window = .Help { top: moved } }
+            return true
+        }
+        .Busy(wish) => {
+            // It can't be stopped halfway.
+            dashboard.window = .Busy { wish }
+            return true
+        }
+        .Confirm(wish) => {
+            // A discard can't be undone, so an enter out of habit isn't enough for it.
+            if key is .Yes || (key is .Enter && wish is .Accept | .Branch) { dashboard.window = .Busy { wish } }
+            return true
+        }
+        .Failed { title, reason, top } => {
+            let count = wrapped(reason, dashboard.window_width()).len()
+            if scrolled(key, top, count, dashboard.window_rows()) is .Some(moved) {
+                dashboard.window = .Failed { title, reason, top: moved }
+            }
+            return true
+        }
+    }
+    match key {
+        .Quit => return false,
+        .Help => dashboard.window = .Help { top: 0 },
+        .Refresh => dashboard.read_again(),
+        .Up => dashboard.move_up(1),
+        .Down => dashboard.move_down(1),
+        .PageUp => dashboard.move_up(dashboard.page()),
+        .PageDown => dashboard.move_down(dashboard.page()),
+        .Top => dashboard.move_up(std.u64.MAX),
+        .Bottom => dashboard.move_down(std.u64.MAX),
+        .NextFile => dashboard.move_file(true),
+        .PreviousFile => dashboard.move_file(false),
+        // On a narrow screen, the list can hide the log.
+        .Log if !dashboard.shows(.Log) => {
+            dashboard.before_log = dashboard.focus
+            dashboard.focus_on(.Log)
+        }
+        .Log | .Escape if dashboard.shows(.Log) => {
+            // Meanwhile, the pane may have become empty.
+            dashboard.focus_on(.Sandboxes)
+            dashboard.focus_on(dashboard.before_log)
+        }
+        .Enter | .Right if dashboard.shows(.Log) => dashboard.focus = .Log,
+        .Left | .NextPane | .PreviousPane if dashboard.shows(.Log) => dashboard.focus = if dashboard.focus is .Log { .Sandboxes } else { .Log },
+        .Enter | .Right => dashboard.focus_on(if dashboard.focus is .Sandboxes { .Files } else { .Diff }),
+        .Escape | .Left => dashboard.focus_on(if dashboard.focus is .Diff { .Files } else { .Sandboxes }),
+        .NextPane => dashboard.focus_on(match dashboard.focus {
+            .Sandboxes => .Files,
+            .Files if dashboard.has_file() => .Diff,
+            _ => .Sandboxes,
+        }),
+        .PreviousPane => dashboard.focus_on(match dashboard.focus {
+            .Diff => .Files,
+            .Sandboxes if dashboard.has_file() => .Diff,
+            .Sandboxes => .Files,
+            _ => .Sandboxes,
+        }),
+        .Accept => dashboard.ask_to_accept(),
+        .AcceptFile => dashboard.ask_to_accept_file(),
+        .AcceptBranch => dashboard.ask_for_branch(),
+        .Discard => dashboard.ask_to_discard(),
+        .Log | .Yes | .Other => {},
+    }
+    true
+}
+
+/// The first line that a window of `page` lines shows after this key. None when the key closes it.
+priv fn scrolled(key: Key, top: u64, count: u64, page: u64) -> Option<u64> {
+    let moved = match key {
+        .Up => top.saturating_sub(1),
+        .Down => top + 1,
+        .PageUp => top.saturating_sub(page),
+        .PageDown => top + page,
+        _ => return .None,
+    }
+    .Some(std.num.min(moved, count.saturating_sub(page)))
+}
+
+pub fn Dashboard.has_file(dashboard: Dashboard) -> bool { dashboard.chosen() is .Some(entry) && entry.file().is_some() }
+
+priv fn Dashboard.focus_on(mut dashboard: Dashboard, pane: Pane) {
+    let has_rows = match pane {
+        .Sandboxes => true,
+        .Files | .Log => !dashboard.entries.is_empty(),
+        .Diff => dashboard.has_file(),
+    }
+    if has_rows {
+        dashboard.focus = pane
+        dashboard.shows_log = pane is .Log
+    }
+}
+
+/// Chooses a row in the pane that has the focus.
+pub fn Dashboard.choose(mut dashboard: Dashboard, row: u64) {
+    let page = dashboard.page()
+    match dashboard.focus {
+        .Sandboxes => dashboard.at.choose(row, dashboard.entries.len(), page),
+        .Files => if dashboard.at.chosen < dashboard.entries.len() {
+            let chosen = dashboard.at.chosen
+            let was = dashboard.entries[chosen].at.chosen
+            dashboard.entries[chosen].at.choose(row, dashboard.entries[chosen].files.len(), page)
+            if dashboard.entries[chosen].at.chosen != was { dashboard.entries[chosen].diff_top = 0 }
+        },
+        pane => dashboard.scroll_to(pane, row),
+    }
+}
+
+/// The row that the keys move: the first one of a diff or a log, or the chosen one.
+pub fn Dashboard.row(dashboard: Dashboard) -> u64 {
+    if dashboard.focus is .Sandboxes { return dashboard.at.chosen }
+    if dashboard.focus is .Log { return dashboard.log.top }
+    let .Some(entry) = dashboard.chosen() else { return 0 }
+    if dashboard.focus is .Files { entry.at.chosen } else { entry.diff_top }
+}
+
+priv fn Dashboard.move_up(mut dashboard: Dashboard, count: u64) {
+    dashboard.choose(dashboard.row().saturating_sub(count))
+}
+
+priv fn Dashboard.move_down(mut dashboard: Dashboard, count: u64) {
+    dashboard.choose(dashboard.row().saturating_add(count))
+}
+
+/// The next or previous file, whichever pane has the focus.
+priv fn Dashboard.move_file(mut dashboard: Dashboard, is_next: bool) {
+    if dashboard.shows(.Log) || !dashboard.has_file() { return }
+    let focus = dashboard.focus
+    dashboard.focus = .Files
+    if is_next { dashboard.move_down(1) } else { dashboard.move_up(1) }
+    dashboard.focus = focus
+}
+
+/// Shows other rows of a pane. What is chosen stays chosen.
+pub fn Dashboard.scroll_to(mut dashboard: Dashboard, pane: Pane, top: u64) {
+    let page = dashboard.rows_in(pane)
+    if pane is .Sandboxes { return dashboard.at.scroll_to(top, dashboard.entries.len(), page) }
+    if pane is .Log { return dashboard.log.scroll_to(top, page) }
+    let chosen = dashboard.at.chosen
+    if chosen >= dashboard.entries.len() { return }
+    if pane is .Files {
+        return dashboard.entries[chosen].at.scroll_to(top, dashboard.entries[chosen].files.len(), page)
+    }
+    // Until a diff is made again, its place stays.
+    if dashboard.entries[chosen].diff().is_none() { return }
+    dashboard.entries[chosen].diff_top = std.num.min(top, dashboard.diff_rows.len().saturating_sub(page))
+}
+
+pub fn Dashboard.read_again(mut dashboard: Dashboard) {
+    for entry in mut dashboard.entries { entry.read_at = 0 }
+    dashboard.now = 0
+}
+
+/// Whether the files of the chosen sandbox still are as the user saw them.
+priv fn Dashboard.is_seen(dashboard: Dashboard) -> bool { dashboard.chosen() is .Some(entry) && entry.news() is .Some(news) && news.is_empty() }
+
+/// Tells what is new in the files on the screen, or `intro` when they were never there. From now on, the user knows them.
+priv fn Dashboard.tell_news(mut dashboard: Dashboard, intro: str, key: str) {
+    let entry = dashboard.at.chosen
+    let news = dashboard.entries[entry].news() ?? []
+    dashboard.entries[entry].seen = dashboard.entries[entry].review.clone()
+    let what = if news.is_empty() { intro.clone() } else { "Changed since you looked: ${few_of(news, SHORT_NAME)}." }
+    dashboard.note = "$what Press $key again to go on."
+}
+
+const ACCEPT_INTRO: str = "This is what would be accepted."
+const BRANCH_INTRO: str = "This is what a branch would get."
+
+priv fn Dashboard.ask_to_accept(mut dashboard: Dashboard) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    let .Some(review) = entry.review else { return }
+    let refusal = refusal_of(entry, review)
+    let is_empty = review.changes.is_empty()
+    let wish = Wish.Accept { box: entry.box.clone(), review: review.clone() }
+    // Nobody accepts what they haven't seen.
+    if !dashboard.shows(.Files) {
+        dashboard.focus_on(.Files)
+        if refusal.is_empty() && !is_empty { dashboard.tell_news(ACCEPT_INTRO, "a") }
+        return
+    }
+    if !refusal.is_empty() {
+        dashboard.window = .Failed { title: "Not accepted", reason: refusal, top: 0 }
+    } else if is_empty {
+        dashboard.note = if review.history.is_empty() { "There is nothing to accept. Press d to discard this sandbox." } else { "There are no files to accept. Press b to bring the commits as a branch." }
+    } else if !dashboard.is_seen() { dashboard.tell_news(ACCEPT_INTRO, "a") } else { dashboard.window = .Confirm { wish: move wish } }
+}
+
+/// About the commits, and what isn't committed.
+priv fn Dashboard.ask_for_branch(mut dashboard: Dashboard) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    let .Some(review) = entry.review else { return }
+    let wish = Wish.Branch { box: entry.box.clone(), review: review.clone() }
+    let is_empty = review.changes.is_empty() && !review.history.brings_commits()
+    let refusal = if entry.is_running { refusal_while_running(entry.box) } else { "" }
+    if !dashboard.shows(.Files) {
+        dashboard.focus_on(.Files)
+        if refusal.is_empty() && !is_empty { dashboard.tell_news(BRANCH_INTRO, "b") }
+        return
+    }
+    if !refusal.is_empty() {
+        dashboard.window = .Failed { title: "Not accepted", reason: refusal, top: 0 }
+    } else if is_empty {
+        dashboard.note = "There is nothing that a branch could take."
+    } else if !dashboard.is_seen() { dashboard.tell_news(BRANCH_INTRO, "b") } else { dashboard.window = .Confirm { wish: move wish } }
+}
+
+/// About the chosen file or folder alone.
+priv fn Dashboard.ask_to_accept_file(mut dashboard: Dashboard) {
+    if !(dashboard.focus is .Files | .Diff) {
+        dashboard.focus_on(.Files)
+        dashboard.note = "Choose a change, then press f to accept only that one."
+        return
+    }
+    let .Some(entry) = dashboard.chosen() else { return }
+    let .Some(review) = entry.review else { return }
+    let .Some(file) = entry.file() else { return }
+    if file.change.is_none() {
+        dashboard.note = "There is no change here that you can accept."
+        return
+    }
+    let only: Vec<str> = [file.path.clone()]
+    let refusal = refusal_of(entry, review.only(only))
+    let wish = Wish.Accept { box: entry.box.clone(), review: review.clone(), only }
+    if !refusal.is_empty() {
+        dashboard.window = .Failed { title: "Not accepted", reason: refusal, top: 0 }
+    } else if !dashboard.is_seen() { dashboard.tell_news(ACCEPT_INTRO, "f") } else { dashboard.window = .Confirm { wish: move wish } }
+}
+
+/// Why accept would refuse, as far as that is known without asking it. Empty when it wouldn't.
+priv fn refusal_of(entry: Entry, review: Review) -> str {
+    if entry.is_running { return refusal_while_running(entry.box) }
+    if !review.clashes.is_empty() { return Error.BothChanged { copy: entry.box.project(), paths: review.clashes.clone() }.trouble().text() }
+    if !review.in_the_way.is_empty() { return Error.InTheWay(review.in_the_way.clone()).trouble().text() }
+    ""
+}
+
+priv fn refusal_while_running(box: Sandbox) -> str {
+    Error.StillRunning(box.id.clone()).trouble().text()
+}
+
+priv fn Dashboard.ask_to_discard(mut dashboard: Dashboard) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    if entry.is_running {
+        dashboard.window = .Failed { title: "Not discarded", reason: refusal_while_running(entry.box), top: 0 }
+    } else {
+        let wish = Wish.Discard { box: entry.box.clone() }
+        dashboard.window = .Confirm { wish: move wish }
+    }
+}

@@ -1,0 +1,64 @@
+{
+  "name": "@ueberbrot/purgatory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs commands and coding agents in a sandbox, on a copy of your project.",
+  "homepage": "https://github.com/ueberBrot/purgatory#readme",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ueberBrot/purgatory.git",
+    "directory": "packages/purgatory"
+  },
+  "bin": {
+    "purgatory": "./dist/command.js"
+  },
+  "files": [
+    "LICENSE",
+    "NOTICE",
+    "licenses",
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./pi-durable": {
+      "types": "./dist/pi-durable.d.ts",
+      "default": "./dist/pi-durable.js"
+    },
+    "./tanstack-ai": {
+      "types": "./dist/tanstack-ai.d.ts",
+      "default": "./dist/tanstack-ai.js"
+    }
+  },
+  "scripts": {
+    "build": "vp pack"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-env": "^1.11.0",
+    "@tanstack/ai": "^1.15.0",
+    "@tanstack/ai-sandbox": "^1.7.3"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-env": {
+      "optional": true
+    },
+    "@tanstack/ai": {
+      "optional": true
+    },
+    "@tanstack/ai-sandbox": {
+      "optional": true
+    }
+  },
+  "optionalDependencies": {
+    "@ueberbrot/purgatory-darwin-arm64": "0.1.0",
+    "@ueberbrot/purgatory-linux-arm64": "0.1.0",
+    "@ueberbrot/purgatory-linux-x64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,20 @@
+---
+import { art } from "./art.ts";
+
+const { entry } = Astro.locals.starlightRoute;
+const { image, wide } = art.get(entry.id) ?? {};
+---
+
+<div class:list={["title", { wide }]}>
+  <h1 id="_top">{entry.data.title}</h1>
+  {image && (
+    <img
+      src={image.src}
+      alt=""
+      width={image.width}
+      height={image.height}
+      decoding="sync"
+      fetchpriority="high"
+    />
+  )}
+</div>

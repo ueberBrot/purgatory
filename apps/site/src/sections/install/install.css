@@ -1,0 +1,20 @@
+#install {
+  display: grid;
+  grid-template-columns: minmax(0, 24rem) minmax(0, 44rem);
+  gap: var(--s5) var(--gap-columns);
+  justify-content: space-between;
+}
+#install .press {
+  margin-top: var(--s5);
+}
+#install .tabs {
+  margin-top: 0;
+}
+#install .code {
+  margin-top: var(--s4);
+}
+@media (width < 74rem) {
+  #install {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

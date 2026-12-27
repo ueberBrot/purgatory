@@ -1,0 +1,37 @@
+---
+import type { FileId } from "../../webshop.ts";
+
+interface Roof {
+  height: number;
+  id: FileId;
+  src: string;
+  width: number;
+  x: number;
+  y: number;
+}
+
+interface Props {
+  changed: Roof[];
+  sky: number;
+  src: string;
+}
+
+const HALF = 2;
+
+const { changed, sky, src } = Astro.props;
+---
+
+<g transform={`translate(0 ${sky})`}>
+  <image href={src} width="1000" height="440"></image>
+  {changed.map((roof) => (
+    <image
+      class="kept"
+      data-roof={roof.id}
+      href={roof.src}
+      x={roof.x / HALF}
+      y={roof.y / HALF}
+      width={roof.width / HALF}
+      height={roof.height / HALF}
+    />
+  ))}
+</g>

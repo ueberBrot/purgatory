@@ -1,0 +1,90 @@
+namespace purgatory
+
+/// A login that ends sooner than this is no use to a command.
+const SHORTEST_LOGIN_SECONDS: i64 = 300
+
+/// What Purgatory passes on from `~/.codex/auth.json`. An API key in it stays behind.
+@derive(std.Json)
+priv struct CodexLogin {
+    auth_mode: Option<str>
+    tokens: CodexTokens
+    @std.Json(default: true)
+    last_refresh: str
+}
+
+@derive(std.Json)
+priv struct CodexTokens {
+    id_token: str
+    access_token: str
+    refresh_token: str
+    account_id: Option<str>
+}
+
+@derive(std.Json, Copy)
+priv struct TokenClaims { exp: i64 }
+
+/// The login that a command may borrow, as the text of a login file. It can't be renewed: a renewal in the sandbox would
+/// end the user's own login, and a token that can renew itself is worth more to a thief.
+priv fn lendable_login(text: str, now: std.time.Timestamp) -> str fails { Error } {
+    let login: CodexLogin = std.json.decode(text) catch { std.json.Bad { .. } => fail .NoCodexLogin }
+    let expiry = token_expiry(login.tokens.access_token) ?? fail .NoCodexLogin
+    if expiry < now.ns / 1_000_000_000 + SHORTEST_LOGIN_SECONDS { fail .CodexLoginExpired }
+    login.tokens.refresh_token = ""
+    login.last_refresh = std.time.format_rfc3339(now)
+    std.json.encode(login)
+}
+
+/// When a JSON Web Token ends, in seconds since 1970.
+priv fn token_expiry(token: str) -> Option<i64> {
+    let claims = token.split(".").get_cloned(1)?
+    let decoded = (try std.enc.base64_decode_vec(claims, .UrlNoPad)).ok()?
+    let claims: TokenClaims = (try std.json.decode_bytes<TokenClaims>(decoded)).ok()?
+    .Some(claims.exp)
+}
+
+/// Codex can't start its own sandbox inside of this one, and not the server that all its windows share, because no command
+/// can run `ps`. A login shell would sort PATH anew, and find other programs than the user does. Updates and plugins come
+/// from so many hosts that nobody would read the list of what was blocked.
+const CODEX_SETTINGS: str = """
+    sandbox_mode = "danger-full-access"
+    allow_login_shell = false
+    check_for_update_on_startup = false
+    analytics.enabled = false
+    features.daemon_auto_start = false
+    features.plugins = false
+
+    """
+
+/// Several commands can begin at once, so each has files of its own until they are whole. Settings that are there stay.
+const PUT_LOGIN: str = """
+    umask 077
+    put() { new=$$(mktemp "$$HOME/.codex/.lent-login.XXXXXX") && cat > "$$new" && mv -f "$$new" "$$HOME/.codex/$$1"; }
+    mkdir -p "$$HOME/.codex" && put auth.json || exit
+    [ -e "$$HOME/.codex/config.toml" ] || printf %s "$$1" | put config.toml
+    """
+
+/// Gives the commands in the sandbox the user's Codex login, until the last one ends.
+priv fn lend_codex_login(box: Sandbox, home: str)
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError }
+{
+    let text = std.sys.Fs.read_text("$home/.codex/auth.json") catch { _ => fail .NoCodexLogin }
+    let login = lendable_login(text, std.sys.Clock.wall())?
+    std.sys.write_text(box.lent(), "")?
+    if output_in_sandbox(script_call(box, home, PUT_LOGIN, [CODEX_SETTINGS])?, login)?.is_none() { fail .NoCodexLogin }
+}
+
+/// Takes the login back, unless a command that may need it still runs.
+priv fn take_back_login(box: Sandbox, home: str)
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError }
+{
+    if !std.sys.Fs.exists(box.lent())? { return }
+    let lock = hold_sandbox(box, .ExclusiveNonBlocking) catch { Error.StillRunning(_) => return, _ => ? }
+    defer std.sys.Fs.close_quiet(move lock)
+    // Another command may have done it, and let go of the sandbox just now.
+    if !std.sys.Fs.exists(box.lent())? { return }
+    let script = "rm -rf \"$$HOME/.codex/auth.json\" \"$$HOME\"/.codex/.lent-login.*"
+    if output_in_sandbox(script_call(box, home, script)?, "")?.is_some() { std.sys.Fs.remove(box.lent())? }
+}
+
+/// Exists while a login is in the sandbox. No command can write it.
+priv fn Sandbox.lent(box: Sandbox) -> str { "${box.root}/lent-login" }

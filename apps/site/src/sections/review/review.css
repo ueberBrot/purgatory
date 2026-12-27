@@ -1,0 +1,221 @@
+.view {
+  max-width: 68rem;
+  margin: var(--s5) auto 0;
+}
+.bench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: var(--s6) var(--gap-columns);
+  align-items: start;
+  margin-top: var(--s7);
+}
+.added {
+  color: var(--add);
+}
+.removed {
+  color: var(--red-text);
+}
+.binary {
+  color: var(--bone-dim);
+}
+
+.pick {
+  container-type: inline-size;
+}
+.changes {
+  --row: 2.9rem;
+  --number: 4.6rem;
+  width: 100%;
+  border-collapse: collapse;
+}
+.changes tbody tr {
+  position: relative;
+}
+.changes :is(th, td) {
+  height: var(--row);
+  padding: 0;
+  text-align: left;
+  font-weight: 400;
+  border-bottom: var(--rule);
+}
+.changes thead th {
+  color: var(--bone-dim);
+  border-bottom: var(--rule-strong);
+}
+.changes :is(th, td):nth-child(1) {
+  width: 4rem;
+  padding-left: 0.6rem;
+}
+.changes :is(th, td):nth-child(n + 3) {
+  width: var(--number);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.changes :is(th, td):nth-child(4) {
+  width: 5.6rem;
+  padding-right: 0.6rem;
+}
+.changes button {
+  display: grid;
+  grid-template-columns: 2.1rem minmax(0, 1fr);
+  align-items: center;
+  width: 100%;
+  min-height: var(--row);
+}
+.changes button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.changes button:focus-visible {
+  outline: none;
+}
+.changes button:focus-visible::after {
+  outline: 2px solid var(--bone);
+  outline-offset: -2px;
+}
+.changes button span:last-child {
+  overflow-wrap: anywhere;
+}
+
+/* the box to tick */
+.changes label {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center start;
+  min-height: var(--tap);
+  cursor: pointer;
+}
+.changes input {
+  appearance: none;
+  position: relative;
+  width: 1.3rem;
+  height: 1.3rem;
+  margin: 0;
+  border-radius: 0.25rem;
+  background: var(--ground-raised);
+  box-shadow: inset 0 0 0 1px var(--bone-faint);
+  cursor: pointer;
+  transition:
+    background-color var(--fast) ease,
+    transform var(--fast) var(--ease-out);
+}
+.changes input:active {
+  transform: scale(0.9);
+}
+.changes input::after {
+  content: "";
+  position: absolute;
+  left: 0.43rem;
+  top: 0.2rem;
+  width: 0.42rem;
+  height: 0.75rem;
+  border: solid var(--ground);
+  border-width: 0 0.16rem 0.16rem 0;
+  rotate: 42deg;
+  opacity: 0;
+  scale: 0.7;
+  transition:
+    opacity 80ms linear,
+    scale var(--fast) var(--ease-out);
+}
+.changes input:checked {
+  background: var(--bone);
+  box-shadow: none;
+}
+.changes input:checked::after {
+  opacity: 1;
+  scale: 1;
+}
+
+.command {
+  min-height: 6.4rem;
+  margin-top: var(--s5);
+}
+.command code {
+  display: block;
+  padding: 0.8rem 1.1rem;
+  border-radius: var(--round);
+  background: var(--ground-raised);
+  box-shadow: var(--edge-stone);
+  overflow-wrap: anywhere;
+}
+.command small {
+  display: block;
+  margin-top: var(--s2);
+  font-size: var(--size-small);
+  color: var(--bone-dim);
+}
+.part .more {
+  margin-top: var(--s6);
+}
+
+@media (width < 68rem) {
+  .bench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (width < 48rem) {
+  .changes {
+    font-size: var(--size-small);
+  }
+  .changes :is(th, td):nth-child(1) {
+    width: 3.3rem;
+    padding-left: 0.6rem;
+  }
+  .changes :is(th, td):nth-child(4) {
+    width: 4.8rem;
+    padding-right: 0.4rem;
+  }
+}
+
+/* without scripts, the names are only names */
+:root:not(.js) .changes button {
+  pointer-events: none;
+}
+
+/* too narrow for four columns: signs take the place of the two heads */
+@container (width < 21rem) {
+  .changes,
+  .changes :is(thead, tbody) {
+    display: block;
+  }
+  .changes tr {
+    display: grid;
+    grid-template-columns: 2.9rem minmax(0, 1fr) auto auto;
+    align-items: center;
+    column-gap: var(--s2);
+    border-bottom: var(--rule);
+  }
+  .changes tr > :is(th, td):nth-child(n) {
+    width: auto;
+    height: auto;
+    border: 0;
+  }
+  .changes thead th:nth-child(n + 3) {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .changes .added span::before {
+    content: "+";
+  }
+  .changes .removed span:not(.binary)::before {
+    content: "\2212";
+  }
+}
+@container (width < 14rem) {
+  .changes tr {
+    grid-template-columns: 2.9rem auto minmax(0, 1fr);
+  }
+  .changes th:nth-child(2) {
+    grid-column: 2 / -1;
+  }
+  .changes .added {
+    grid-column: 2;
+  }
+  .changes .removed {
+    grid-column: 3;
+    justify-self: start;
+  }
+}

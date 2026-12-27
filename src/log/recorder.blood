@@ -1,0 +1,141 @@
+namespace purgatory
+
+/// Output is logged in pieces of about this size, or after this time. On macOS, smaller ones take several times as long. Of a
+/// bigger one, which can be six times as long in JSON, the dashboard would read only a part: see `NEWEST_LOG`.
+const LOGGED_AT_ONCE: u64 = 131_072
+const LONGEST_UNLOGGED_NS: u64 = 500_000_000
+/// A log that is this long takes no more output. A command that never stops writing must not fill the disk.
+const LONGEST_LOG: u64 = 1_000_000_000
+
+/// Logs one command. A log that can't be written never stops the command, but its user hears of it.
+pub struct Recorder {
+    box: Sandbox
+    /// Whether Purgatory has to pass on what the command writes, instead of giving it its own output.
+    pub logs_output: bool
+    run: str
+    began: u64
+    /// What the command wrote last, and where. Not in the log yet.
+    waiting: std.bytes.Bytes
+    stream: OutputStream = .Stdout
+    waits_since: u64 = 0
+    /// The beginning of a letter that another stream has yet to finish.
+    begun: std.bytes.Bytes
+    begun_by: OutputStream = .Stderr
+    log: OpenLog = OpenLog {}
+    /// How much output isn't in the log, because the log is too long.
+    left_out: u64 = 0
+    /// Why nothing gets into the log any more.
+    pub problem: Option<Error> = .None
+    /// How the command ended, see `Outcome`.
+    pub is_stopped: bool = false
+    pub has_leftovers: bool = false
+    /// The first process of the command.
+    pub leader: i32 = 0
+}
+
+/// The status of a command that Purgatory ended because of this signal.
+pub fn Recorder.stopped_by(mut recorder: Recorder, signal: std.sys.Signal) -> u8 {
+    recorder.is_stopped = true
+    stopped_by(signal)
+}
+
+/// Begins with the command itself.
+pub fn Recorder.new(box: Sandbox, launch: Launch) -> Recorder needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let recorder = Recorder { box: box.clone(), logs_output: box.log.is_on && box.log.output && launch.logs_output, run: random_id()?, began: std.sys.Clock.now(), waiting: std.bytes.Bytes.new(), begun: std.bytes.Bytes.new() }
+    recorder.add(.Started {
+        command: launch.command.clone(),
+        cwd: launch.cwd.clone(),
+        allow: [rule.text() for rule in launch.allow],
+        listen: launch.listen.clone(),
+        env: [split_value(entry).0.clone() for entry in launch.env],
+    })
+    recorder
+}
+
+/// Takes what the command wrote.
+pub fn Recorder.take(mut recorder: Recorder, stream: OutputStream, written: [u8]) needs { std.sys.Clock, std.sys.Fs } {
+    if written.is_empty() || !recorder.logs_output { return }
+    if stream != recorder.stream { recorder.change_stream() }
+    if recorder.waiting.is_empty() { recorder.waits_since = std.sys.Clock.now() }
+    recorder.stream = stream
+    recorder.waiting.push_bytes(written)
+    if recorder.waiting.len() >= LOGGED_AT_ONCE { recorder.log_waiting(cut_letter(recorder.waiting)) }
+}
+
+/// Logs what has waited long enough. A command that is quiet for a while shouldn't keep its last words from the log.
+pub fn Recorder.keep_up(mut recorder: Recorder) needs { std.sys.Clock, std.sys.Fs } {
+    if recorder.waiting.is_empty() || std.sys.Clock.now() - recorder.waits_since < LONGEST_UNLOGGED_NS { return }
+    let cut = cut_letter(recorder.waiting)
+    if cut < recorder.waiting.len() { recorder.log_waiting(cut) }
+}
+
+pub fn Recorder.end(mut recorder: Recorder, status: u8, blocked: Vec<Refusal>) needs { std.sys.Clock, std.sys.Fs } {
+    for _ in 0..2 {
+        recorder.change_stream()
+        recorder.log_waiting(0)
+    }
+    let (hosts, not_public): (Vec<str>, Vec<str>) = ([], [])
+    for refusal in blocked {
+        if refusal is .NotPublic(host) { not_public.push(host.clone()) }
+        if refusal.host() is .Some(host) { hosts.push(host) }
+    }
+    recorder.add(.Ended { status, ms: (std.sys.Clock.now() - recorder.began) / 1_000_000, blocked: hosts, not_public, more_blocked: if blocked.contains(.More) { .Some(true) } else { .None }, left_out: if recorder.left_out > 0 { .Some(recorder.left_out) } else { .None } })
+    recorder.log.close()
+}
+
+/// Goes on with the other stream. A letter that isn't whole yet waits until this one goes on.
+priv fn Recorder.change_stream(mut recorder: Recorder) needs { std.sys.Clock, std.sys.Fs } {
+    recorder.log_waiting(cut_letter(recorder.waiting))
+    std.mem.swap(mut recorder.waiting, mut recorder.begun)
+    std.mem.swap(mut recorder.stream, mut recorder.begun_by)
+}
+
+/// Logs all but the last `keep` bytes.
+priv fn Recorder.log_waiting(mut recorder: Recorder, keep: u64) needs { std.sys.Clock, std.sys.Fs } {
+    let count = recorder.waiting.len() - keep
+    if count == 0 { return }
+    if recorder.log.end >= LONGEST_LOG {
+        recorder.left_out += count
+        recorder.waiting.consume(count)
+        return
+    }
+    let text = std.text.from_utf8_lossy(recorder.waiting.view_of()[0..count])
+    recorder.waiting.consume(count)
+    recorder.waits_since = std.sys.Clock.now()
+    recorder.add(.Output { stream: recorder.stream, text })
+}
+
+priv fn Recorder.add(mut recorder: Recorder, event: LogEvent) needs { std.sys.Clock, std.sys.Fs } {
+    if recorder.problem.is_some() { return }
+    recorder.problem = recorder.log.note(recorder.box, event, recorder.run)
+}
+
+/// How many bytes at the end begin a letter whose rest is still to come.
+priv fn cut_letter(bytes: [u8]) -> u64 {
+    for back in 1u64..std.num.min(3u64, bytes.len()) + 1 {
+        let byte = bytes[bytes.len() - back]
+        if byte < 0x80 { return 0 }
+        if byte >= 0xC0 {
+            let length: u64 = if byte >= 0xF0 { 4 } else if byte >= 0xE0 { 3 } else { 2 }
+            return if length > back { back } else { 0 }
+        }
+    }
+    0
+}
+
+/// Logs that something happened to the sandbox. Answers why it can't.
+priv fn log_event(box: Sandbox, event: LogEvent, run: str = "") -> Option<Error> needs { std.sys.Clock, std.sys.Fs } {
+    let log = OpenLog {}
+    defer log.close()
+    log.note(box, event, run)
+}
+
+priv fn OpenLog.note(mut log: OpenLog, box: Sandbox, event: LogEvent, run: str) -> Option<Error> needs { std.sys.Clock, std.sys.Fs } {
+    let of = LogOrigin { time: log_time(std.sys.Clock.wall()), sandbox: box.id.clone(), run: run.clone() }
+    try {
+        log.append(box, LogEntry { of, event: event.clone() })?
+        .None
+    } catch {
+        std.sys.IoError { kind, path } => .Some(.BadLog { path, reason: kind.message() })
+    }
+}

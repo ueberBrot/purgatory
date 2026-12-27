@@ -1,0 +1,356 @@
+namespace purgatory
+
+const VERSION: str = "0.1.0"
+/// The status that shells use when there is no such program.
+const NO_PROGRAM: u8 = 127
+
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
+    let args = std.os.args()
+    try { provide { Machine } { if args.get_cloned(0) == .Some(INSIDE) { run_inside(args)? } else if args.get_cloned(0) == .Some(AS_SSH) { run_as_ssh(args)? } else { answer(parse_request(args)?)? } } } catch {
+        Misuse { trouble } => failed(trouble),
+        Error.NoProgram(name) => {
+            let _ = failed(Error.NoProgram(name).trouble())
+            NO_PROGRAM
+        }
+        Error.Stopped(status) => {
+            let _ = failed(Error.Stopped(status).trouble())
+            status
+        }
+        std.sys.IoError { kind, path } => failed(system_trouble(kind, path))
+        e => failed(e.trouble())
+    }
+}
+
+priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.IoError } {
+    match request {
+        .Help(command) => { std.sys.Stdio.write_out(drawn_help(command ?? "", ink_for(1), output_cols()))?; return 0 }
+        .Guide => { print_line(GUIDE)?; return 0 }
+        .Version => { print_line(name_and_version(ink_for(1)))?; return 0 }
+        .Mcp(server) => {
+            if std.sys.Stdio.is_tty(0) { return failed(trouble_of("An agent starts this server by itself.", "Connect an agent: purgatory mcp add claude, codex or pi")) }
+            serve_mcp(server)?
+            return 0
+        }
+        .McpAdd { agents, server } => return set_up_agents(agents, server)?,
+        .McpRemove(agents) => {
+            for client in agents {
+                let was_there = remove_from_agent(client)?
+                say(if was_there { "${client.title()} no longer uses Purgatory." } else { "${client.title()} didn't use Purgatory." })
+            }
+            return 0
+        }
+        .McpConfig(server) => {
+            print_line(mcp_settings(own_path()?, with_whole_path(server)?))?
+            let hint = if server.project.is_some() { "" } else { " If it doesn't start the server in the project, add --project FOLDER." }
+            say("Paste this into the agent's MCP settings.$hint")
+            return 0
+        }
+        _ => {}
+    }
+    let home = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? return failed(trouble_of("The variable HOME is not set.", "Set it to your home folder: export HOME=${if is_linux() { "/home" } else { "/Users" }}/YOU")))?
+    // On Linux, a signal goes to any thread that doesn't hold it back, and a thread learns that from the one that starts it.
+    // So this comes before there are others.
+    let held = Vec.new_linear<std.sys.SignalWatcher>()
+    defer Vec.drain_with(move held) { move watcher => let _ = try watcher.close() }
+    if is_linux() && request is .Run | .Exec { held.push_linear(watch_stops()?) }
+    match request {
+        .Upgrade => upgrade_and_report()?,
+        .Uninstall(purge) => uninstall_and_report(home, purge)?,
+        .Run { launch, accept, log } => {
+            let box = new_sandbox(home, log)?
+            say("Sandbox ${box.id} is a copy of ${named(box.original)}")
+            let outcome = run_and_report(box, home, launch, mut held) catch {
+                e => {
+                    // Mostly the command didn't even start, and then nobody needs the copy.
+                    if !((try has_changes(box)).ok() ?? true) {
+                        discard_and_log(box)?
+                        say("Discarded sandbox ${box.id}, because the command didn't run.")
+                    }
+                    fail e
+                }
+            }
+            let hurry = outcome.is_stopped
+            if accept && outcome.status == 0 && !outcome.has_leftovers { return accept_and_report(box, home, [], false, .None)? }
+            if accept { say("Accepted nothing, because ${if outcome.status == 0 { "the command still runs" } else { "the command failed" }}.", hurry) }
+            // The status of the command counts, even if a review isn't possible.
+            say_what_changed(box, home, hurry) catch { std.sys.IoError { kind, path } => say_trouble(system_trouble(kind, path), false, hurry) }
+            return outcome.status
+        }
+        .Exec { id, launch } => return run_and_report(find_sandbox(home, ".", .Some(id.clone()))?, home, launch, mut held)?.status,
+        .Create { json, log } => {
+            let box = new_sandbox(home, log)?
+            print_line(if json { json_line(box.described()) } else { box.id })?
+        }
+        .List { json } => {
+            let boxes = list_sandboxes(home)?
+            let now = std.sys.Clock.wall()
+            let ink = ink_for(1)
+            for box in boxes {
+                print_line(if json { json_line(box.described()) } else { "${ink.paint(STRONG, box.id)}  ${ink.paint(QUIET, padded(age_of(box.copy_began, now.ns), 10))}  ${named(box.original)}" })?
+            }
+            if boxes.is_empty() && !json { say("No sandboxes. 'purgatory run' makes one.") }
+        }
+        .Config => {
+            let purgatory = purgatory_folder(home)?
+            let config = read_config(purgatory)?
+            let file = config_file(purgatory)?
+            say(if file is .Some(path) { "Your settings, from ${named(path)}:" } else { "These are the defaults. To change them, make a settings file: purgatory config init" })
+            print_line(shown_config(config))?
+        }
+        .MakeConfig { json } => say("Made ${named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
+        .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
+        .Diff { id, paths, only_list, format } => print_diff(find_sandbox(home, ".", id)?, home, paths, only_list, format)?,
+        .Accept { id, paths, merge, digest } => return accept_and_report(sandbox_to_accept(home, ".", id)?, home, paths, merge, digest)?,
+        .AcceptIntoBranch { id, branch, digest } => branch_and_report(find_sandbox(home, ".", id)?, home, branch, digest)?,
+        .Discard { ids } => {
+            let wanted: Vec<Option<str>> = [.Some(id.clone()) for id in ids]
+            if wanted.is_empty() { wanted.push(.None) }
+            // A wrong id stops this before anything is gone.
+            let boxes: Vec<Sandbox> = []
+            for id in wanted {
+                let box = find_sandbox(home, ".", id)?
+                if !boxes.contains(box) { boxes.push(box) }
+            }
+            for box in boxes {
+                // Whatever is wrong with the history, the sandbox can go.
+                let commits = if (try history_of(box, home)).ok() is .Some(history) { history.commits.clone() } else { [] }
+                discard_and_log(box)?
+                let lost = if commits.is_empty() { "" } else { ", with ${counted(commits.len(), "commit")}: ${few_of([commit.subject.clone() for commit in commits])}" }
+                say("Discarded sandbox ${box.id}$lost.")
+            }
+        }
+        .Ui(look) => {
+            let name = std.sys.Env.var("PURGATORY_THEME") ?? ""
+            let usual = if name.is_empty() { Look.Terminal } else { look_named(name) ?? {
+                let unknown = unknown_look(name).trouble
+                return failed(trouble_of("PURGATORY_THEME: ${unknown.problem}", unknown.fix))
+            } }
+            show_dashboard(home, look ?? usual)?
+        }
+        _ => {}
+    }
+    0
+}
+
+priv fn upgrade_and_report() needs { Machine } fails { Error, std.sys.IoError } {
+    let path = std.sys.Fs.resolve(own_path()?)?
+    let origin = install_origin(path)
+    if origin.upgrading() is .Some(command) { say("Running: ${shell_line(command)}") }
+    upgrade(path, origin)?
+    // The install script says by itself what it did.
+    if origin is .File { return }
+    let now = std.sys.Process.run_status(std.sys.Command { args: ["--version"], ..std.sys.command(path) })?.stdout
+    let version = now[now.rfind(" ") ?? 0..now.len()].trim()
+    say(if version == VERSION { "Purgatory $VERSION is the latest version." } else { "Upgraded Purgatory from $VERSION to $version." })
+}
+
+/// The program goes last, so that this can run again when something else goes wrong.
+priv fn uninstall_and_report(home: str, purge: bool) needs { Machine } fails { Error, std.sys.IoError } {
+    let path = std.sys.Fs.resolve(own_path()?)?
+    let origin = install_origin(path)
+    if origin is .Package { fail .NotForAll { path, doing: "Remove" } }
+    let has_data = is_there("$home/.purgatory")
+    if has_data && purge {
+        let count = list_sandboxes(home)?.len()
+        delete_everything(home)?
+        say("Deleted ${if count == 1 { "1 sandbox" } else { "$count sandboxes" }}, the logs and the settings.")
+    }
+    for client in [McpClient.Claude, McpClient.Codex, McpClient.Pi] {
+        let was_there = remove_from_agent(client) catch {
+            Error.AgentMissing { .. } => false,
+            Error.AgentFailed { title, output } => { say_trouble(Error.AgentFailed { title, output }.trouble(), false); false }
+            _ => ?,
+        }
+        if was_there { say("${client.title()} no longer uses Purgatory.") }
+    }
+    if origin.removing() is .Some(command) {
+        say("Running: ${shell_line(command)}")
+        run_in_view(command)?
+    } else { std.sys.Fs.remove(path)? }
+    say("Removed Purgatory $VERSION from ${named(path)}.")
+    if has_data && !purge { say("Your sandboxes, logs and settings are still in ~/.purgatory. If you don't need them: rm -rf ~/.purgatory") }
+}
+
+/// Makes a sandbox of the current folder, and begins its log.
+priv fn new_sandbox(home: str, log: LogWish) -> Sandbox needs { Machine } fails { Error, std.sys.IoError } {
+    let purgatory = purgatory_folder(home)?
+    let config = read_config(purgatory)?
+    let signals = watch_stops()?
+    defer signals.close()?
+    let box = create_sandbox(".", home, config.log_settings(log))?
+    // The next one tries again.
+    delete_unfinished(purgatory) ?? ()
+    say_problem(log_event(box, .Created { project: box.original.clone() }))
+    delete_old_logs(purgatory, config.log_days) catch {
+        std.sys.IoError { kind, path } => say_problem(.Some(.BadLog { path, reason: kind.message() }))
+    }
+    if std.sys.Signals.try_recv(signals)? is .Some(signal) {
+        discard_and_log(box)?
+        fail .Stopped(stopped_by(signal))
+    }
+    box
+}
+
+priv fn discard_and_log(box: Sandbox) needs { Machine } fails { Error, std.sys.IoError } {
+    discard_sandbox(box)?
+    say_problem(log_event(box, .Discarded))
+}
+
+/// Whatever is wrong with the log, the sandbox works without it.
+priv fn say_problem(problem: Option<Error>, hurry: bool = false) needs { std.os.Libc, std.sys.Env, std.sys.Stdio } { if problem is .Some(why) { say_trouble(why.trouble(), false, hurry) } }
+
+priv fn set_up_agents(agents: Vec<McpClient>, server: ServerOptions) -> u8 needs { Machine } fails { Error, std.sys.IoError } {
+    let wanted = with_whole_path(server)?
+    for client in agents {
+        add_to_agent(client, wanted)?
+        let example = if server.read_only { "Review the changes in the Purgatory sandbox." } else { "Run the tests in a Purgatory sandbox." }
+        say("${client.title()} can use Purgatory now. Restart it, then ask for example: $example")
+    }
+    if server.launch.is_empty() && !server.read_only { say("No host is allowed yet. To allow some, run this again with options such as --allow npm.") }
+    0
+}
+
+/// The agent starts the server somewhere else, so a relative path would lead to another folder there.
+priv fn with_whole_path(server: ServerOptions) -> ServerOptions needs { std.sys.Fs } fails { Error } {
+    let .Some(folder) = server.project else { return server.clone() }
+    let whole = real_folder(folder) ?? fail .NotAFolder(folder.clone())
+    ServerOptions { project: .Some(whole), ..server.clone() }
+}
+
+/// Until the command has ended, `held` keeps the signals for it. From then on, a signal ends Purgatory like any other program.
+priv fn run_and_report(box: Sandbox, home: str, launch: Launch, mut held: Vec<std.sys.SignalWatcher>) -> Outcome needs { Machine } fails { Error, std.sys.IoError } {
+    let is_interactive = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2)
+    for entry in launch.env {
+        if !entry.contains("=") && std.sys.Env.var(entry).is_none() {
+            say_trouble(trouble_of("--env $entry does nothing, because $entry isn't set here.", "Set it first, or give the value: --env $entry=VALUE"), false)
+        }
+    }
+    if launch.ssh.is_some() && box.ssh_remotes()?.0.is_empty() {
+        say_trouble(trouble_of("--auth ssh does nothing, because the project has no remote with SSH.", "See them with 'git remote -v'. To change one: git remote set-url origin git@example.com:me/project.git"), false)
+    }
+    if launch.ssh.is_some() && std.sys.Env.var("GIT_SSH_COMMAND").is_none() && projects_git_setting(box.original, "core.sshCommand")? is .Some(wanted) {
+        say_trouble(trouble_of("--auth ssh doesn't use the project's own core.sshCommand, because whoever made the project could have set it.", "If you trust it, give it for this one command: GIT_SSH_COMMAND=${shell_word(wanted)} purgatory run --auth ssh ..."), false)
+    }
+    let terminal: Option<UserTerminal> = if is_interactive { .Some(UserTerminal {}) } else { .None }
+    let outcome = exec_in_sandbox(box, home, Launch { terminal, ..launch.clone() })?
+    if move (try held.pop_linear()) is .Ok(watcher) { watcher.close()? }
+    let hurry = outcome.is_stopped
+    for trouble in block_report(outcome.blocked) { say_trouble(trouble, false, hurry) }
+    if outcome.has_leftovers {
+        say_trouble(trouble_of(ABOUT_LEFTOVERS, "Look for it with 'ps', and end it before you review."), false, hurry)
+    }
+    say_problem(outcome.log_problem, hurry)
+    outcome
+}
+
+priv fn accept_and_report(box: Sandbox, home: str, only: Vec<str>, merge: bool, digest: Option<str>) -> u8 needs { Machine } fails { Error, std.sys.IoError } {
+    if box.ends_leftovers()? { say(ABOUT_LEFTOVERS) }
+    let review = accept_sandbox(box, home, reading_of(digest), merge, only)?
+    let stays = review.keeps_sandbox(only)
+    say_problem(log_event(box, .Accepted { changes: review.changes.len(), stays }))
+    say("Accepted ${counted(review.changes.len(), "change")} into ${named(box.original)}")
+    if !review.left_out.is_empty() { say("Not copied: ${few_of(review.left_out)}") }
+    if stays { say_what_changed((try read_record(box.root)).ok() ?? fail .UnknownSandbox(box.id.clone()), home)? }
+    0
+}
+
+priv fn reading_of(digest: Option<str>) -> Reading { if digest is .Some(read) { if read == SHOWN_LAST { .ShownToProgram } else { .Digest(read.clone()) } } else { .AsShown } }
+
+priv fn branch_and_report(box: Sandbox, home: str, branch: str, digest: Option<str>) needs { Machine } fails { Error, std.sys.IoError } {
+    if box.ends_leftovers()? { say(ABOUT_LEFTOVERS) }
+    let landed = accept_into_branch(box, home, branch, reading_of(digest))?
+    let stays = landed.review.keeps_sandbox([])
+    say_problem(log_event(box, .Accepted { changes: landed.review.changes.len(), stays, branch: .Some(branch.clone()) }))
+    for sentence in about_landed(landed, branch, box.id) { say(sentence) }
+}
+
+priv fn has_changes(box: Sandbox) -> bool needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let review = review_sandbox(box)?
+    !review.changes.is_empty() || !review.left_out.is_empty()
+}
+
+/// The end of a run: what there is to review, and how.
+priv fn say_what_changed(box: Sandbox, home: str, hurry: bool = false) needs { Machine } fails { std.sys.IoError } {
+    let review = review_with_history(box, home)?
+    if review.changes.is_empty() && review.left_out.is_empty() {
+        say("${if review.history.is_empty() { "Nothing" } else { "No files" }} to review. To delete the copy: purgatory discard ${box.id}", hurry)
+    } else {
+        say("${counted(review.changes.len(), "change")} to review: purgatory diff ${box.id}, or purgatory ui", hurry)
+        say("Then: purgatory accept ${box.id}, or purgatory discard ${box.id}", hurry)
+        if !review.left_out.is_empty() { say("Accept won't copy ${few_of(review.left_out)}", hurry) }
+    }
+    for sentence in about_commits(review, box.id) { say(sentence, hurry) }
+}
+
+priv fn print_line(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn print_diff(box: Sandbox, home: str, only: Vec<str>, only_list: bool, format: DiffFormat)
+    needs { Machine } fails { Error, std.sys.IoError }
+{
+    let was_running = is_running(box)
+    let has_leftovers = box.ends_leftovers()?
+    let whole = review_with_history(box, home)?
+    // A commit isn't about single files.
+    let review = if only.is_empty() { whole.clone() } else { box.narrowed(Review { history: History {}, ..whole.clone() }, only)? }
+    match format {
+        .Json => {
+            let report = review_report(box, review, !only_list, was_running)?
+            if has_leftovers { report.leftovers = .Some(true) }
+            return print_line(json_line(report))?
+        }
+        .Digest => print_line(box.digest_now(review, was_running))?,
+        .Text => {}
+    }
+    // Before it is printed, because a pager can end this at any time.
+    if only_list { box.note_listed(whole, review, format is .Digest)? } else { box.note_shown(whole, review, format is .Digest)? }
+    if has_leftovers { say(ABOUT_LEFTOVERS) }
+    if is_running(box) { say("A command is running in this sandbox, so this can change. Read it again before you accept it.") }
+    let ink = ink_for(1)
+    std.sys.Stdio.write_out(summary(box, review, ink))?
+    if only_list { return }
+    let to_terminal = std.sys.Stdio.is_tty(1)
+    let missing: Vec<str> = []
+    for change in review.changes {
+        let patch = patch_of(box, change)?
+        if patch.view_of().starts_with(NOT_IN_PATCH) { missing.push(change.path.clone()) }
+        if to_terminal { std.sys.Stdio.write_out(colored(visible(patch), ink))? } else { std.sys.Stdio.write_out(patch)? }
+    }
+    // One may have begun meanwhile.
+    if is_running(box) { box.note_shown(whole, review, format is .Digest)? }
+    if !missing.is_empty() && !to_terminal { say("Not in the patch, because it only holds text up to 4 MB: ${few_of(missing)}") }
+}
+
+/// Tells the user something, beside the output of the command.
+priv fn say(text: str, hurry: bool = false) needs { std.os.Libc, std.sys.Env, std.sys.Stdio } { write_note("${ink_for(2).paint(QUIET, "purgatory:")} ${visible(std.bytes.of_str(text))}", hurry) }
+
+/// In a `hurry`, a note is lost when nobody reads it. Purgatory was told to stop, and must not wait forever to say something.
+priv fn write_note(line: str, hurry: bool) needs { std.os.Libc, std.sys.Stdio } {
+    if !hurry { return std.sys.Stdio.eprintln(line) }
+    let bytes = std.bytes.of_str("$line\n")
+    let at: u64 = 0
+    while at < bytes.len() && std.os.term_poll(2, CAN_WRITE, LONGEST_NOTE_MS) > 0 {
+        let end = std.num.min(at + WRITTEN_AT_ONCE, bytes.len())
+        if (try std.os.write_raw_all(2, bytes[at..end])).is_err() { return }
+        at = end
+    }
+}
+
+const LONGEST_NOTE_MS: i32 = 100
+
+/// The problem and the way out below each other:
+///
+///     purgatory: There is no sandbox ab.
+///        fix: 'purgatory list' shows all sandboxes.
+priv fn say_trouble(trouble: Trouble, is_failure: bool, hurry: bool = false) needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    let ink = ink_for(2)
+    let name = ink.paint("$STRONG;${if is_failure { BAD } else { WARNING }}", "purgatory:")
+    for (label, text) in [(name, trouble.problem.clone()), (ink.paint("$STRONG;$GOOD", "   fix:"), trouble.fix.clone())] {
+        let shown = std.text.replace(visible(std.bytes.of_str(text)), "\n", "\n        ")
+        write_note("$label $shown", hurry)
+    }
+}
+
+priv fn failed(trouble: Trouble) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
+    say_trouble(trouble, true)
+    PURGATORY_FAILED
+}

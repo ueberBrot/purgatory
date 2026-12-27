@@ -1,0 +1,119 @@
+namespace purgatory
+
+/// What all worktrees of a repository share. Everything else beside it is the state of the main worktree.
+const SHARED_BY_WORKTREES: [str; 12] = [
+    "config", "hooks", "info", "lfs", "logs", "objects", "packed-refs", "refs", "remotes", "rr-cache", "shallow", "svn",
+]
+/// What is the main worktree's own nevertheless.
+const OWN_IN_SHARED: [str; 8] = [
+    "info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/refs/rewritten", "logs/refs/worktree",
+    "refs/bisect", "refs/rewritten", "refs/worktree",
+]
+/// How a worktree and its repository find each other. The copy is a repository of its own.
+const LINKS_OF_WORKTREE: [str; 3] = ["commondir", "gitdir", "locked"]
+
+/// The settings of the repository are about its main worktree, which can be missing or somewhere else.
+const SETTINGS_OF_COPY: str = "\n[core]\n\tbare = false\n\tworktree = ..\n"
+
+/// The repository of a project whose `.git` isn't a folder. Whoever made the project can have made that, too, with links in
+/// it. So nothing of it can come from a `hidden` folder, from the project itself, or from anywhere else where a command
+/// can't read it.
+priv fn worktree_repository(project: str, hidden: Vec<str>) -> git.Repo needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let repository = try { git.discover(project)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        _ => fail .HistoryElsewhere(project.clone())
+    }
+    // The project itself says where all this is, so it could name any folder as its repository. A real one holds the
+    // worktree in this place.
+    let is_worktree = (std.path.parent(repository.git_dir) ?? "") == "${repository.common_dir}/worktrees"
+    // Its submodules name their repositories by a path that is wrong in the copy, and a reftable can't be put together.
+    if !is_worktree || std.sys.Fs.exists("${repository.git_dir}/modules")? || std.sys.Fs.exists("${repository.common_dir}/reftable")? {
+        fail .HistoryElsewhere(project.clone())
+    }
+    let common = std.sys.Fs.resolve(repository.common_dir)?
+    let places: Vec<str> = [std.sys.Fs.resolve(repository.git_dir)?]
+    for (_, place) in shared_places(repository)? { places.push(place.clone()) }
+    // A repository in a folder of the project may lie there, but the project can't be the repository.
+    let is_inside = lies_in(common, project)? && !lies_in(project, common)?
+    // A link in there could make any file of the project a part of the history, also one that Purgatory removes from the copy.
+    if is_inside { for (name, place) in shared_places(repository)? { if place != "$common/$name" { fail .HistoryElsewhere(project.clone()) } } }
+    for place in places {
+        let kind = std.sys.Fs.lstat(place)?.kind
+        let is_of_project = lies_in(project, place)? || (lies_in(place, project)? && !(is_inside && lies_in(place, common)?))
+        let is_out_of_reach = NOT_OF_THE_DISK.any() { folder => lies_at(place, folder) && !lies_at(project, folder) }
+        if is_of_project || is_out_of_reach || !(kind is .File || kind is .Dir) { fail .HistoryElsewhere(project.clone()) }
+    }
+    places.push(common)
+    for folder in hidden {
+        if !is_in_reach(folder)? { continue }
+        // With a folder above a secret, the copy would hold the secret.
+        for place in places { if lies_in(place, folder)? || lies_in(folder, place)? { fail .HistoryElsewhere(project.clone()) } }
+    }
+    repository
+}
+
+/// What programs and the system keep here is about this moment, and can hold secrets. In a sandbox, bubblewrap shows other
+/// folders in these places.
+const NOT_OF_THE_DISK: [str; 8] = ["/dev", "/proc", "/sys", "/run", "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"]
+
+/// What the worktrees of this repository share, with links resolved. Git passes over a link that leads nowhere.
+priv fn shared_places(repository: git.Repo) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let places: Vec<(str, str)> = []
+    for name in SHARED_BY_WORKTREES {
+        let place = std.sys.Fs.resolve("${repository.common_dir}/$name")?
+        if std.sys.Fs.exists(place)? { places.push((name.clone(), place)) }
+    }
+    places
+}
+
+/// Gives the copy of a worktree a whole `.git` folder at `to`, in place of the file that leads to the repository.
+/// Nothing here runs git, since the hooks and settings of the project could make it run anything.
+priv fn copy_repository(repository: git.Repo, to: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    std.sys.Fs.remove(to)?
+    std.sys.Fs.create_dir_mode(to, PRIVATE)?
+    for (name, place) in shared_places(repository)? { clone_entry(place, "$to/$name")? }
+    for name in OWN_IN_SHARED {
+        // Through a link, this would lead out of the copy.
+        let is_safe = folders_down_to(folder_of(name)).all() { above => is_real_folder("$to/$above") }
+        if is_safe && std.sys.Fs.exists("$to/$name")? { std.sys.Fs.remove_tree("$to/$name")? }
+    }
+    clone_over(repository.git_dir, to)?
+    // A worktree can have settings of its own, which count more than the shared ones.
+    for name in ["config", "config.worktree"] {
+        let settings = "$to/$name"
+        // Writing through a link would change a file outside of the copy.
+        if !std.sys.Fs.exists(settings)? || !(std.sys.Fs.lstat(settings)?.kind is .File) { continue }
+        set_mode(settings, WRITABLE)?
+        let file = std.sys.Fs.open(settings, .Append)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, SETTINGS_OF_COPY)?
+    }
+}
+
+const WRITABLE: u16 = 0o600
+
+priv fn is_real_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)).ok() is .Some(entry) && entry.kind is .Dir }
+
+/// Clones what `from` holds into the folder `to`, over what is there.
+priv fn clone_over(from: str, to: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError } {
+    for entry in std.sys.Fs.list(from)? {
+        if (LINKS_OF_WORKTREE.any() { name => name == entry.name }) { continue }
+        let place = "$to/${entry.name}"
+        let is_there = std.sys.Fs.exists(place)?
+        // Not through a link, since that could lead out of the copy.
+        let is_folder = is_real_folder(place)
+        match entry.kind {
+            .Dir if is_folder => clone_over("$from/${entry.name}", place)?,
+            .File | .Dir => {
+                if is_there { std.sys.Fs.remove(place)? }
+                clone_entry("$from/${entry.name}", place)?
+            }
+            // An old git makes HEAD a link to the branch.
+            .Symlink => {
+                if is_there { std.sys.Fs.remove(place)? }
+                std.sys.Fs.symlink(std.sys.Fs.read_link("$from/${entry.name}")?, place)?
+            }
+            _ => {}
+        }
+    }
+}

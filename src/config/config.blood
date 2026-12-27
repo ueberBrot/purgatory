@@ -1,0 +1,139 @@
+namespace purgatory
+
+/// The user's settings, for every new sandbox.
+@derive(Eq, Copy)
+pub struct Config {
+    log: bool = true
+    log_output: bool = false
+    /// How long a log outlives its last event. 0 keeps it forever.
+    log_days: u64 = 30
+}
+
+const SETTINGS: [str; 3] = ["log", "log_output", "log_days"]
+
+/// A setting as it stands in a file.
+@derive(Eq)
+priv struct Setting { name: str, value: str, line: u64 }
+
+/// What is wrong with a settings file, and in which line.
+@derive(Eq)
+priv struct Mistake { line: u64, problem: str, fix: str }
+
+/// The two files that can hold the settings, in Purgatory's folder.
+priv fn blood_config(purgatory: str) -> str { "$purgatory/purgatory.blood" }
+
+priv fn json_config(purgatory: str) -> str { "$purgatory/purgatory.json" }
+
+/// The settings file that the user has. None when there is none.
+priv fn config_file(purgatory: str) -> Option<str> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let there: Vec<str> = []
+    for path in [blood_config(purgatory), json_config(purgatory)] { if std.sys.Fs.exists(path)? { there.push(path.clone()) } }
+    if there.len() > 1 { fail .TwoConfigs(purgatory.clone()) }
+    there.get_cloned(0)
+}
+
+priv fn read_config(purgatory: str) -> Config needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = config_file(purgatory)? ?? return Config {}
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail .BadConfig { path, line: 1, problem: "This isn't plain text in UTF-8.", fix: "Save the file as UTF-8, or delete it and make a new one with 'purgatory config init'." },
+        _ => ?,
+    }
+    try { config_of(if path.ends_with(".json") { json_settings(text)? } else { blood_settings(text)? })? } catch {
+        Mistake { line, problem, fix } => fail .BadConfig { path, line, problem, fix }
+    }
+}
+
+priv fn config_of(settings: Vec<Setting>) -> Config fails { Mistake } {
+    let config = Config {}
+    let seen: Set<str> = Set.new()
+    for Setting { name, value, line } in settings {
+        if seen.contains(name) { fail Mistake { line, problem: "$name is there twice.", fix: "Delete one of them." } }
+        seen.insert(name.clone())
+        match name {
+            "log" => config.log = switch_in(name, value, line)?,
+            "log_output" => config.log_output = switch_in(name, value, line)?,
+            "log_days" => config.log_days = std.num.parse_u64(std.text.replace(value, "_", "")) catch {
+                _ => fail Mistake { line, problem: "log_days can't be $value.", fix: "Write a whole number, such as log_days: 30." }
+            },
+            _ => {
+                let known = [other.clone() for other in SETTINGS]
+                fail Mistake { line, problem: "There is no setting '$name'.${suggestion(name, known)}", fix: "Use one of these: ${std.text.join(known, ", ")}." }
+            }
+        }
+    }
+    config
+}
+
+priv fn switch_in(name: str, value: str, line: u64) -> bool fails { Mistake } {
+    match value {
+        "true" => true,
+        "false" => false,
+        _ => fail Mistake { line, problem: "$name can't be $value.", fix: "Write true or false." },
+    }
+}
+
+const BLOOD_CONFIG: str = """
+    // The settings of Purgatory, for every new sandbox.
+    Config {
+        // Log what happens in a sandbox: its commands, the blocked hosts, and what you accept.
+        log: true
+
+        // Also log everything that the commands print. That can contain secrets.
+        log_output: false
+
+        // Delete a log this many days after its last event. 0 keeps logs forever.
+        log_days: 30
+    }
+    """
+
+const JSON_CONFIG: str = """
+    {
+      "$$schema": "./purgatory.schema.json",
+      "log": true,
+      "log_output": false,
+      "log_days": 30
+    }
+    """
+
+const JSON_SCHEMA: str = """
+    {
+      "$$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "The settings of Purgatory",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "$$schema": { "type": "string" },
+        "log": {
+          "type": "boolean",
+          "default": true,
+          "description": "Log what happens in a sandbox: its commands, the blocked hosts, and what you accept."
+        },
+        "log_output": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also log everything that the commands print. That can contain secrets."
+        },
+        "log_days": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30,
+          "description": "Delete a log this many days after its last event. 0 keeps logs forever."
+        }
+      }
+    }
+    """
+
+/// Makes a settings file with the defaults, and answers its path. The schema lies beside the JSON file, so that an
+/// editor finds it without the network and it always fits this version.
+priv fn make_config(purgatory: str, as_json: bool) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if config_file(purgatory)? is .Some(path) { fail .HasConfig(path) }
+    if as_json { std.sys.Fs.write_atomic("$purgatory/purgatory.schema.json", "$JSON_SCHEMA\n")? }
+    let path = if as_json { json_config(purgatory) } else { blood_config(purgatory) }
+    std.sys.Fs.write_atomic(path, if as_json { "$JSON_CONFIG\n" } else { "$BLOOD_CONFIG\n" })?
+    path
+}
+
+/// The settings in effect, as `purgatory config` prints them.
+priv fn shown_config(config: Config) -> str {
+    "  log         ${config.log}\n  log_output  ${config.log_output}\n  log_days    ${config.log_days}"
+}

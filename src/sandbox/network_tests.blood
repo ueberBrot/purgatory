@@ -1,0 +1,290 @@
+namespace purgatory
+
+/// The real network, except that every connection to an internet address ends at one local port.
+layer std.sys.Net.Rerouted(port: u16): std.sys.Net needs { std.sys.Net } {
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        std.sys.Net.connect_start(std.sys.SocketAddr.localhost(port))?
+    }
+    ..
+}
+
+const BODY_LINES: u64 = 200_000
+
+/// Answers every connection with its request and many lines, like a web server that closes when it is done.
+priv fn serve_web(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let waiter = Waiter.new() catch { std.sys.IoError { .. } => return }
+    defer waiter.close()
+    waiter.watch(listener, .Listener) catch { std.sys.IoError { .. } => return }
+    let body = "line\n".repeat(BODY_LINES)
+    while waiter.wait(.None) {
+        let client = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
+        defer std.sys.Net.close_quiet(move client)
+        let request = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.recv_upto(client, mut request, 4096)
+        let _ = try std.sys.Net.send(client, "HTTP/1.0 200 OK\r\n\r\n$body")
+    }
+}
+
+/// Opens a tunnel to the first host and says something in it, which is written in hexadecimal digits. Prints the answer.
+const TUNNEL: str = """
+    tunnel() {
+      /usr/bin/perl -MIO::Socket::INET -MMIME::Base64 -e '
+        my ($$key, $$at) = $$ENV{HTTPS_PROXY} =~ m{^http://(?:(.*)@)?(.*)$$} or die;
+        my $$proxy = IO::Socket::INET->new(PeerAddr => $$at) or die;
+        my $$end = "\\r\\n";
+        print $$proxy "CONNECT $$ARGV[0]:443 HTTP/1.1$$end", $$key ? "Proxy-Authorization: Basic " . encode_base64($$key, "") . $$end : "", $$end;
+        { local $$/ = "$$end$$end"; <$$proxy> =~ / 200 / or die }
+        print $$proxy pack("H*", $$ARGV[1]);
+        print while <$$proxy>;
+      ' "$$@"
+    }
+    """
+
+test "a command reaches the hosts that it may reach, and nothing else" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let web = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move web)
+        let port = std.sys.Net.local_port(web)?
+        // With --proxytunnel, curl opens a tunnel for plain HTTP too.
+        let script = """
+            $TUNNEL
+            exec > "$$HOME/output" 2>&1
+            get() { curl -sS -m 5 "$$@" 2>&1 | sort | uniq -c | sed 's/^ *//'; }
+            tunnel web.example "$$2" | grep line | sort | uniq -c | sed 's/^ *//'
+            tunnel web.example "$$3" | od -An -tx1 | grep . | sed 's/ //g'
+            get --proxytunnel http://web.example/ | grep -c line
+            get --proxytunnel http://other.example/ | grep -c 403
+            get --proxytunnel http://inside.example/ | grep -c 403
+            get http://web.example/ | grep -c 'only lets HTTPS through'
+            get --proxytunnel http://93.184.215.14/ | grep -c 403
+            get --noproxy '*' http://web.example/ | grep -c 'not resolve'
+            get --noproxy '*' "http://127.0.0.1:$$1/" | grep -c 'connect'
+            """
+        let command: Vec<str> = ["/bin/sh", "-c", script, "sh", "$port", std.enc.hex_str(hello_for("web.example")), std.enc.hex_str(hello_for("other.example"))]
+        let allow: Vec<NetworkRule> = [.Host("web.example"), .Host("inside.example")]
+        let outcome = scope {
+            let serving = fork { serve_web(web) }
+            let ran: Option<Outcome> = provide { std.sys.Net.Rerouted(port), std.sys.Dns.Memory } {
+                std.sys.DnsTable.set("web.example", ["93.184.215.14"])
+                std.sys.DnsTable.set("other.example", ["93.184.215.14"])
+                std.sys.DnsTable.set("inside.example", ["93.184.215.14", "192.168.0.1"])
+                try exec_in_sandbox(box, "$at/home", Launch { command, allow })
+            }
+            std.tasks.Task.cancel(move serving)
+            ran
+        }
+        let blocked = outcome.map({ move ended => ended.blocked })
+        assert blocked == .Some([.OtherHost { host: "web.example", name: "other.example" }, .NotHttps("web.example"), .NotPublic("inside.example"), .NotAName("93.184.215.14")])
+        assert std.sys.Fs.read_text("${box.home()}/output")? == "200000 line\n15030100020270\n0\n1\n1\n1\n1\n1\n1\n"
+    }
+}
+
+test "other programs of this computer can't use the proxy of a command" {
+    // Elsewhere, they can't reach it.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let script = """
+            exec > "$$HOME/output" 2>&1
+            at=$$(echo "$$HTTPS_PROXY" | sed 's/.*@//')
+            for proxy in "http://$$at" "http://purgatory:x@$$at" "$$HTTPS_PROXY"; do curl -s -o /dev/null -w '%{http_connect}|' -x "$$proxy" https://web.example/; done
+            GIT_CURL_VERBOSE=1 git ls-remote https://web.example/x 2>&1 | grep -c 'HTTP/1.1 403'
+            """
+        assert exec_in_sandbox(box, "$at/home", Launch { command: ["/bin/sh", "-c", script] })?.blocked == [.NotAllowed("web.example")]
+        assert std.sys.Fs.read_text("${box.home()}/output")? == "407|407|403|1\n"
+    }
+}
+
+test "a command that asks for very many hosts can't hide that there were more" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let script = "for i in $$(seq 60); do curl -s -m 5 https://web$$i.example/ & done; wait"
+        let blocked = exec_in_sandbox(box, "$at/home", Launch { command: ["/bin/sh", "-c", script] })?.blocked
+        assert blocked.len() == MOST_REPORTED + 1 && blocked[MOST_REPORTED] == .More
+        let events = logged_events("$at/home", box.id)?
+        assert events[events.len() - 1] is .Ended { more_blocked: .Some(true), blocked, .. } && blocked.len() == MOST_REPORTED
+    }
+}
+
+test "a command without any allowed host reaches none, and Purgatory names those that it wanted" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let script = "curl -sS -m 5 https://web.example/ > \"$$HOME/output\" 2>&1; ! curl -sS -m 5 --noproxy '*' https://web.example/ 2> /dev/null"
+        let outcome = exec_in_sandbox(box, "$at/home", Launch { command: ["/bin/sh", "-c", script] })?
+        assert outcome == Outcome { status: 0, blocked: [.NotAllowed("web.example")] }
+        assert std.sys.Fs.read_text("${box.home()}/output")?.contains("403")
+    }
+}
+
+/// Puts a file into the copy as soon as the log names a blocked host.
+priv fn answer_block(home: str, box: Sandbox) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    for _ in 0..1200 {
+        if logged_events(home, box.id)?.contains(.Blocked { host: "web.example" }) { return put_file("${box.project()}/seen", "")? }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+test "the log names a blocked host while the command still runs" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let script = "for i in 1 2; do curl -sS -m 5 https://web.example/ 2> /dev/null; done; for i in $$(seq 1200); do [ -e seen ] && exit 0; sleep 0.05; done; exit 1"
+        let launch = Launch { command: ["/bin/sh", "-c", script] }
+        let ran = scope {
+            let answering = fork { let answered: Option<()> = try answer_block("$at/home", box); answered.is_some() }
+            let ran: Option<Outcome> = try exec_in_sandbox(box, "$at/home", launch)
+            assert std.tasks.Task.join_ok(move answering)
+            ran
+        }
+        assert ran == .Some(Outcome { status: 0, blocked: [.NotAllowed("web.example")] })
+        let tail = follow_log("$at/home/.purgatory", box.id)
+        let entries = tail.read()?
+        assert entries.len() == 3 && entries[1].event == .Blocked { host: "web.example" } && entries[1].of.run == entries[0].of.run
+        assert entries[2].event is .Ended { blocked, .. } && blocked == ["web.example"]
+
+        // Without a log, the command works all the same, and its user hears why there is none.
+        let other = create_sandbox("$at/work", "$at/home")?
+        std.sys.Fs.make_dir_all(log_file("$at/home/.purgatory", other.id))?
+        put_file("${other.project()}/seen", "")?
+        let unlogged = exec_in_sandbox(other, "$at/home", launch)?
+        assert unlogged.status == 0 && unlogged.blocked == [.NotAllowed("web.example")] && unlogged.log_problem.is_some()
+    }
+}
+
+test "a command reaches the local port that it may reach, and no other" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let open = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move open)
+        let closed = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move closed)
+        let port = std.sys.Net.local_port(open)?
+        let script = """
+            exec > "$$HOME/output" 2> /dev/null
+            for port in "$$@"; do /usr/bin/nc -z -w 3 127.0.0.1 "$$port" && echo "$$port"; done
+            """
+        let command: Vec<str> = ["/bin/sh", "-c", script, "sh", "$port", "${std.sys.Net.local_port(closed)?}"]
+        let alone: Vec<NetworkRule> = [.LocalPort(port)]
+        let with_a_host: Vec<NetworkRule> = [.LocalPort(port), .Host("web.example")]
+        for allow in [alone, with_a_host] {
+            exec_in_sandbox(box, "$at/home", Launch { command: command.clone(), allow: allow.clone() })?
+            assert std.sys.Fs.read_text("${box.home()}/output")? == "$port\n"
+        }
+    }
+}
+
+/// A port that nothing uses right now.
+priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}
+
+test "a command answers on the port that it may listen on, and on no other" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let (open, closed) = (free_port()?, free_port()?)
+        let other = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move other)
+        let taken = std.sys.Net.local_port(other)?
+        let serve = """
+            for port in "$$@"; do echo "from $$port" | /usr/bin/nc -l 127.0.0.1 "$$port" & done 2> /dev/null
+            for i in $$(seq 200); do [ -e asked ] && break; sleep 0.05; done
+            """
+        // From outside of the sandbox. A port can be open before the server in there is.
+        let ask = """
+            for i in $$(seq 100); do
+                answer=$$(/usr/bin/nc -w 1 127.0.0.1 "$$1" < /dev/null)
+                [ "$$answer" ] && break
+                sleep 0.05
+            done
+            echo "$$answer"
+            /usr/bin/nc -w 1 127.0.0.1 "$$2" < /dev/null
+            # This server only takes one client. Afterwards, others can have the port.
+            for i in $$(seq 100); do
+                /usr/bin/perl -MIO::Socket::INET -e 'exit !IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => shift, ReuseAddr => 1)' "$$1" && echo free && break
+                sleep 0.05
+            done
+            touch "$$3/asked"
+            """
+        let command: Vec<str> = ["/bin/sh", "-c", serve, "sh", "$open", "$closed", "$taken"]
+        let allow: Vec<NetworkRule> = [.LocalPort(closed)]
+        scope {
+            let asking = fork { (try run_program(["/bin/sh", "-c", ask.clone(), "sh", "$open", "$closed", box.project()])).ok() }
+            let ran: Option<Outcome> = try exec_in_sandbox(box, "$at/home", Launch { command, allow, listen: [open, taken, PROXY_PORT] })
+            let blocked: Vec<Refusal> = if is_linux() { [.PortTaken(taken)] } else { [] }
+            assert ran == .Some(Outcome { status: 0, blocked })
+            let answers = std.tasks.Task.join_ok(move asking).map({ move output => output.stdout })
+            assert answers == .Some("from $open\nfree\n")
+        }
+    }
+}
+
+test "a port is free again when its server is gone, even with more clients than Purgatory serves at once" {
+    // Elsewhere, the command itself has the port.
+    if !is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let port = free_port()?
+        let serve = """
+            my $$server = IO::Socket::INET->new(Listen => 99, LocalAddr => "127.0.0.1", LocalPort => shift) or die;
+            alarm 90;
+            my @clients = map { scalar $$server->accept } 1..64;
+            close $$server;
+            select undef, undef, undef, 0.05 until -e "asked";
+            """
+        let ask = """
+            my ($$port, $$done) = @ARGV;
+            my @clients;
+            my $$end = time + 60;
+            while (@clients < 65 && time < $$end) { push @clients, IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $$port) || (); select undef, undef, undef, 0.01 }
+            print scalar @clients;
+            for (1..400) { print " free" and last if IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => $$port, ReuseAddr => 1); select undef, undef, undef, 0.05 }
+            open my $$file, ">", $$done;
+            """
+        let command: Vec<str> = ["/usr/bin/perl", "-MIO::Socket::INET", "-e", serve, "$port"]
+        scope {
+            let asking = fork { (try run_program(["/usr/bin/perl", "-MIO::Socket::INET", "-e", ask.clone(), "$port", "${box.project()}/asked"])).ok() }
+            let _: Option<Outcome> = try exec_in_sandbox(box, "$at/home", Launch { command, listen: [port] })
+            assert std.tasks.Task.join_ok(move asking).map({ move output => output.stdout }) == .Some("65 free")
+        }
+    }
+}
+
+test "tests that start a server on any free port need all local ports" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let script = """
+            use IO::Socket::INET;
+            open(STDOUT, ">", "$$ENV{HOME}/output");
+            my $$server = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0) or print "refused" and exit;
+            print IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $$server->sockport) ? "connected" : "alone";
+            """
+        let command: Vec<str> = ["/usr/bin/perl", "-e", script]
+        let some: Vec<NetworkRule> = [.LocalPort(3000)]
+        let all: Vec<NetworkRule> = [.LocalPorts]
+        // On Linux, a command's own ports are nobody else's.
+        for (allow, outcome) in [(some, if is_linux() { "connected" } else { "refused" }), (all, "connected")] {
+            exec_in_sandbox(box, "$at/home", Launch { command: command.clone(), allow: allow.clone() })?
+            assert std.sys.Fs.read_text("${box.home()}/output")? == outcome
+        }
+    }
+}

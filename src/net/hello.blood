@@ -1,0 +1,93 @@
+namespace purgatory
+
+/// How long the first message of a TLS connection may be. Those of today's programs have less than 2 KB.
+const LONGEST_HELLO: u64 = 16_384
+/// Before each piece of it: that this is a handshake, the version, and how long the piece is.
+const BEFORE_PIECE: u64 = 5
+
+/// What the first bytes of a connection say.
+@derive(Eq)
+priv enum Hello {
+    /// Nobody can tell before there are so many bytes.
+    Unfinished(u64)
+    /// The host that the client wants to talk to.
+    For(str)
+    /// It isn't TLS, or it doesn't name exactly one host.
+    Unusable
+}
+
+/// Reads the `ClientHello` that every TLS connection begins with. It may come in several pieces.
+priv fn read_hello(bytes: [u8]) -> Hello {
+    let pieces = std.bytes.Reader.new(bytes)
+    let message = std.bytes.Bytes.new()
+    loop {
+        if pieces.peek_u8() is .Some(kind) && kind != 22 { return .Unusable }
+        if pieces.remaining() < BEFORE_PIECE { return .Unfinished(pieces.pos() + BEFORE_PIECE) }
+        let _ = pieces.skip(3)
+        let length = (pieces.u16_be() ?? 0).to_u64()
+        if length == 0 || message.len() + length > LONGEST_HELLO { return .Unusable }
+        let end = pieces.pos() + length
+        message.push_bytes(pieces.take(length) ?? return .Unfinished(end))
+        if message.byte(0) != 1 { return .Unusable }
+        if message.len() < 4 { continue }
+        let whole = 4 + number_of(message.view_of()[1..4])
+        if whole > LONGEST_HELLO { return .Unusable }
+        if message.len() < whole { continue }
+        return match named_host(message.view_of()[4..whole]) { .Some(host) => .For(host), .None => .Unusable }
+    }
+}
+
+/// The one host in the body of a `ClientHello`.
+priv fn named_host(body: [u8]) -> Option<str> {
+    let rest = std.bytes.Reader.new(body)
+    // The version and a random number, then the name of an old session, the ciphers, and the ways to compress.
+    let _ = rest.skip(34)?
+    let _ = rest.skip(rest.u8()?.to_u64())?
+    let _ = rest.skip(rest.u16_be()?.to_u64())?
+    let _ = rest.skip(rest.u8()?.to_u64())?
+    let extensions = std.bytes.Reader.new(rest.take(rest.u16_be()?.to_u64())?)
+    let found: Option<str> = .None
+    while !extensions.is_empty() {
+        let kind = extensions.u16_be()?
+        let content = extensions.take(extensions.u16_be()?.to_u64())?
+        if kind != 0 { continue }
+        // Two of them could mean one host here and another one at the server.
+        if found.is_some() { return .None }
+        let names = std.bytes.Reader.new(content)
+        if names.u16_be()?.to_u64() != names.remaining() || names.u8()? != 0 { return .None }
+        let name = std.text.from_utf8_lossy(names.take(names.u16_be()?.to_u64())?)
+        if !names.is_empty() { return .None }
+        found = .Some(full_host_name(name)?)
+    }
+    found
+}
+
+/// The bytes with which a TLS connection to an allowed host begins. Nothing has gone to the server yet.
+priv fn check_hello(client: std.os.Fd, wanted: Destination, early: std.bytes.Bytes, allowed: Vec<NetworkRule>, mut waiter: Waiter) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+{
+    let bytes = early.clone()
+    let enough: u64 = 1
+    loop {
+        if bytes.len() >= enough {
+            match read_hello(bytes) {
+                .Unfinished(count) => enough = count,
+                // Whoever serves several hosts at one address goes by the name in here.
+                .For(host) => {
+                    if host == wanted.host || (allowed.any() { rule => rule.covers(host) }) { return bytes }
+                    fail .OtherHost { host: wanted.host.clone(), name: host }
+                }
+                .Unusable => fail .NotHttps(wanted.host.clone()),
+            }
+        }
+        let read = std.sys.Net.recv_upto(client, mut bytes, LONGEST_HEAD) catch {
+            std.sys.IoError { kind, .. } if kind is .WouldBlock => {
+                if !waiter.wait(.Some(HEAD_SECONDS)) { fail std.sys.io(.TimedOut, wanted.host) }
+                continue
+            }
+            _ => ?,
+        }
+        // A client that leaves again without a word did nothing wrong.
+        if read == 0 { fail std.sys.io(.UnexpectedEof, wanted.host) }
+    }
+}

@@ -1,0 +1,120 @@
+namespace purgatory
+
+/// Text from a sandbox for a terminal. Without this, a file could hide its own changes with cursor movements, with
+/// letters that run from right to left, or with letters that nobody sees.
+priv fn visible(bytes: [u8]) -> str {
+    with_hidden(std.text.from_utf8_lossy(bytes)) { char, before =>
+        // After a symbol, this one only asks for the colored picture.
+        if char == '\n' || char == '\t' || (char == 0xFE0F && is_symbol(before)) { return .None }
+        .Some("<U+${std.text.fmt_hex_u64_upper(char.to_u64(), 4)}>")
+    }
+}
+
+/// The text with something else in place of each letter that `is_hidden`, unless `other` leaves that one alone. It also gets
+/// the letter before. Copies plain text in one go, because a log can be long.
+priv fn with_hidden(text: str, other: fn(u32, u32) -> Option<str>) -> str {
+    let bytes = std.bytes.of_str(text)
+    let plain = end_of_run(bytes, 0, true)
+    if plain == bytes.len() { return text.clone() }
+    let shown = ""
+    let at: u64 = 0
+    while at < bytes.len() {
+        shown.push(text[at..plain])
+        at = end_of_run(bytes, plain, false)
+        let before = std.text.Char(' ')
+        for char in text[plain..at].chars() {
+            if is_hidden(char) && other(char, before) is .Some(instead) { shown.push(instead) } else { std.text.push_char(mut shown, char) }
+            before = char
+        }
+        plain = end_of_run(bytes, at, true)
+    }
+    shown
+}
+
+/// Where the visible ASCII that begins at `from` ends, or whatever is none.
+priv fn end_of_run(bytes: [u8], from: u64, is_plain: bool) -> u64 {
+    let end = from
+    while end < bytes.len() && (bytes[end] >= 32 && bytes[end] < 127) == is_plain { end += 1 }
+    end
+}
+
+/// Control characters, line separators, and all that a screen may leave out: Unicode's `Default_Ignorable_Code_Point`,
+/// and the format characters that it doesn't count because they need a special program.
+priv fn is_hidden(char: u32) -> bool {
+    // Nearly all text ends here.
+    if char < 0x300 { return char < 32 || (char >= 0x7F && char < 0xA0) || char == 0xAD }
+    for (first, last) in HIDDEN { if char <= last { return char >= first } }
+    false
+}
+
+/// In their order. Not every one of them has a meaning yet.
+const HIDDEN: [(u32, u32); 17] = [
+    (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F),
+    (0x2028, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFFB), (0x13430, 0x13440), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+]
+
+/// Whether it is in the blocks of the arrows, signs and pictures. No programming language takes these for a letter.
+priv fn is_symbol(char: u32) -> bool { (char >= 0x2190 && char <= 0x2BFF) || (char >= 0x1F000 && char <= 0x1FAFF) }
+
+/// A path from a sandbox on one line. Unlike `quoted`, it keeps letters such as ü.
+priv fn shown_path(path: str) -> str {
+    std.text.replace(std.text.replace(visible(std.bytes.of_str(path)), "\n", "<U+000A>"), "\t", "<U+0009>")
+}
+
+/// "a", "a and b", or "a, b and 7 more". A path that is wider than `width` loses its middle.
+priv fn few_of(paths: Vec<str>, width: u64 = std.u64.MAX) -> str {
+    let shown = [ui.tokens.fit_with(shown_path(path), width, .Middle, .Unicode) for path in paths.slice(0, std.num.min(paths.len(), 2))]
+    if paths.len() == 1 { return shown[0].clone() }
+    let last = if paths.len() == 2 { shown[1].clone() } else { "${paths.len() - 2} more" }
+    let first = if paths.len() == 2 { shown[0].clone() } else { "${shown[0]}, ${shown[1]}" }
+    "$first and $last"
+}
+
+/// A path in a message: as it is, with letters such as ü. When something in it is hidden or could be mistaken, as git
+/// writes it.
+priv fn named(path: str) -> str {
+    if shown_path(path) == path && !path.contains("\"") && !path.contains("\\") { path.clone() } else { quoted(path) }
+}
+
+/// A path as git writes it: in quotes with escapes when it holds anything but plain, visible ASCII.
+priv fn quoted(path: str) -> str {
+    let escaped = ""
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        if byte == '"' || byte == '\\' {
+            escaped.push("\\${path[i..i + 1]}")
+        } else if byte < 32 || byte > 126 {
+            escaped.push("\\${byte / 64}${byte / 8 % 8}${byte % 8}")
+        } else {
+            escaped.push(path[i..i + 1])
+        }
+    }
+    if escaped == path { path.clone() } else { "\"$escaped\"" }
+}
+
+/// The command as one could type it into a shell.
+priv fn shell_line(command: Vec<str>) -> str { std.text.join([shell_word(word) for word in command], " ") }
+
+priv fn shell_word(word: str) -> str {
+    let is_plain = !word.is_empty()
+    for i in 0..word.len() {
+        let byte = word.byte(i)
+        let is_letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte > 127
+        if !is_letter && !"-_./:=@%+,".contains(word[i..i + 1]) { is_plain = false }
+    }
+    if is_plain { word.clone() } else { "'${std.text.replace(word, "'", "'\\''")}'" }
+}
+
+/// "1 file", "2 files"
+priv fn counted(count: u64, thing: str) -> str { if count == 1 { "1 $thing" } else { "$count ${thing}s" } }
+
+priv fn padded(text: str, width: u64) -> str {
+    "$text${std.text.repeat(" ", width.saturating_sub(text.len()))}"
+}
+
+/// `name=value` in its two parts.
+priv fn split_value(text: str) -> (str, Option<str>) {
+    let end = text.find("=") ?? return (text.clone(), .None)
+    (text[0..end].clone(), .Some(text[end + 1..text.len()].clone()))
+}

@@ -1,0 +1,30 @@
+{
+  "name": "purgatory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The npm packages and the end-to-end tests of Purgatory.",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "@changesets/changelog-github": "^2.0.1",
+    "@changesets/cli": "^3.2.0",
+    "@copilotkit/aimock": "1.61.0",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-env": "1.11.0",
+    "@interfere/landmines": "0.5.0",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@tanstack/ai": "1.15.0",
+    "@tanstack/ai-claude-code": "1.4.0",
+    "@tanstack/ai-sandbox": "1.7.3",
+    "@types/bun": "1.5.0",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "taze": "21.4.0",
+    "ultracite": "8.4.1",
+    "vite-plus": "1.11.1"
+  },
+  "engines": {
+    "bun": ">=1.5.0"
+  },
+  "packageManager": "bun@1.5.0"
+}

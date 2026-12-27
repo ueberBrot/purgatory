@@ -1,0 +1,384 @@
+namespace purgatory
+
+/// How long a signal to Purgatory can wait before the command is stopped.
+const SIGNAL_CHECK_NS: u64 = 50_000_000
+
+/// A command and how it starts.
+@derive(Eq)
+pub struct Launch {
+    pub command: Vec<str>
+    /// Seen from the copy of the project.
+    pub cwd: str = "."
+    /// Extra variables: `NAME=VALUE`, or `NAME` for the value that Purgatory itself has.
+    pub env: Vec<str> = []
+    /// The proxy refuses every other host, and says so.
+    pub allow: Vec<NetworkRule> = []
+    /// The local ports that it may listen on.
+    pub listen: Vec<u16> = []
+    /// See `SandboxRules`.
+    pub macos_certificates: bool = false
+    /// Whether what it prints goes into the log, if the sandbox logs that.
+    pub logs_output: bool = true
+    /// Whether to lend it the user's Codex login.
+    pub codex_login: bool = false
+    /// Whether git may use the user's SSH.
+    pub ssh: Option<SshAccess> = .None
+    /// The terminal that an interactive command talks to. Without one, the command gets Purgatory's own input and output,
+    /// but nothing that is typed.
+    pub terminal: Option<UserTerminal> = .None
+}
+
+/// How a command ended.
+@derive(Eq)
+pub struct Outcome {
+    /// The exit status: 128 plus the number when a signal ended the command or Purgatory.
+    pub status: u8
+    /// What it couldn't reach, because nothing allowed it.
+    pub blocked: Vec<Refusal> = []
+    /// Why the log of the sandbox lacks something.
+    pub log_problem: Option<Error> = .None
+    /// Whether a signal told Purgatory to stop, so that nobody may read any more what it says.
+    pub is_stopped: bool = false
+    /// Whether a process of the command kept starting others until Purgatory gave up.
+    pub has_leftovers: bool = false
+}
+
+/// What the user has to know then.
+const ABOUT_LEFTOVERS: str = "A process of a command kept starting new ones, so Purgatory couldn't end it. It can still change the copy."
+
+/// Runs a command in the sandbox. Whatever it left running in its session is killed. The only ways out are the
+/// allowed local ports and a proxy that lives as long as the command. It runs even when no host is allowed, because
+/// only the proxy can tell which host the command wanted.
+priv fn exec_in_sandbox(box: Sandbox, home: str, launch: Launch) -> Outcome
+    needs { Machine } fails { Error, std.sys.IoError }
+{
+    let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
+    let begun: Option<Recorder> = .None
+    let failure = PURGATORY_FAILED
+    // The log names the end only when nothing holds the sandbox any more, because who follows it can accept at once. It
+    // does so for a command that never started, too.
+    errdefer {
+        let refusals = std.sync.Mutex.into_inner(move blocked)
+        if begun is .Some(own) {
+            let recorder = own
+            recorder.end(failure, refusals)
+        }
+    }
+    let status = run_with_way_out(box, home, launch, blocked, mut begun) catch {
+        Error.NoProgram(name) => {
+            failure = NO_PROGRAM
+            fail .NoProgram(name.clone())
+        }
+        _ => ?
+    }
+    let refusals = std.sync.Mutex.into_inner(move blocked)
+    let outcome = Outcome { blocked: refusals, status }
+    if begun is .Some(own) {
+        let recorder = own
+        recorder.end(status, outcome.blocked)
+        outcome.log_problem = recorder.problem.clone()
+        outcome.is_stopped = recorder.is_stopped
+        outcome.has_leftovers = recorder.has_leftovers
+        // Without a sandbox, nobody needs it.
+        if outcome.has_leftovers { note_leftovers(box, recorder.leader, recorder.run) ?? () }
+    }
+    outcome
+}
+
+/// Runs the command and answers its exit status. `begun` gets the recorder once the log names the command.
+priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, blocked: std.sync.Mutex<Vec<Refusal>>, mut begun: Option<Recorder>) -> u8
+    needs { Machine } fails { Error, std.sys.IoError }
+{
+    // Purgatory may have been killed before it could do this.
+    take_back_login(box, home)?
+    defer take_back_login(box, home)?
+    let lock = hold_sandbox(box, .Shared)?
+    defer std.sys.Fs.close_quiet(move lock)
+    if launch.codex_login { lend_codex_login(box, home)? }
+    let gates: Option<Gates> = if is_linux() { .Some(make_gates()?) } else { .None }
+    defer { if gates is .Some(own) { let _ = try std.sys.Fs.remove_tree(own.folder) } }
+    // On macOS, the command reaches the host's ports by itself.
+    let (connect, listen) = if is_linux() { launch.ports() } else { (Vec.new<u16>(), Vec.new<u16>()) }
+    let inner_port = proxy_port_beside(connect, listen)
+    let proxy = listen_at(if gates is .Some(own) { .Socket(own.outward(inner_port)) } else { .Port(0) })?
+    defer std.sys.Net.close_quiet(move proxy)
+    let address = if gates.is_some() { ProxyAddress { port: inner_port } } else { ProxyAddress { port: std.sys.Net.local_port(proxy)?, key: new_proxy_key()? } }
+    let listeners = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move listeners) { move listener => std.sys.Net.close_quiet(move listener) }
+    if gates is .Some(own) { own.open(connect, listen, mut listeners)? }
+    let door: Option<SshDoor> = if launch.ssh.is_some() { .Some(SshDoor { remotes: box.spelled_remotes()?, ..make_ssh_door(gates)? }) } else { .None }
+    defer { if door is .Some(SshDoor { folder: .Some(folder), .. }) { let _ = try std.sys.Fs.remove_tree(folder) } }
+    let ssh_socket = if door is .Some(own) { own.socket.clone() } else { "" }
+    if door.is_some() { listeners.push_linear(listen_at(.Socket(ssh_socket))?) }
+    let access = launch.ssh ?? .Fetch
+    let recorder = Recorder.new(box, launch)?
+    let run = recorder.run.clone()
+    defer { begun = .Some(move recorder) }
+    scope {
+        let serving = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        serving.push_linear(fork { serve_proxy(proxy, address.key, launch.allow, blocked, box, run) })
+        if gates.is_some() { serving.push_linear(fork { delete_environment(gates, listeners[0]) }) }
+        for i in 0..connect.len() { serving.push_linear(fork { forward(listeners[1 + i], .Port(connect[i])) }) }
+        for i in 0..listen.len() { serving.push_linear(fork { call_in(listen[i], listeners[1 + connect.len() + listen.len() + i], listeners[1 + connect.len() + i], blocked) }) }
+        if launch.ssh.is_some() { serving.push_linear(fork { serve_ssh(listeners[listeners.len() - 1], box, access, run) }) }
+        defer Vec.drain_with(move serving) { move task => std.tasks.Task.cancel(move task) }
+        run_until_it_starts(box, home, launch, gates, address, door, listeners, mut recorder)?
+    }
+}
+
+/// Runs the command, and answers its exit status.
+priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, gates: Option<Gates>, proxy: ProxyAddress, door: Option<SshDoor>, listeners: Vec<std.os.Fd>, mut recorder: Recorder) -> u8
+    needs { Machine } fails { Error, std.sys.IoError }
+{
+    let tries: u64 = 1
+    loop {
+        let status = run_sandboxed(sandboxed_command(box, home, launch, gates, proxy, door, recorder.run)?, launch.terminal, mut recorder)?
+        let .Some(own) = gates else { return status }
+        let .Some(reason) = own.problem(listeners[0]) else { return status }
+        if tries == BUBBLEWRAP_TRIES { fail .BubblewrapFailed { reason, fix: bubblewrap_fix() } }
+        tries += 1
+    }
+}
+
+/// The host's ports that it may connect to, and those that it may listen on, each of them once. What it may listen on, it
+/// reaches without the host.
+priv fn Launch.ports(launch: Launch) -> (Vec<u16>, Vec<u16>) {
+    let (connect, listen): (Vec<u16>, Vec<u16>) = ([], [])
+    for port in launch.listen { if !listen.contains(port) { listen.push(port) } }
+    for rule in launch.allow { if rule is .LocalPort(port) && !connect.contains(port) && !listen.contains(port) { connect.push(port) } }
+    (connect, listen)
+}
+
+/// Fails when a command in the folder `cwd` can't start this program. `sandbox-exec` would only say that `execvp` failed.
+priv fn check_program(name: str, cwd: str, env: Vec<str>) needs { std.os.Libc, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let folders: Vec<str> = if name.contains("/") { [cwd.clone()] } else {
+        let paths = [entry["PATH=".len()..entry.len()].clone() for entry in env if entry.starts_with("PATH=")]
+        [std.path.join(cwd, folder) for folder in (paths.pop() ?? "/usr/bin:/bin").split(":")]
+    }
+    // Only there because the call wants a folder. Every path below is a whole one.
+    let top = std.os.DirFd.open_dir("/") catch { std.os.Errno { code } => fail std.sys.io_of(code, "/") }
+    defer top.close_quiet()
+    let drives = if is_linux() && is_wsl() { windows_drives(text_at("/proc/self/mountinfo")) } else { [] }
+    let (is_there, is_in_windows) = (false, false)
+    for folder in folders {
+        let path = std.path.join(folder, name)
+        let .Ok(stat) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { continue }
+        // In WSL, the programs of Windows are in the PATH, too.
+        if lies_at_any(path, drives) {
+            is_in_windows = true
+            continue
+        }
+        if stat.kind is .File && top.access_bytes(std.bytes.of_str(path), std.os.X_OK) { return }
+        is_there = is_there || stat.kind is .File || name.contains("/")
+    }
+    if is_there { fail .NotAProgram(name.clone()) }
+    if is_in_windows { fail .WindowsProgram(name.clone()) }
+    fail .NoProgram(name.clone())
+}
+
+/// Purgatory's output and errors can be the user's terminal, open for reading too. Whoever reads from it takes what the
+/// user types there, so on macOS the command gets them opened again, only for writing. On Linux it could open them for
+/// reading again, so Purgatory passes its output on.
+const WITHOUT_READING: str = """
+    check() {
+      [ -w "$$1" ] && return
+      echo "purgatory: $$1 belongs to another user, so the command can't write to it. Redirect its output and errors." >&2
+      exit 125
+    }
+    exec 3>&1 4>&2
+    if [ -t 1 ]; then at=$$(/usr/bin/tty <&3); check "$$at"; exec > "$$at"; fi
+    if [ -t 2 ]; then at=$$(/usr/bin/tty <&4); check "$$at"; exec 2> "$$at"; fi
+    exec 3>&- 4>&-
+    exec "$$@"
+    """
+
+/// The call that starts the command in the sandbox, with this proxy.
+priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, gates: Option<Gates>, proxy: ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError }
+{
+    let cwd = std.path.normalize(std.path.join(box.project(), launch.cwd))
+    let own: Vec<str> = [box.project(), box.home(), box.temp()]
+    if !(own.any() { folder => cwd == folder || cwd.starts_with("$folder/") }) { fail .OutsideOfCopy(launch.cwd.clone()) }
+    if (try std.sys.Fs.list(cwd)).is_err() { fail .NoFolderInCopy(launch.cwd.clone()) }
+    let env = command_environment(box, launch.env, proxy, launch.allow, door)
+    check_program(launch.command[0], cwd, env)?
+    let local_ports: Vec<u16> = [proxy.port]
+    for rule in launch.allow { if rule is .LocalPort(port) { local_ports.push(port) } }
+    let rules = SandboxRules {
+        local_ports,
+        listen_ports: launch.listen.clone(),
+        any_local_port: launch.allow.any() { rule => rule is .LocalPorts },
+        macos_certificates: launch.macos_certificates,
+        own_terminal: launch.terminal.is_some(),
+        gates: gates.clone(),
+        sockets: if door is .Some(own) { [own.socket.clone()] } else { [] },
+        cwd: .Some(cwd.clone()),
+        run: .Some(run.clone()),
+        ..box.rules(home)?
+    }
+    if gates is .Some(own) {
+        let (connect, listen) = launch.ports()
+        connect.push(proxy.port)
+        let call: Vec<str> = ["/bin/sh", "-c", SET_ERRORS_ASIDE, "sh", own.complaints()]
+        call.append_move(confined(rules, through_gates(connect, listen, launch.command))?)
+        std.sys.write_text(own.environment(), std.text.join(env, "\0"))?
+        return command_of(call, "/", ["PATH=/usr/bin:/bin"])
+    }
+    let call: Vec<str> = if launch.terminal.is_none() && (std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)) {
+        ["/bin/sh", "-c", WITHOUT_READING, "sh"]
+    } else { [] }
+    // They name libraries for every program, such as one in the copy, and `sandbox-exec` runs outside. macOS takes them away
+    // from its own programs only while System Integrity Protection is on.
+    let (loading, others) = ([entry.clone() for entry in env if loads_code(entry)], [entry.clone() for entry in env if !loads_code(entry)])
+    let command: Vec<str> = if loading.is_empty() { [] } else { ["/usr/bin/env"] }
+    command.append_move(loading)
+    command.append_cloned(launch.command)
+    call.append_move(confined(rules, command)?)
+    command_of(call, cwd, others)
+}
+
+priv fn loads_code(entry: str) -> bool { entry.starts_with("DYLD_") || entry.starts_with("LD_") }
+
+priv fn command_of(call: Vec<str>, cwd: str, env: Vec<str>) -> std.sys.Command {
+    std.sys.Command { args: call[1..call.len()].to_vec(), cwd: cwd.clone(), env: .Some(env.clone()), ..std.sys.command(call[0]) }
+}
+
+/// Runs the command and answers its exit status.
+priv fn run_sandboxed(sandboxed: std.sys.Command, terminal: Option<UserTerminal>, mut recorder: Recorder) -> u8
+    needs { Machine } fails { std.sys.IoError }
+{
+    keep_files_to_itself()?
+    if terminal is .Some(users) { return run_in_terminal(sandboxed, users, mut recorder)? }
+    let signals = watch_stops()?
+    defer signals.close()?
+    let passes_on = recorder.logs_output || (is_linux() && (std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)))
+    let output: std.sys.Stream = if passes_on { .Capture } else { .Inherit }
+    let child = std.sys.spawn_io(sandboxed, std.sys.SpawnOptions {
+        // Outside the terminal's foreground group, reading from the terminal would stop the command.
+        stdin: if std.sys.Stdio.is_tty(0) { .Null } else { .Inherit }, stdout: output.clone(), stderr: output,
+        // The command leads its own session, so the terminal sends Ctrl-C only to Purgatory.
+        own_group: true, detached: true, reset_sigpipe: true,
+    })?
+    let leader = child.pid().to_i32()
+    recorder.leader = leader
+    defer { recorder.has_leftovers = !end_session(leader, recorder.run) }
+    defer child.abort()
+    if passes_on { return pass_output_on(mut child, signals, mut recorder)? }
+    loop {
+        let ended = child.wait_within(SIGNAL_CHECK_NS)?
+        // Also when the command ended by itself meanwhile: whoever stops a run doesn't want its changes accepted.
+        if std.sys.Signals.try_recv(signals)? is .Some(signal) { break recorder.stopped_by(signal) }
+        if ended is .Some(exit) { break exit_status(exit) }
+    }
+}
+
+/// Watches for everything that politely tells Purgatory to stop. Without that, Purgatory would be gone and its command not.
+priv fn watch_stops() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } {
+    std.sys.Signals.open([.Int, .Term, .Hup, .Quit])?
+}
+
+/// The status of a program that this signal ended.
+priv fn stopped_by(signal: std.sys.Signal) -> u8 { 128 + signal.number().to_u8() }
+
+/// Whatever started Purgatory can have left files open in it. A command must not get those.
+priv fn keep_files_to_itself() needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    for file in std.sys.Fs.list("/dev/fd")? {
+        let number = std.num.parse_u64(file.name) ?? continue
+        if number <= 2 { continue }
+        // By now, the one for this list is closed.
+        if (try std.sys.close_on_exec(number.to_i32())) is .Err(std.os.Errno { code }) && code != std.os.EBADF { fail std.sys.io_of(code, "/dev/fd/${file.name}") }
+    }
+}
+
+/// How long output can wait while the command writes nothing to its other stream.
+const OUTPUT_CHECK_NS: u64 = 10_000_000
+/// A process that outlives the command could go on writing.
+const MOST_READS_AFTER_END: u64 = 64
+
+/// `SIG_IGN`
+const IGNORE_SIGNAL: u64 = 1
+
+/// Shows and logs what the command writes, until it ends or a signal tells Purgatory to stop.
+priv fn pass_output_on(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher, mut recorder: Recorder) -> u8
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Signals } fails { std.sys.IoError }
+{
+    // When nobody reads the output any more, Purgatory has to live long enough to stop the command.
+    let before = std.sys.ProcSys.signal(std.sys.SIGPIPE, IGNORE_SIGNAL)
+    defer { let _ = std.sys.ProcSys.signal(std.sys.SIGPIPE, before) }
+    let written = std.bytes.Bytes.new()
+    let has_stdout = true
+    let has_stderr = true
+    let reads_after_end: u64 = 0
+    loop {
+        let ended = child.try_wait()?
+        let was_quiet = true
+        for stream in [OutputStream.Stdout, OutputStream.Stderr] {
+            let is_error = stream is .Stderr
+            if !(if is_error { has_stderr } else { has_stdout }) { continue }
+            let patience = if ended.is_some() || (is_error && has_stdout) { 0 } else { OUTPUT_CHECK_NS }
+            written.clear()
+            let read = try { if is_error { child.read_stderr_within(mut written, patience)? } else { child.read_stdout_within(mut written, patience)? } } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue,
+                _ => ?,
+            }
+            if read == 0 {
+                if is_error { has_stderr = false } else { has_stdout = false }
+                continue
+            }
+            was_quiet = false
+            // As if the command had written to a closed pipe itself.
+            let stopped = write_unless_stopped(if is_error { 2 } else { 1 }, written, signals) catch { std.os.Errno { .. } => return 128 + 13, _ => ? }
+            if stopped is .Some(signal) { return recorder.stopped_by(signal) }
+            recorder.take(stream, written)
+        }
+        recorder.keep_up()
+        if std.sys.Signals.try_recv(signals)? is .Some(signal) { break recorder.stopped_by(signal) }
+        if ended is .Some(exit) {
+            reads_after_end += 1
+            if was_quiet || reads_after_end > MOST_READS_AFTER_END { break exit_status(exit) }
+        }
+        if !has_stdout && !has_stderr { let _ = child.wait_within(SIGNAL_CHECK_NS)? }
+    }
+}
+
+/// So much always fits into a pipe or a socket that says it has room, so that writing it doesn't wait. macOS promises 512
+/// bytes, and Linux 4096.
+const WRITTEN_AT_ONCE: u64 = if std.os.target() is .Linux { 4_096 } else { 512 }
+
+/// Writes all of it, also when nobody reads for a long time. Answers the signal that told Purgatory to stop meanwhile.
+priv fn write_unless_stopped(output: i32, bytes: [u8], signals: std.sys.SignalWatcher) -> Option<std.sys.Signal>
+    needs { std.os.Libc, std.sys.Signals } fails { std.os.Errno, std.sys.IoError }
+{
+    let at: u64 = 0
+    while at < bytes.len() {
+        if std.os.term_poll(output, CAN_WRITE, (SIGNAL_CHECK_NS / 1_000_000).to_i32()) <= 0 {
+            if std.sys.Signals.try_recv(signals)? is .Some(signal) { return .Some(signal) }
+            continue
+        }
+        let end = std.num.min(at + WRITTEN_AT_ONCE, bytes.len())
+        std.os.write_raw_all(output, bytes[at..end])?
+        at = end
+    }
+    .None
+}
+
+pub fn Sandbox.rules(box: Sandbox, home: str) -> SandboxRules needs { std.sys.Fs } fails { std.sys.IoError } {
+    let unreadable = secret_paths(home)
+    unreadable.push(box.original.clone())
+    SandboxRules {
+        writable: [box.project(), box.home(), box.temp()],
+        unreadable,
+        sandboxes: .Some(purgatory_folder(home)?),
+    }
+}
+
+priv fn exit_status(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => PURGATORY_FAILED,
+    }
+}
+
+/// The exit status when Purgatory itself fails, as in Docker.
+const PURGATORY_FAILED: u8 = 125

@@ -1,0 +1,473 @@
+namespace purgatory
+
+/// What arrived when a sandbox was accepted into a branch.
+@derive(Eq)
+pub struct Landed {
+    pub review: Review
+    /// How many commits, with the one that Purgatory made of what wasn't committed.
+    pub commits: u64
+    /// Whether there was no such branch before.
+    pub is_new: bool
+    /// Changed, but git ignores it, so no commit has it.
+    pub ignored: Vec<str>
+    /// Why the sandbox isn't as it should be now, although the branch is. Mostly empty.
+    pub trouble: str = ""
+}
+
+/// Brings the commits of the sandbox into a branch of the project, with one more for what wasn't committed. The files of
+/// the user stay as they are, and so does the branch when both don't fit together. The sandbox is gone afterwards, unless
+/// it has commits that aren't below the checked out one.
+///
+/// Git packs the commits inside the sandbox. Outside, they first go into a repository of their own beside the sandbox, and
+/// only what is fine there reaches the project. No name that a command chose becomes the name of anything.
+priv fn accept_into_branch(known: Sandbox, home: str, branch: str, read: Reading = .AsShown) -> Landed
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    let lock = hold_sandbox(known, .ExclusiveNonBlocking)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let box = ((try read_record(known.root)).ok() ?? fail .UnknownSandbox(known.id.clone())).recovered()?
+    let review = review_with_history(box, home)?
+    box.refuse_unread(read, review, .None)?
+    for git_folder in [box.in_original(".git"), box.in_copy(".git")] {
+        if !std.sys.Fs.exists(git_folder)? { fail .NoRepository { id: box.id.clone(), path: box.original.clone() } }
+    }
+    if review.history.is_unknown { fail .GitFailed("The git history of the sandbox can't be read.") }
+    let rest = box.uncommitted(home, review)?
+    if rest.gone.is_empty() && rest.there.is_empty() && review.history.taken().is_empty() { fail nothing_for_branch(box, rest) }
+
+    let tips = box.tips_beside(branch)?
+    let place = "${box.root}/branch"
+    std.sys.Fs.remove_tree(place)?
+    std.sys.Fs.create_dir_mode(place, PRIVATE)?
+    defer { let _ = try std.sys.Fs.remove_tree(place) }
+    let tip = box.commit_rest(home, rest)?
+    if box.ask_inside(home, PACK, [tip.clone()], tips)?.starts_with("nothing") { fail nothing_for_branch(box, rest) }
+    take_bundle(without_links("${box.temp()}/purgatory-branch/bundle"), "$place/bundle")?
+    let commits = box.fetch_apart(place, tips)?
+    box.refuse_unseen(place, tips, commits, review.history.taken(), tip, rest)?
+    let named: Set<str> = Set.new()
+    for commit in review.history.taken() { for path in commit.files { named.insert(path.clone()) } }
+    box.refuse_unlike(place, review, named, set_of(rest.ignored))?
+    // The settings of the copy can make git run a program that changes files after the review.
+    if review_sandbox(box)?.changes != review.changes { fail .ReviewOutdated(box.id.clone()) }
+    let is_new = box.land(place, branch)?
+
+    // The branch is there now, so nothing from here on may say that it isn't.
+    let trouble = try {
+        if review.keeps_sandbox([]) {
+            // The next time, only what comes after this is new.
+            box.know_commits(commits, "")?
+            box.ask_inside(home, "git reset -q \"$$1\"", [tip], "")?
+        } else { delete_sandbox(box)? }
+        ""
+    } catch {
+        std.sys.IoError { kind, path } => system_trouble(kind, path).line(),
+        // Its own sentence says that nothing was accepted.
+        Error.GitFailed(reason) => std.text.replace(reason, "\n", " "),
+        e => e.trouble().line(),
+    }
+    review.left_out = rest.left_out.clone()
+    Landed { review, commits: commits.len(), is_new, ignored: rest.ignored, trouble }
+}
+
+/// Takes the bundle out of the sandbox. Given anything else, such as a whole repository, git would read its settings.
+priv fn take_bundle(from: str, to: str) needs { FolderReading, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError } {
+    let entry = std.sys.Fs.lstat(from)?
+    if !(entry.kind is .File) || !clone_reviewed(from, to, entry)? { fail .GitFailed("The sandbox made no bundle.") }
+    let bundle = std.sys.Fs.open(to, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move bundle)
+    let head = std.bytes.Bytes.new()
+    std.sys.Fs.read_at(bundle, 0, BUNDLES[0].len(), mut head)?
+    if !(BUNDLES.any() { kind => kind == std.text.from_utf8_lossy(head) }) { fail .GitFailed("The sandbox made no bundle.") }
+}
+
+/// How each kind of bundle begins.
+const BUNDLES: [str; 2] = ["# v2 git bundle\n", "# v3 git bundle\n"]
+
+priv fn nothing_for_branch(box: Sandbox, rest: Uncommitted) -> Error {
+    .NothingForBranch { id: box.id.clone(), ignored: rest.ignored.clone(), left_out: rest.left_out.clone() }
+}
+
+/// The branch for whoever names none.
+pub fn Sandbox.own_branch(box: Sandbox) -> str { "purgatory/${box.id}" }
+
+/// What arrived in this branch, and what didn't, in whole sentences.
+priv fn about_landed(landed: Landed, branch: str, id: str) -> Vec<str> {
+    let word = shell_word(branch)
+    let sentences: Vec<str> = [
+        "${if landed.is_new { "Made the branch" } else { "Added to the branch" }} $word: ${counted(landed.commits, "commit")}. To read: git log -p HEAD..$word",
+        "Your files are as before. To bring the branch into them: git merge $word",
+    ]
+    sentences.append_move(landed.missing(id))
+    let left = landed.review.history.left_behind()
+    if !left.is_empty() { sentences.push(about_left(left, id)) }
+    sentences
+}
+
+/// What didn't go as one would expect.
+pub fn Landed.missing(landed: Landed, id: str) -> Vec<str> {
+    let sentences = not_in_branch(landed.ignored, landed.review.left_out)
+    if !landed.trouble.is_empty() { sentences.push("The branch has everything, but the sandbox $id couldn't be cleaned up: ${landed.trouble}") }
+    sentences
+}
+
+priv fn not_in_branch(ignored: Vec<str>, left_out: Vec<str>) -> Vec<str> {
+    let sentences: Vec<str> = []
+    if !ignored.is_empty() { sentences.push("Not in the branch, because git ignores it: ${few_of(ignored)}") }
+    if !left_out.is_empty() { sentences.push("Not copied: ${few_of(left_out)}") }
+    sentences
+}
+
+/// Runs a script and adds how it ended and what it complained about, each after a NUL.
+priv fn with_verdict(script: str) -> str {
+    "work() {\n$script\n}\nexec 3>&1\nsaid=$$( { (work \"$$@\") 2>&1 >&3 3>&-; } ); printf '\\0%s\\0%s' \"$$?\" \"$$said\""
+}
+
+/// What such a script printed.
+priv fn printed_with_verdict(printed: Option<std.bytes.Bytes>) -> str fails { Error } {
+    let answer = std.text.from_utf8_lossy(printed ?? fail .GitFailed("It gave no answer."))
+    let words = answer.split("\0")
+    let said = words.pop() ?? ""
+    if (words.pop() ?? "") != "0" { fail .GitFailed(said.trim().clone()) }
+    std.text.join(words, "\0")
+}
+
+/// Git may have a long history to pack and to check.
+const LONGEST_TRANSFER_NS: u64 = 600_000_000_000
+
+/// With the rights of a command, in the copy.
+priv fn Sandbox.ask_inside(box: Sandbox, home: str, script: str, args: Vec<str>, input: str) -> str
+    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError }
+{
+    printed_with_verdict(output_in_sandbox(git_in_copy(box, home, with_verdict(script), args)?, input, LONGEST_TRANSFER_NS, LONGEST_GIT_ANSWER)?)?
+}
+
+/// Whoever made the project can have put hooks and settings into its `.git`, and they would run with the rights of the user.
+/// So git runs no hook here, and starts no other program: a remote can name one, and so can a shortcut for its address. Since
+/// git 2.54, a hook can also be a setting, and then only its own name turns it off. That can be any bytes, which a pattern only
+/// matches without a language. The setting for the names in another
+/// repository can't stay empty: git would then know none of them, and look at every object instead.
+const WITH_USERS_RIGHTS: str = """
+    unset $$(git rev-parse --local-env-vars)
+    export GIT_ALLOW_PROTOCOL=file GIT_NO_LAZY_FETCH=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \\
+      GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=core.alternateRefsCommand \\
+      GIT_CONFIG_VALUE_2='f() { git --git-dir="$$1" for-each-ref --format="%(objectname)"; }; f'
+    count=3
+    while IFS= read -r key; do
+      [ "$$key" ] || continue
+      export "GIT_CONFIG_KEY_$$count=$${key%.*}.enabled" "GIT_CONFIG_VALUE_$$count=false"
+      count=$$((count + 1))
+    done <<END
+    $$(LC_ALL=C git config --name-only --get-regexp '^hook[.].*[.]event$$')
+    END
+    export GIT_CONFIG_COUNT=$$count
+    """
+
+/// With the rights of the user, in the project. It never looks into the copy.
+pub fn Sandbox.ask_outside(box: Sandbox, script: str, args: Vec<str>, input: str) -> str needs { std.sys.Clock, std.sys.Process } fails { Error, std.sys.IoError } {
+    // Purgatory may run in a hook, where git names the repository in its environment.
+    let call: Vec<str> = ["-c", with_verdict("$WITH_USERS_RIGHTS\n$script"), "sh"]
+    call.append_cloned(args)
+    let printed = printed_within(std.sys.Command { args: call, cwd: box.original.clone(), ..std.sys.command("/bin/sh") }, input, LONGEST_TRANSFER_NS, LONGEST_GIT_ANSWER)?
+    printed_with_verdict(if printed.is_whole { .Some(printed.text) } else { .None })?
+}
+
+/// $1 is the branch. Prints whether it can take commits, and then what the project has, one name per line. Where the volume
+/// takes Main for main, git would write into the file of the other branch, even when that is checked out. The volume itself
+/// says so, because the setting of git can be missing or wrong. Every repository has a HEAD.
+const LOOK_AT_PROJECT: str = """
+    case "$$1" in -* | HEAD) echo bad; exit 0;; esac
+    if ! git check-ref-format "refs/heads/$$1"; then echo bad; exit 0; fi
+    folder=$$(git rev-parse --path-format=absolute --git-common-dir)
+    case=$$([ ! "$$folder/head" -ef "$$folder/HEAD" ] || echo i)
+    if git worktree list --porcelain | grep -qxF$$case "branch refs/heads/$$1"; then echo used; exit 0; fi
+    if [ "$$case" ] && ! git for-each-ref --format='%(refname)' refs/heads | grep -qxF "refs/heads/$$1"; then
+      if git show-ref --quiet --verify "refs/heads/$$1" || git for-each-ref --format='%(refname)' refs/heads | grep -qixF "refs/heads/$$1"; then echo spelled; exit 0; fi
+    fi
+    echo free
+    git for-each-ref --format='%(objectname)' || exit
+    git rev-parse --quiet --verify HEAD
+    exit 0
+    """
+
+/// The commits that the project has already. Fails when this branch can't take others.
+priv fn Sandbox.tips_beside(box: Sandbox, branch: str) -> str needs { std.sys.Clock, std.sys.Process } fails { Error, std.sys.IoError } {
+    let printed = box.ask_outside(LOOK_AT_PROJECT, [branch.clone()], "")?
+    let lines = printed.lines()
+    match lines.get_cloned(0) ?? "" {
+        "free" => std.text.join(["$line\n" for line in lines.slice(1, lines.len())], ""),
+        "used" => fail .BranchInUse(branch.clone()),
+        "spelled" => fail .BranchSpelledElse(branch.clone()),
+        _ => fail .BadBranch(branch.clone()),
+    }
+}
+
+/// What a sandbox has that isn't in its last commit.
+priv struct Uncommitted {
+    gone: Vec<str> = []
+    /// New or changed.
+    there: Vec<str> = []
+    /// Changed, but git ignores it.
+    ignored: Vec<str> = []
+    /// Never copied back, and in no commit either.
+    left_out: Vec<str> = []
+}
+
+pub fn Uncommitted.paths(rest: Uncommitted) -> Vec<str> {
+    let paths = rest.gone.clone()
+    paths.append_cloned(rest.there)
+    paths
+}
+
+/// Prints three lists with an empty word between them: what differs from the last commit, the files that git was told not to
+/// look at, and what the last commit has different from $1, which was the last one when the project was copied.
+const UNCOMMITTED: str = """
+    git -c status.renames=false status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none || exit
+    printf '\\0'
+    git ls-files -v -z | LC_ALL=C tr '\\n\\000' '\\000\\n' | LC_ALL=C grep '^[a-zS] ' | LC_ALL=C tr '\\n\\000' '\\000\\n'
+    printf '\\0'
+    none=$$(git hash-object -t tree /dev/null)
+    then=$$(git rev-parse --quiet --verify "$$1^{tree}") || then=$$none
+    now=$$(git rev-parse --quiet --verify 'HEAD^{tree}') || now=$$none
+    git diff-tree -r -z --name-only --no-renames "$$then" "$$now"
+    """
+
+/// The three lists. A program that git starts can write between them.
+priv fn lists_of_uncommitted(printed: str) -> Vec<Vec<str>> fails { Error } {
+    let lists: Vec<Vec<str>> = [[]]
+    for word in printed.split("\0") {
+        if word.is_empty() && lists.len() < 3 { lists.push([]) } else { lists[lists.len() - 1].push(word.clone()) }
+    }
+    let is_whole = lists.len() == 3 && lists[0].all() { record => record.len() > 3 && std.bytes.of_str(record)[2] == ' ' } && lists[1].all() { record => record.len() > 2 && std.bytes.of_str(record)[1] == ' ' }
+    if !is_whole { fail .GitFailed("The answer of git in the sandbox makes no sense.") }
+    lists
+}
+
+/// The sandbox's git knows what isn't committed. The review doesn't: it compares with the project, which may have the same
+/// change already, or another one. What the user hadn't committed before the copy stays out, unless a command changed it.
+priv fn Sandbox.uncommitted(box: Sandbox, home: str, review: Review) -> Uncommitted
+    needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError }
+{
+    let lists = lists_of_uncommitted(box.ask_inside(home, UNCOMMITTED, [text_at(box.known_commits()).lines().get_cloned(0) ?? ""], "")?)?
+    let committed = set_of(lists[2])
+    let reviewed = set_of([change.path.clone() for change in review.changes])
+
+    // Git doesn't answer about a path that something else than a folder leads to.
+    let others = set_of([change.path.clone() for change in review.changes if change.after is .Some(after) && !(after.kind is .Dir)])
+    let paths = [path.clone() for path in reviewed.items() if !(folders_down_to(folder_of(path)).any() { folder => others.contains(folder) })]
+    let ignored = set_of(box.ask_inside(home, "git check-ignore -z --stdin || [ $$? = 1 ]", [], std.text.join(["$path\0" for path in paths], ""))?.split("\0"))
+
+    let rest = Uncommitted {}
+    for record in lists[0] {
+        let path = record[3..record.len()].clone()
+        if box.never_takes(path) || is_finder_name(path) { continue }
+        if path.ends_with("/") {
+            // A repository in the repository. Git only names its folder.
+            for change in review.changes {
+                if change.path.starts_with(path) && !is_dir(change.after) && !ignored.contains(change.path) { rest.there.push(change.path.clone()) }
+            }
+        } else if reviewed.contains(path) || committed.contains(path) || box.differs_from_base(path)? {
+            if record[0..2].contains("D") { rest.gone.push(path) } else { rest.there.push(path) }
+        }
+    }
+    for record in lists[1] {
+        let path = record[2..record.len()].clone()
+        if box.never_takes(path) || is_finder_name(path) { continue }
+        if (folders_down_to(folder_of(path)).any() { folder => others.contains(folder) }) {
+            rest.gone.push(path)
+            continue
+        }
+        let now = (try std.sys.Fs.lstat(box.in_copy(path))).ok()
+        let differs = box.differs_from_base(path)?
+        if now is .Some(entry) && !(entry.kind is .Dir) {
+            if differs || committed.contains(path) { rest.there.push(path) }
+        } else if differs {
+            // One that was missing before is only outside of what the user checked out.
+            rest.gone.push(path)
+        }
+    }
+
+    // The folder says enough about what is in it.
+    rest.ignored = [path.clone() for path in paths if ignored.contains(path) && !(folders_down_to(folder_of(path)).any() { folder => ignored.contains(folder) })]
+    rest.ignored.sort()
+    // A commit arrives as it is, also with Finder's notes in it.
+    rest.left_out = [path.clone() for path in review.left_out if !committed.contains(path)]
+    rest
+}
+
+/// Whether a file of the copy isn't what was copied there. A folder in its place that was there before is no change.
+priv fn Sandbox.differs_from_base(box: Sandbox, path: str) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let now = (try std.sys.Fs.lstat(box.in_copy(path))).ok()
+    if is_without_base(path) { return if now is .Some(entry) { box.touched(path, entry) } else { std.sys.Fs.exists(box.in_original(path))? } }
+    let then = (try std.sys.Fs.lstat(box.in_base(path))).ok()
+    match (then, now) {
+        (.None, .None) => false,
+        (.Some(before), .Some(after)) => !(before.kind is .Dir && after.kind is .Dir) && !same_entry(box.in_base(path), before, box.in_copy(path), after)?,
+        _ => true,
+    }
+}
+
+/// Makes an index with the last commit in it, without the files on stdin.
+const TAKE_AWAY: str = """
+    if [ -n "$$(git ls-files --unmerged | head -n 1)" ]; then echo "A merge in the sandbox isn't finished." >&2; exit 1; fi
+    export GIT_INDEX_FILE="$$TMPDIR/purgatory-index"
+    git read-tree "$$(git rev-parse --quiet --verify 'HEAD^{commit}' || echo --empty)" && git update-index -z --force-remove --stdin
+    """
+
+/// Adds the files on stdin to that index, and commits it on top of the last commit. $1 is the message. Prints the last commit
+/// then. No hook runs.
+const COMMIT_REST: str = """
+    export GIT_INDEX_FILE="$$TMPDIR/purgatory-index"
+    last=$$(git rev-parse --quiet --verify 'HEAD^{commit}')
+    git update-index -z --add --remove --replace --stdin || exit
+    tree=$$(git write-tree) || exit
+    if [ -n "$$last" ] && [ "$$tree" = "$$(git rev-parse "$$last^{tree}")" ]; then echo "$$last"; exit; fi
+    [ -n "$$(git config user.name)" ] || export GIT_AUTHOR_NAME=Purgatory GIT_COMMITTER_NAME=Purgatory
+    [ -n "$$(git config user.email)" ] || export GIT_AUTHOR_EMAIL=purgatory@localhost GIT_COMMITTER_EMAIL=purgatory@localhost
+    git commit-tree "$$tree" $${last:+-p "$$last"} -m "$$1"
+    """
+
+priv fn Sandbox.commit_rest(box: Sandbox, home: str, rest: Uncommitted) -> str needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError } {
+    box.ask_inside(home, TAKE_AWAY, [], std.text.join(["$file\0" for file in rest.gone], ""))?
+    let there = std.text.join(["$file\0" for file in rest.there], "")
+    let tip = box.ask_inside(home, COMMIT_REST, ["Changes in Purgatory sandbox ${box.id} that were not committed"], there)?.trim().clone()
+    if !is_commit_name(tip) { fail .GitFailed("The sandbox named no commit.") }
+    tip
+}
+
+/// Packs $1 and what is below it into a bundle, without what the project has. That comes on stdin, and the copy can lack some
+/// of it. A repository of its own has the one name that a bundle needs, so nothing in the copy changes.
+const PACK: str = """
+    at=$$TMPDIR/purgatory-branch
+    unset GIT_WORK_TREE
+    rm -rf -- "$$at"
+    env -u GIT_DIR git init -q --bare --template= --object-format="$$(git rev-parse --show-object-format)" "$$at" || exit
+    echo "$$(pwd -P)/.git/objects" > "$$at/objects/info/alternates"
+    if [ -f .git/shallow ]; then cp .git/shallow "$$at/shallow" || exit; fi
+    git cat-file --batch-check='%(objectname)' | awk 'NF == 1 { print "^" $$1 }' > "$$at/wanted"
+    echo refs/heads/out >> "$$at/wanted"
+    export GIT_DIR="$$at"
+    git update-ref refs/heads/out "$$1" || exit
+    if [ -z "$$(git rev-list --max-count=1 --stdin < "$$at/wanted")" ]; then echo nothing; exit 0; fi
+    git bundle create -q "$$at/bundle" --stdin < "$$at/wanted"
+    """
+
+/// Fetches $1/bundle into the repository $1/git, which borrows what the project has, and checks every new object. Git
+/// before 2.46 doesn't do that by itself for a bundle. What the project has comes on stdin, and gets names there: for a shallow
+/// repository, git doesn't ask the project for them, and then misses what a partial clone never got. Prints the commits as `NEW_COMMITS` does, each with the modes and
+/// the names of its files.
+const FETCH_APART: str = """
+    apart=$$1/git
+    git init -q --bare --template= --object-format="$$(git rev-parse --show-object-format)" "$$apart" || exit
+    git rev-parse --path-format=absolute --git-path objects > "$$apart/objects/info/alternates" || exit
+    shallow=$$(git rev-parse --path-format=absolute --git-path shallow)
+    if [ -f "$$shallow" ]; then cp "$$shallow" "$$apart/shallow" || exit; fi
+    export GIT_DIR="$$apart"
+    known=$$(cat)
+    printf '%s\\n' "$$known" | awk 'NF { print "create refs/known/" NR " " $$1 }' | git update-ref --stdin 2> /dev/null
+    git -c protocol.file.allow=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance \\
+      "$$1/bundle" +refs/heads/out:refs/heads/out || exit
+    for pack in "$$apart"/objects/pack/*.pack; do
+      # After a branch that failed late, the project can have every object already.
+      [ -e "$$pack" ] || continue
+      git index-pack --fsck-objects -o "$$1/checked.idx" "$$pack" > /dev/null || exit
+    done
+    { printf '%s\\n' "$$known" | sed '/./s/^/^/'; echo refs/heads/out; } | git --no-pager -c log.showSignature=false -c log.showRoot=true log --no-color -c --raw -z --no-renames \\
+      --no-abbrev --no-ext-diff --no-textconv --ignore-submodules=none --format='%x00/%H' --stdin
+    """
+
+/// Prints which filter the files on stdin go through in the fetched commits.
+const FILTERS: str = """
+    export GIT_DIR="$$1/git" GIT_INDEX_FILE="$$1/index"
+    git read-tree refs/heads/out && git check-attr --cached -z --stdin filter
+    """
+
+/// Prints the fetched commits that aren't below those on stdin. The project can lack some of these by now.
+const NOT_BELOW: str = "GIT_DIR=\"$$1/git\" git rev-list --ignore-missing --stdin refs/heads/out"
+
+/// Fails when the branch would get something that the review didn't show: the review asked git in the sandbox, with the
+/// settings and files of a command. What the project had when it was copied is no news, and `last` is the commit that
+/// Purgatory had made of the `rest`.
+priv fn Sandbox.refuse_unseen(box: Sandbox, place: str, tips: str, commits: Vec<Commit>, reviewed: Vec<Commit>, last: str, rest: Uncommitted)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError }
+{
+    let made = set_of(rest.there)
+    let shown: Map<str, Set<str>> = Map.new()
+    shown.insert(last.clone(), set_of(rest.paths()))
+    for commit in reviewed { shown.insert(commit.hash.clone(), set_of(commit.files)) }
+    let recorded = text_at(box.known_commits()).lines()
+    // The review named these before an accept brought their files. What is below them, it may not have seen.
+    let brought = set_of([name[1..name.len()].clone() for name in recorded if name.starts_with(ONLY_FILES)])
+    let known = std.text.join(["^$name\n" for name in tips.lines()], "")
+    for name in recorded { if !name.starts_with(ONLY_FILES) { known.push("^$name\n") } }
+    let news = set_of(box.ask_outside(NOT_BELOW, [place.clone()], known)?.lines())
+    for commit in commits {
+        if !news.contains(commit.hash) || brought.contains(commit.hash) { continue }
+        let .Some(files) = shown.get_view(commit.hash) else { fail .UnfitCommits { id: box.id.clone(), reason: "include one that the review didn't show,", path: commit.hash.clone() } }
+        for path in commit.files {
+            // Where a folder became a file, all that was in the folder is gone. The user can have deleted it before.
+            if commit.hash == last && (folders_down_to(folder_of(path)).any() { folder => made.contains(folder) }) { continue }
+            if !files.contains(path) { fail .UnfitCommits { id: box.id.clone(), reason: "hold a file that the review didn't show,", path: path.clone() } }
+        }
+    }
+}
+
+/// The new commits. Fails when one of them holds what no accept brings.
+priv fn Sandbox.fetch_apart(box: Sandbox, place: str, tips: str) -> Vec<Commit> needs { std.sys.Clock, std.sys.Process } fails { Error, std.sys.IoError } {
+    let (commits, files) = listed_commits(box.ask_outside(FETCH_APART, [place.clone()], tips)?)
+    let paths = ""
+    let names: Vec<Vec<str>> = []
+    for entries in files {
+        let own: Vec<str> = []
+        for i in 0..entries.len() / 2 {
+            let (modes, path) = (entries[2 * i].clone(), entries[2 * i + 1].clone())
+            // The hashes come behind the modes, and can hold the same digits.
+            if modes.replace(":", "").split(" ").contains(SUBMODULE_MODE) { fail .UnfitCommits { id: box.id.clone(), reason: "change the submodule", path } }
+            let is_link = modes.contains(LINK_MODE) && leads_to_purgatory(path)
+            if is_link || box.never_takes(path) { fail .UnfitCommits { id: box.id.clone(), reason: "hold a file that Purgatory never copies back,", path } }
+            paths.push("$path\0")
+            own.push(path)
+        }
+        names.push(own)
+    }
+    let filters = box.ask_outside(FILTERS, [place.clone()], paths)?.split("\0")
+    for i in 0..filters.len() / 3 {
+        if filters[3 * i + 2] == "lfs" { fail .UnfitCommits { id: box.id.clone(), reason: "hold a file of Git LFS, which keeps its content somewhere else,", path: filters[3 * i].clone() } }
+    }
+    [Commit { hash: commits[i][0].clone(), place: "", subject: "", files: names[i].clone() } for i in 0..commits.len()]
+}
+
+const SUBMODULE_MODE: str = "160000"
+const LINK_MODE: str = " 120000 "
+
+/// Merges the branch $1 into what was fetched into $2/git, when it has something else, and then lets the project fetch that. So
+/// the branch only ever moves forward, and git refuses one that is checked out by now. $3 is the message of a merge.
+const LAND: str = """
+    apart=$$2/git
+    old=$$(git rev-parse --quiet --verify "refs/heads/$$1^{commit}")
+    if [ -n "$$old" ] && ! git --git-dir="$$apart" merge-base --is-ancestor "$$old" refs/heads/out; then
+      git --git-dir="$$apart" merge-tree --write-tree --name-only --no-messages -z "$$old" refs/heads/out > "$$2/merged"
+      case $$? in
+        0) ;;
+        1) printf 'conflict\\0'; cat "$$2/merged"; exit 0;;
+        *) exit 1;;
+      esac
+      name=$$(git config user.name) && export GIT_AUTHOR_NAME="$$name" GIT_COMMITTER_NAME="$$name"
+      email=$$(git config user.email) && export GIT_AUTHOR_EMAIL="$$email" GIT_COMMITTER_EMAIL="$$email"
+      both=$$(git --git-dir="$$apart" commit-tree "$$(tr -d '\\000' < "$$2/merged")" -p "$$old" -p refs/heads/out -m "$$3") || exit
+      git --git-dir="$$apart" update-ref refs/heads/out "$$both" || exit
+    fi
+    git -c protocol.file.allow=always fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules --no-auto-maintenance --no-prune \\
+      "$$apart" "refs/heads/out:refs/heads/$$1" || exit
+    if [ -n "$$old" ]; then printf moved; else printf new; fi
+    """
+
+/// Whether the branch is new. Fails when it doesn't fit together with the commits, and then nothing moved.
+priv fn Sandbox.land(box: Sandbox, place: str, branch: str) -> bool needs { std.sys.Clock, std.sys.Process } fails { Error, std.sys.IoError } {
+    let words = box.ask_outside(LAND, [branch.clone(), place.clone(), "Merge Purgatory sandbox ${box.id} into $branch"], "")?.split("\0")
+    if words[0] == "conflict" {
+        // The first one is the tree with both sides in it.
+        fail .BranchConflict { branch: branch.clone(), paths: [path.clone() for path in words.slice(2, words.len()) if !path.is_empty()] }
+    }
+    words[0] == "new"
+}

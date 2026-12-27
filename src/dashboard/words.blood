@@ -1,0 +1,114 @@
+namespace purgatory
+
+/// The age and the short id of a sandbox, or as much of them as fits without a cut.
+priv fn origin_of(box: Sandbox, now: i64, width: u64) -> str {
+    let age = age_of(box.copy_began, now)
+    let short_age = if age.ends_with(" ago") { age[0..age.len() - 4].clone() } else { std.text.replace(age, "just ", "") }
+    let short_id = box.id[0u64..std.num.min(6u64, box.id.len())]
+    // Without the id, two sandboxes of one project look the same.
+    for text in ["$age · $short_id", "$short_age · $short_id", short_id.clone(), short_age] {
+        if ui.tokens.str_width_with(text, .Unicode) <= width { return text.clone() }
+    }
+    ""
+}
+
+/// The path of a project, with `~` for the user's home.
+priv fn project_path(path: str, home: str) -> str {
+    if path == home { return "~" }
+    if path.starts_with("$home/") { "~${shown_path(path[home.len()..path.len()])}" } else { shown_path(path) }
+}
+
+/// The cells that a name from the sandbox takes in a sentence. The list of files shows more of it.
+const SHORT_NAME: u64 = 40
+
+priv fn project_name(box: Sandbox) -> str { shown_path(std.path.file_name(box.original) ?? box.original) }
+
+pub fn Status.mark(status: Status) -> str {
+    match status {
+        .Unread => "…",
+        .Unreadable => "✗",
+        .Running => "●",
+        .Conflict | .Diverged => "▲",
+        .Unchanged | .OnlyCommits => "–",
+        .Ready => "✓",
+    }
+}
+
+pub fn Status.word(status: Status) -> str {
+    match status {
+        .Unread => "reading",
+        .Unreadable => "unreadable",
+        .Running => "running",
+        .Conflict => "conflict",
+        .Diverged => "to merge",
+        .Unchanged => "no changes",
+        .OnlyCommits => "commits",
+        .Ready => "ready",
+    }
+}
+
+pub fn Status.sentence(status: Status) -> str {
+    match status {
+        .Unread => "Reading the changes",
+        .Unreadable => "The changes can't be read",
+        .Running => "A command is running",
+        .Conflict => "Conflict, so accept would refuse",
+        .Diverged => "Your project changed too",
+        .Unchanged => "Nothing changed",
+        .OnlyCommits => "Only commits, no changed files",
+        .Ready => "Ready to accept",
+    }
+}
+
+/// What the user has to know about a sandbox besides its list of changes, and what to do next.
+priv fn notices_on(entry: Entry) -> Vec<str> {
+    let notices: Vec<str> = []
+    if !entry.trouble.is_empty() { notices.push("${std.text.replace(entry.trouble, "\n\n", " ")} If the project is gone, discard this sandbox.") }
+    if entry.review is .Some(review) {
+        if entry.status() is .Diverged {
+            notices.push("${few_of(review.conflicts, SHORT_NAME)} changed in your project after it was copied. Press a to merge both sides.")
+        }
+        if !review.clashes.is_empty() {
+            let paths = few_of(review.clashes, SHORT_NAME)
+            notices.push("$paths changed in your project too, in ways that don't fit together. Press a to read what to do.")
+        }
+        if !review.in_the_way.is_empty() {
+            let is = if review.in_the_way.len() == 1 { "is" } else { "are" }
+            let where = "$is only in your project, in a folder that the sandbox no longer has"
+            notices.push("${few_of(review.in_the_way, SHORT_NAME)} $where. Press a to read what to do.")
+        }
+        if !review.left_out.is_empty() {
+            let it = if review.left_out.len() == 1 { "it" } else { "them" }
+            let paths = few_of(review.left_out, SHORT_NAME)
+            notices.push("$paths will stay behind, because accept never copies $it. Copy $it yourself if you need $it.")
+        }
+        for sentence in entry.about_commits { notices.push(sentence.clone()) }
+    }
+    if entry.status() is .Unchanged {
+        notices.push("There is nothing to accept. Discard this sandbox when you no longer need it.")
+    }
+    if entry.has_leftovers { notices.push(ABOUT_LEFTOVERS.clone()) }
+    if entry.is_running { notices.push("You can accept or discard this when the command is done.") }
+    notices
+}
+
+/// "6 changes (3 changed, 2 new, 1 deleted)"
+priv fn tally(review: Review) -> str {
+    let parts: Vec<str> = []
+    let total = Total.of(review)
+    if total.changed > 0 { parts.push("${total.changed} changed") }
+    if total.added > 0 { parts.push("${total.added} new") }
+    if total.deleted > 0 { parts.push("${total.deleted} deleted") }
+    "${counted(review.changes.len(), "change")} (${std.text.join(parts, ", ")})"
+}
+
+/// `text` in lines of at most `width` cells.
+priv fn wrapped(text: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let at = 0
+    while at <= text.len() {
+        let line = ui.tokens.next_wrapped_line_with(text, std.num.max(width, 1), mut at, .Unicode)
+        lines.push(text[line.start..line.end].clone())
+    }
+    lines
+}

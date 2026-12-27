@@ -1,0 +1,38 @@
+---
+import { docs } from "../../links.ts";
+import { attempts } from "./attempts.ts";
+
+import "./limits.css";
+---
+
+<section class="part" id="limits">
+  <h2>Try to break out</h2>
+  <p>
+    Pick a command to see what happens. The sandbox stops four of the six, and
+    two get through. The outputs are from macOS, with shortened paths.
+  </p>
+  <ul class="attempts">
+    {attempts.map(({ command, output, stopped, wish }, at) => (
+      <li class:list={["choice", { tried: at === 0 }]}>
+        <button type="button" aria-current={at === 0 ? "true" : "false"}>
+          <span>{wish}</span>
+        </button>
+        <span class:list={["verdict", { through: !stopped }]}>
+          {stopped ? "Stopped" : "Got through"}
+        </span>
+        <pre><code>$ purgatory run {command}{"\n"}{output}</code></pre>
+      </li>
+    ))}
+  </ul>
+  <p class="sr" role="status"></p>
+  <p>
+    A command can still read most other files in your account, such as{" "}
+    <code>.env</code> files in other projects. It can also read each token that
+    you pass to it. It can send all of this to any host that you allow, so allow
+    only the hosts that it needs.{" "}
+    <a href={docs("limits")}>Read all sandbox limits</a>
+  </p>
+</section>
+<script>
+  import "./limits.ts";
+</script>

@@ -1,0 +1,191 @@
+namespace purgatory
+
+priv fn remote_at(host: str, path: str, port: str = "") -> SshRemote { SshRemote { host: host.clone(), path: path.clone(), port: port.clone() } }
+
+test "the address of a remote is read as git reads it" {
+    for (url, expected) in [
+        ("git@github.com:me/a.git", remote_at("git@github.com", "me/a.git")),
+        ("work:a", remote_at("work", "a")),
+        ("ssh://git@example.com/me/a", remote_at("git@example.com", "/me/a")),
+        ("ssh://example.com:2222/~me/a", remote_at("example.com", "~me/a", "2222")),
+        ("git+ssh://me@example.com:22/a b", remote_at("me@example.com", "/a b", "22")),
+    ] { assert ssh_remote(url) == .Some(expected.clone()) }
+    for url in [
+        "https://github.com/me/a.git", "file:///a", "/a/b", "./a:b", "a/b:c", "", ":a", "ssh://", "ssh:///a", "ssh://:22/a", "ssh://host",
+        "-oProxyCommand=x:a", "ssh://-oProxyCommand=x/a", "ssh://git@[::1]/a", "ssh://host/a%20b",
+    ] { assert ssh_remote(url).is_none() }
+    assert in_git_shell_quotes("it's!") == "'it'\\''s'\\!''"
+}
+
+/// The call of the user's ssh for these words, or why there is none.
+priv fn ssh_answer(words: Vec<str>, access: SshAccess) -> str {
+    let fetches = [remote_at("git@example.com", "me/a.git"), remote_at("other", "/b", "2222")]
+    let pushes = [remote_at("push.example.com", "me/a.git")]
+    let call = wanted_ssh_call(words, fetches.to_vec(), pushes.to_vec(), access) catch { SshRefusal { trouble } => return trouble.problem.clone() }
+    "${call.protocol} ${call.remote.port} ${call.remote.host} ${call.command()}"
+}
+
+test "git in the sandbox gets to the remotes of the project, and to nothing else" {
+    let send: Vec<str> = ["version=2", "-o", "SendEnv=GIT_PROTOCOL", "git@example.com", "git-upload-pack 'me/a.git'"]
+    assert ssh_answer(send, .Fetch) == "version=2  git@example.com git-upload-pack 'me/a.git'"
+    assert ssh_answer(["", "-p", "2222", "other", "git-upload-pack '/b'"], .Fetch) == " 2222 other git-upload-pack '/b'"
+    assert ssh_answer(["version=2; id", "-4", "git@example.com", "git-upload-pack 'me/a.git'"], .Fetch).starts_with("  git@")
+    assert ssh_answer(["", "push.example.com", "git-receive-pack 'me/a.git'"], .Push) == "  push.example.com git-receive-pack 'me/a.git'"
+    assert ssh_answer(["", "push.example.com", "git-receive-pack 'me/a.git'"], .Fetch).contains("not push")
+
+    let refused: Vec<Vec<str>> = [
+        ["", "git@example.com", "git-upload-pack 'me/b.git'"], ["", "git@example.com", "git-upload-pack 'me/a.git'; id"], ["", "git@example.com", "git-upload-pack me/a.git"],
+        ["", "git@example.com", "git-upload-archive 'me/a.git'"], ["", "git@example.com", "git-receive-pack 'me/a.git'"], ["", "git@example.com", "sh"],
+        ["", "root@example.com", "git-upload-pack 'me/a.git'"], ["", "other", "git-upload-pack '/b'"], ["", "-p", "22", "git@example.com", "git-upload-pack 'me/a.git'"],
+    ]
+    for words in refused { assert ssh_answer(words, .Push).contains("only the SSH remotes") }
+    let odd: Vec<Vec<str>> = [[""], ["", "git@example.com"], ["", "git@example.com", "git-upload-pack 'me/a.git'", "x"], ["", "-p"], ["", "-oProxyCommand=id", "git@example.com", "git-upload-pack 'me/a.git'"]]
+    for words in odd { assert ssh_answer(words, .Push).contains("Only git") }
+}
+
+const ZEROS: str = "0000000000000000000000000000000000000000"
+const HASH: str = "1111111111111111111111111111111111111111"
+const NEXT_HASH: str = "2222222222222222222222222222222222222222"
+
+priv fn packet(text: str) -> str { "00${std.enc.hex_str([(text.len() + 4).to_u8()])}$text" }
+
+priv fn push_to(path: str) -> SshCall { SshCall { remote: remote_at("git@example.com", path), pushes: true, protocol: "" } }
+
+/// Why a push with these lines doesn't get out. Empty when it does, and "waits" when the guard wants more. The server has
+/// `main`, and reports `done` afterwards.
+priv fn push_answer(box: Sandbox, lines: Vec<str>, done: str = "", call: SshCall = push_to("a.git")) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let guard = PushGuard.new(box, call)
+    try {
+        guard.hear(std.bytes.of_str("${packet("$HASH refs/heads/main\0report-status side-band-64k\n")}0000"))?
+        let order = std.text.join([packet(line) for line in lines], "")
+        if guard.lets_out(std.bytes.of_str(order))? { return "too early" }
+        if !guard.lets_out(std.bytes.of_str("${order}0000PACK"))? { return "waits" }
+        guard.hear(std.bytes.of_str(packet("\u{1}${packet("unpack ok\n")}${packet(done)}0000")))?
+        ""
+    } catch {
+        SshRefusal { trouble } => trouble.problem.clone(),
+        _ => ?,
+    }
+}
+
+test "a push makes new branches, and changes only those of its sandbox" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        for (line, reason) in [
+            ("$HASH $NEXT_HASH refs/heads/main", "didn't push"), ("$ZEROS $NEXT_HASH refs/heads/main", "already there"), ("$HASH $ZEROS refs/heads/main", "can't delete"),
+            ("$ZEROS $HASH refs/tags/v1", "only branches"), ("$ZEROS $HASH refs/for/main", "only branches"), ("$ZEROS $HASH refs/heads/a\nrefs/heads/main $HASH", "can't tell"),
+            ("$ZEROS $HASH refs/heads/a\nrefs/heads/main", "can't tell"), ("push-cert\0x", "can't tell"), ("", "can't tell"), ("$ZEROS $HASH refs/heads/a\0report-status push-options", "with options"),
+        ] {
+            assert push_answer(box, [line.clone()])?.contains(reason)
+            // One line that may not go keeps the others back.
+            assert push_answer(box, ["$ZEROS $HASH refs/heads/new\0report-status", line.clone()])?.contains(reason)
+        }
+        assert !std.sys.Fs.exists(box.pushed())?
+
+        // A push that the server refused, or that the sandbox broke off, doesn't give it the branch.
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/new\0report-status"], "ng refs/heads/new no\n")? == ""
+        assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/new"])?.contains("didn't push")
+        assert push_answer(box, ["shallow $HASH", "$ZEROS $HASH refs/heads/new\0report-status"], "ok refs/heads/new\n")? == ""
+        assert push_answer(box, ["$NEXT_HASH $HASH refs/heads/new"])?.contains("didn't push")
+        assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/new"], "ok refs/heads/new\n")? == "" && push_answer(box, ["$NEXT_HASH $HASH refs/heads/new"])? == ""
+        // Only the name sounds like a push with options.
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/fix-push-options\0report-status"])? == ""
+        // The server can't make the sandbox the owner of what it didn't push.
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/b"], "ok refs/heads/main\n")? == "" && push_answer(box, ["$HASH $NEXT_HASH refs/heads/main"])?.contains("didn't push")
+    }
+}
+
+test "a branch that a sandbox made on one remote isn't its own on another" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        let mine = push_to("mine.git")
+        let elsewhere: Vec<SshCall> = [push_to("a.git"), SshCall { remote: remote_at("git@example.com", "mine.git", "2222"), ..mine.clone() }, SshCall { remote: remote_at("me@example.com", "mine.git"), ..mine.clone() }]
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/release"], "ok refs/heads/release\n", mine)? == ""
+        for call in elsewhere { assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/release"], "", call)?.contains("didn't push") }
+        assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/release"], "ok refs/heads/release\n", mine)? == ""
+        // Whoever brings back an older state may have built on it.
+        assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/release"], "", mine)?.contains("didn't push")
+        // Purgatory used to keep no remote, and a crash can cut off a line.
+        std.sys.write_text(box.pushed(), "refs/heads/old $HASH\n{\"remote\"")?
+        assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/old"])?.contains("didn't push")
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/new"], "ok refs/heads/new\n")? == "" && push_answer(box, ["$HASH $NEXT_HASH refs/heads/new"])? == ""
+    }
+}
+
+test "pushes that end at once all count" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        let answers = std.tasks.par_map([i for i in 0..64u64]) { i =>
+            push_answer(box, ["$ZEROS $HASH refs/heads/b$i"], "ok refs/heads/b$i\n") catch { std.sys.IoError { kind, .. } => kind.message() }
+        }
+        assert answers.all() { answer => answer == "" }
+        for i in 0..64u64 { assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/b$i"])? == "" }
+        // When the list can't be read, that isn't the same as an empty one.
+        set_mode(box.pushed(), 0o000)?
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/c"])?.contains("can't read which branches")
+    }
+}
+
+test "another spelling of a branch on the server is no new branch" {
+    for (name, other, expected) in [
+        ("MAIN", "main", true), ("Fix/Über", "fix/über", true), ("caf\u{e9}", "cafe\u{301}", true), ("CAF\u{c9}x", "cafe\u{301}x", true),
+        ("main2", "main", false), ("mai", "main", false), ("cafe", "cafe\u{301}", false), ("caf\u{e9}", "caf\u{e8}", false), ("main", "maim", false),
+        ("ma\u{fb06}er", "master", true), ("stra\u{df}e", "STRASSE", true), ("mas\u{200d}ter", "master", true), ("ma\u{17f}ter", "master", true),
+        ("\u{1fb3}", "\u{3b1}\u{3b9}", true), ("\u{1fb3}", "\u{3b1}", false), ("\u{1fb4}", "\u{3ac}\u{3b9}", true), ("\u{130}x", "i\u{307}x", true),
+        ("MAIN/x", "main", true), ("a/Main/x", "a/main", true), ("main/y", "Main/x", false), ("main/x", "main", false), ("x/main", "main", false),
+    ] {
+        assert (name.clone(), SpelledNames.of(set_of([other.clone()])).other_spelling(name).is_some()) == (name.clone(), expected)
+        assert (other.clone(), SpelledNames.of(set_of([name.clone()])).other_spelling(other).is_some()) == (other.clone(), expected)
+    }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/Main"])?.contains("Main is main in another spelling")
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/main/fix"])? == ""
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/b$i" for i in 0..20])? == ""
+        assert push_answer(box, ["$ZEROS $HASH refs/heads/b$i" for i in 0..21])?.contains("more than 20")
+    }
+}
+
+test "the guard reads the same however the bytes arrive" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        let list = std.bytes.of_str("${packet("$HASH refs/heads/main\0report-status\n")}${packet("$HASH refs/heads/b\n")}0000")
+        let order = std.bytes.of_str("${packet("$ZEROS $HASH refs/heads/new\0report-status")}0000PACK")
+        for cut in 0..=list.len() {
+            let guard = PushGuard.new(box, push_to("a.git"))
+            guard.hear(list[0..cut])?
+            assert guard.lets_out(order)? == (cut == list.len())
+            guard.hear(list[cut..list.len()])?
+            for end in 0..=order.len() { assert guard.lets_out(order[0..end])? == (end >= order.len() - 4 || guard.wanted.is_some()) }
+        }
+        for broken in ["zzzz", "0001", "0003", "-001"] {
+            let guard = PushGuard.new(box, push_to("a.git"))
+            guard.hear(list)?
+            assert (try guard.lets_out(std.bytes.of_str(broken))).is_err()
+        }
+    }
+}
+
+test "the log gets no more than the beginning of a long call" {
+    assert beginning_of("a b") == "a b"
+    let long = beginning_of(std.text.repeat("ü", 40_000))
+    assert long.len() < 1_010 && long.ends_with("ü …")
+}
+
+test "what comes back to git keeps its pieces" {
+    let bytes = std.bytes.Bytes.new()
+    push_piece(mut bytes, SAID, std.bytes.of_str("ab"))
+    push_piece(mut bytes, ENDED, [7])
+    assert next_piece(bytes) == .Some((SAID, 7)) && next_piece(bytes.view_of()[7..bytes.len()]) == .Some((ENDED, 6))
+    for end in 0..7u64 { assert next_piece(bytes.view_of()[0..end]).is_none() }
+}

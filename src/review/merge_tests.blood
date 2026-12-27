@@ -1,0 +1,143 @@
+namespace purgatory
+
+/// The merge of three short texts, or "clash".
+priv fn merged(base: str, ours: str, theirs: str) -> str {
+    let text = merged_lines(std.bytes.of_str(base), std.bytes.of_str(ours), std.bytes.of_str(theirs)) ?? return "clash"
+    text.to_str() ?? ""
+}
+
+test "changes to different lines come together" {
+    let base = "1\n2\n3\n4\n5\n"
+    assert merged(base, "one\n2\n3\n4\n5\n", "1\n2\n3\n4\nfive\n") == "one\n2\n3\n4\nfive\n"
+    assert merged(base, "1\n3\n4\n5\n", "1\n2\n3\n4\n5\n6\n") == "1\n3\n4\n5\n6\n"
+    assert merged(base, "0\n1\n2\n3\n4\n5\n", "1\n2\n3\n5") == "0\n1\n2\n3\n5"
+    assert merged(base, base, "x\n") == "x\n" && merged(base, "", base) == "" && merged("", "", "x") == "x"
+    // Both did the same, and one of them more.
+    assert merged(base, "1\n2\nthree\n4\n5\n", "1\n2\nthree\n4\n5\n6") == "1\n2\nthree\n4\n5\n6"
+}
+
+test "of equal lines, each side can lose its own" {
+    // Both have one 0 less, but the other side put something in its place.
+    assert merged("1\n0\n0\n0\n3\n", "1\n0\n0\n3\n", "1\nx\n0\n0\n3\n") == "1\nx\n0\n3\n"
+}
+
+test "changes to the same lines, or to neighbours, clash" {
+    let base = "1\n2\n3\n4\n5\n"
+    assert merged(base, "1\ntwo\n3\n4\n5\n", "1\nzwei\n3\n4\n5\n") == "clash"
+    assert merged(base, "1\ntwo\n3\n4\n5\n", "1\n2\nthree\n4\n5\n") == "clash"
+    assert merged(base, "1\nx\n2\n3\n4\n5\n", "1\ny\n2\n3\n4\n5\n") == "clash"
+    assert merged(base, "", "1\n2\n3\n4\n5\n6\n") == "clash" && merged("", "a\n", "b\n") == "clash"
+}
+
+/// Which paths stop a merge, or none.
+priv fn clashes_in(box: Sandbox, home: str) -> Vec<str> needs { Machine } fails { Error, std.sys.IoError } {
+    try {
+        accept_sandbox(box, home, .AsShown, true)?
+        []
+    } catch { Error.BothChanged { paths, .. } => paths.clone(), _ => ? }
+}
+
+test "a merge keeps what both sides did" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["both", "theirs", "mine", "gone", "dropped", "kept/a", "touched", "node_modules/a/x"] { put_file("$work/$name", "1\n2\n3\n")? }
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "echo 4 >> both; chmod +x both; echo 4 >> theirs; rm gone; echo new > kept/new; touch touched; echo x > node_modules/a/y", [])?
+        for (name, text) in [("both", "0\n1\n2\n3\n"), ("mine", "my own\n"), ("kept/mine", "my own\n"), ("touched", "my own\n"), ("node_modules/b/x", "my own\n")] {
+            put_file("$work/$name", text)?
+        }
+        std.sys.Fs.remove("$work/dropped")?
+
+        let refused = try { accept_sandbox(box, home)?; false } catch { Error.OriginalChanged { .. } => true, _ => ? }
+        assert refused
+        assert clashes_in(box, home)?.is_empty()
+        assert std.sys.Fs.read_text("$work/both")? == "0\n1\n2\n3\n4\n" && std.sys.Fs.lstat("$work/both")?.mode & 0o100 != 0
+        assert std.sys.Fs.read_text("$work/theirs")? == "1\n2\n3\n4\n" && std.sys.Fs.read_text("$work/kept/new")? == "new\n"
+        for name in ["mine", "kept/mine", "touched", "node_modules/b/x"] { assert std.sys.Fs.read_text("$work/$name")? == "my own\n" }
+        assert std.sys.Fs.exists("$work/node_modules/a/y")?
+        for name in ["gone", "dropped"] { assert !std.sys.Fs.exists("$work/$name")? }
+    }
+}
+
+test "a merge changes nothing when one entry doesn't fit" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["line", "deleted", "edited", "folder/x", "removed/x", "place/x", "node_modules/x", "fine"] { put_file("$work/$name", "1\n")? }
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "echo a > line; rm deleted; echo a >> edited; rm -r folder; echo a >> removed/x; rm -r place; echo a > place; echo a >> node_modules/x; echo a >> fine; echo a > new", [])?
+        for name in ["line", "deleted", "folder/x", "place/mine", "node_modules/x", "new"] { put_file("$work/$name", "my own\n")? }
+        std.sys.Fs.remove("$work/edited")?
+        std.sys.Fs.remove_tree("$work/removed")?
+        assert clashes_in(box, home)? == ["deleted", "edited", "folder/x", "line", "new", "node_modules/x", "place/mine", "removed", "removed/x"]
+        assert std.sys.Fs.read_text("$work/fine")? == "1\n" && std.sys.Fs.read_text("$work/place/mine")? == "my own\n"
+
+        // The way out that the message tells.
+        run_script(box, home, "for name in deleted edited line new; do echo same > $$name; done", [])?
+        for name in ["deleted", "edited", "line", "new"] { run_program(["/bin/cp", "${box.project()}/$name", "$work/$name"])? }
+        run_program(["/bin/chmod", "600", "${box.project()}/line", "${box.project()}/new", "$work/line", "$work/new"])?
+        assert clashes_in(box, home)? == ["folder/x", "node_modules/x", "place/mine", "removed", "removed/x"]
+    }
+}
+
+test "a merge doesn't drop what a command brought by moving a folder of dependencies" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["a/x", "b/x", "b/only", "c/x"] { put_file("$work/node_modules/$name", "$name\n")? }
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "cd node_modules; rm -r b; mv a b", [])?
+        for name in ["b/x", "b/only", "c/x"] { put_file("$work/node_modules/$name", "my own\n")? }
+        assert clashes_in(box, home)? == ["node_modules/b/only", "node_modules/b/x"]
+    }
+}
+
+/// A few short lines, so that many of them are equal.
+priv fn some_lines(mut t: std.Tape) -> str {
+    let lines = [["x\n", "y\n", "z\n"][line.to_u64() % 3].clone() for line in t.vec(7, { mut t => t.draw<u8>() })]
+    std.text.join(lines, "")
+}
+
+test "a merge is fair, and takes everything when only one side changed something" {
+    verify.property(seed: 20_263, trials: 1000) { mut t =>
+        let (base, ours, theirs) = (some_lines(mut t), some_lines(mut t), some_lines(mut t))
+        merged(base, ours, base) == ours && merged(base, base, theirs) == theirs && merged(base, ours, ours) == ours
+            && merged(base, ours, theirs) == merged(base, theirs, ours)
+    }
+}
+
+test "a merge keeps what the user only spelled anew" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        let box = put_sandbox(home, ["app/file", "note"])?
+        run_script(box, home, "echo made > new", [])?
+        std.sys.Fs.rename("$work/app", "$work/App")?
+        std.sys.Fs.rename("$work/note", "$work/Note")?
+        assert listed(review_sandbox(box)?.changes) == ["A new"]
+        assert clashes_in(box, home)?.is_empty()
+        assert [entry.name.clone() for entry in std.sys.Fs.list(work)?] == ["App", "Note", "new"]
+        assert std.sys.Fs.read_text("$work/App/file")? == "original\n" && std.sys.Fs.read_text("$work/Note")? == "original\n"
+    }
+}
+
+test "a new name that the volume takes for a file of the user stops a merge before it begins" {
+    // Here, these are different names.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        let box = put_sandbox(home, ["gone", "note"])?
+        // An accent can be a character of its own, or part of its letter.
+        run_script(box, home, "mv note Note; rm gone; echo made > first; echo made > Mine; echo made > \"$$1\"", ["caf\u{e9}"])?
+        for name in ["note", "mine", "cafe\u{301}"] { put_file("$work/$name", "my own\n")? }
+        assert clashes_in(box, home)? == ["cafe\u{301}", "mine", "note"]
+        assert !std.sys.Fs.exists("$work/first")? && std.sys.Fs.exists("$work/gone")?
+    }
+}

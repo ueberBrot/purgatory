@@ -1,0 +1,196 @@
+namespace purgatory
+
+/// From this width on, the list and the changes fit side by side.
+const WIDE_COLS: u64 = 100
+/// Below this, frames would take too much of the screen.
+const FRAMED_COLS: u64 = 40
+const FRAMED_ROWS: u64 = 10
+/// So that the header stands above the letters of the files.
+const HEADER_INDENT: u64 = 2
+
+/// Where everything is on the screen. A pane that isn't shown has no rows.
+pub struct Layout {
+    is_framed: bool
+    sandboxes: ui.tokens.Area
+    files: ui.tokens.Area
+    diff: ui.tokens.Area
+    log: ui.tokens.Area
+    /// The lines above the list of files, or above the log.
+    header: Vec<HeaderLine>
+    /// How many rows a sandbox takes in the list.
+    sandbox_rows: u64
+}
+
+pub struct HeaderLine {
+    kind: HeaderKind = .Notice
+    text: str
+    /// What follows in a quieter tone.
+    more: str = ""
+}
+
+@derive(Eq, Copy)
+pub enum HeaderKind { Project, Status, Notice }
+
+priv fn area(x: u64, y: u64, w: u64, h: u64) -> ui.tokens.Area {
+    ui.tokens.Area { x: x.to_u16(), y: y.to_u16(), w: w.to_u16(), h: h.to_u16() }
+}
+
+pub fn Dashboard.layout(dashboard: Dashboard) -> Layout {
+    let is_framed = dashboard.cols >= FRAMED_COLS && dashboard.rows >= FRAMED_ROWS
+    let frame = if is_framed { 2 } else { 0 }
+    // The last row holds the keys, and the one above it what just happened.
+    let rows = dashboard.rows.saturating_sub(if dashboard.note.is_empty() { 1 } else { 2 })
+    let nowhere = area(0, 0, 0, 0)
+    let is_wide = dashboard.cols >= WIDE_COLS
+    let left = if is_wide { std.num.clamp(dashboard.cols / 3, 36, 46) } else { 0 }
+    let width = dashboard.cols - left
+    let header_width = width.saturating_sub(frame * 2 + HEADER_INDENT + 1)
+    let header = if dashboard.shows_log { log_header(dashboard.log, header_width) } else if dashboard.chosen() is .Some(entry) { header_of(entry, dashboard, header_width, rows.saturating_sub(frame) / 2) } else { [] }
+    let all = area(left, 0, width, rows)
+    let log = if dashboard.shows_log && !dashboard.entries.is_empty() && (is_wide || dashboard.focus is .Log) { all } else { nowhere }
+    let (sandboxes, files, diff) = match dashboard.focus {
+        _ if dashboard.entries.is_empty() => (area(0, 0, dashboard.cols, rows), nowhere, nowhere),
+        _ if log.h > 0 => (if is_wide { area(0, 0, left, rows) } else { nowhere }, nowhere, nowhere),
+        .Sandboxes if !is_wide => (all, nowhere, nowhere),
+        .Files if !is_wide => (nowhere, all, nowhere),
+        .Diff if !is_wide => (nowhere, nowhere, all),
+        focus => {
+            let list = area(0, 0, left, rows)
+            let count = if dashboard.chosen() is .Some(entry) { entry.files.len() } else { 0 }
+            let wanted = frame + header.len() + count
+            let upper = std.num.min(wanted, std.num.max(rows / 2, frame + header.len() + 3))
+            if count == 0 { (list, all, nowhere) } else if rows >= upper + 6 {
+                (list, area(left, 0, width, upper), area(left, upper, width, rows - upper))
+            } else if focus is .Diff { (list, nowhere, all) } else { (list, all, nowhere) }
+        }
+    }
+    let list_rows = sandboxes.h.to_u64().saturating_sub(frame)
+    // With room, the sandboxes stand a line apart.
+    let sandbox_rows = if dashboard.entries.len() * 3 <= list_rows + 1 { 3 } else { 2 }
+    Layout { is_framed, sandboxes, files, diff, log, header, sandbox_rows }
+}
+
+pub fn Dashboard.shows(dashboard: Dashboard, pane: Pane) -> bool { dashboard.layout().area_of(pane).h > 0 }
+
+priv fn Layout.area_of(layout: Layout, pane: Pane) -> ui.tokens.Area {
+    match pane {
+        .Sandboxes => layout.sandboxes,
+        .Files => layout.files,
+        .Diff => layout.diff,
+        .Log => layout.log,
+    }
+}
+
+/// The pane at a place of the screen.
+pub fn Layout.pane_at(layout: Layout, col: u64, row: u64) -> Option<Pane> {
+    for pane in [Pane.Sandboxes, Pane.Files, Pane.Diff, Pane.Log] {
+        if layout.area_of(pane).contains(col, row) { return .Some(pane) }
+    }
+    .None
+}
+
+/// How many sandboxes, files or lines a pane shows at once. At least 1, so that the keys work on any screen.
+pub fn Layout.rows_in(layout: Layout, pane: Pane) -> u64 {
+    let inner = layout.area_of(pane).h.to_u64().saturating_sub(if layout.is_framed { 2 } else { 0 })
+    std.num.max(1, match pane {
+        .Sandboxes => (inner + if layout.sandbox_rows == 3 { 1 } else { 0 }) / layout.sandbox_rows,
+        .Files | .Log => inner.saturating_sub(layout.header.len()),
+        .Diff => inner,
+    })
+}
+
+pub fn Dashboard.rows_in(dashboard: Dashboard, pane: Pane) -> u64 { dashboard.layout().rows_in(pane) }
+
+pub fn Dashboard.page(dashboard: Dashboard) -> u64 { dashboard.rows_in(dashboard.focus) }
+
+/// Takes the size of the screen, and puts the chosen diff into rows for it.
+pub fn Dashboard.fit(mut dashboard: Dashboard, cols: u64, rows: u64, method: ui.tokens.WidthMethod) {
+    let is_new = dashboard.cols != cols || dashboard.rows != rows
+    dashboard.cols = cols
+    dashboard.rows = rows
+    if is_new {
+        // Whatever fits now, the chosen rows are on the screen.
+        let sandboxes = dashboard.rows_in(.Sandboxes)
+        dashboard.at.choose(dashboard.at.chosen, dashboard.entries.len(), sandboxes)
+    }
+    let files = dashboard.rows_in(.Files)
+    let chosen = dashboard.at.chosen
+    if chosen >= dashboard.entries.len() { return }
+    if is_new {
+        let count = dashboard.entries[chosen].files.len()
+        dashboard.entries[chosen].at.choose(dashboard.entries[chosen].at.chosen, count, files)
+    }
+    if dashboard.shows(.Log) {
+        let width = dashboard.layout().log.w.to_u64().saturating_sub(if dashboard.layout().is_framed { 4 } else { 0 })
+        dashboard.log.fit(width, dashboard.rows_in(.Log))
+    }
+    dashboard.wrap_diff(method)
+    dashboard.scroll_to(.Sandboxes, dashboard.at.top)
+    dashboard.scroll_to(.Files, dashboard.entries[chosen].at.top)
+    if dashboard.shows(.Diff) { dashboard.scroll_to(.Diff, dashboard.entries[chosen].diff_top) }
+    if dashboard.shows(.Files) && dashboard.entries[chosen].seen.is_none() { dashboard.entries[chosen].seen = dashboard.entries[chosen].review.clone() }
+}
+
+priv fn Dashboard.wrap_diff(mut dashboard: Dashboard, method: ui.tokens.WidthMethod) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    if !dashboard.shows(.Diff) { return }
+    let path = entry.chosen_path()
+    let made_for = DiffRowsOf { id: entry.box.id.clone(), path, width: dashboard.diff_width() }
+    if made_for == dashboard.diff_rows_of { return }
+    dashboard.diff_rows = if entry.diff() is .Some(diff) { rows_of(diff.lines, made_for.width, method) } else { [] }
+    dashboard.diff_rows_of = made_for
+}
+
+/// The cells that the text of a diff has, beside the line numbers.
+priv fn Dashboard.diff_width(dashboard: Dashboard) -> u64 {
+    let layout = dashboard.layout()
+    let digits = if dashboard.chosen() is .Some(entry) && entry.diff() is .Some(diff) { digits_in(diff) } else { 0 }
+    std.num.max(1, layout.diff.w.to_u64().saturating_sub((if layout.is_framed { 4 } else { 0 }) + gutter_width(digits)))
+}
+
+/// Both line numbers, the sign, and the spaces between them.
+priv fn gutter_width(digits: u64) -> u64 { digits * 2 + 5 }
+
+/// The cells that the longest line number of a diff takes.
+priv fn digits_in(diff: FileDiff) -> u64 {
+    let highest = 0
+    for i in 0..diff.lines.len() {
+        let line = diff.lines[diff.lines.len() - 1 - i]
+        highest = std.num.max(highest, std.num.max(line.old, line.new))
+        if line.kind is .Same { break }
+    }
+    std.num.max(3, "$highest".len())
+}
+
+priv fn log_header(log: LogView, width: u64) -> Vec<HeaderLine> {
+    let notice = log.notice()
+    if notice.is_empty() { return [] }
+    let header = [HeaderLine { text: line.clone() } for line in wrapped(notice, width)]
+    header.push(HeaderLine { text: "" })
+    header
+}
+
+/// The project, how it stands, and what the user has to know before the files. It takes at most `most` lines from them,
+/// since commands choose the names in it, and nobody could scroll to a file below the screen.
+priv fn header_of(entry: Entry, dashboard: Dashboard, width: u64, most: u64) -> Vec<HeaderLine> {
+    let status = entry.status()
+    let state = "${status.mark()} ${status.sentence()}"
+    let more = ""
+    for part in ["copied ${age_of(entry.box.copy_began, dashboard.now)}", "id ${entry.box.id}"] {
+        if ui.tokens.str_width_with("$state$more · $part", .Unicode) <= width { more.push(" · $part") }
+    }
+    let header = [
+        HeaderLine { kind: .Project, text: project_path(entry.box.original, dashboard.home) },
+        HeaderLine { kind: .Status, text: state, more },
+    ]
+    for notice in notices_on(entry) {
+        for line in wrapped(notice, width) { header.push(HeaderLine { text: line.clone() }) }
+    }
+    if entry.files.is_empty() { return header }
+    header.push(HeaderLine { text: "" })
+    if header.len() > most {
+        header.truncate(most)
+        if most > 2 { header[most - 1] = HeaderLine { text: "More: purgatory diff ${entry.box.id}" } }
+    }
+    header
+}

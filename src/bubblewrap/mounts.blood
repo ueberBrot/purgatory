@@ -1,0 +1,91 @@
+namespace purgatory
+
+/// A place where the folder `root` of a file system is shown.
+@derive(Eq)
+priv struct Mount {
+    /// The number of the file system.
+    system: str
+    root: str
+    point: str
+}
+
+/// `list` is `/proc/self/mountinfo`. It is empty on macOS.
+priv fn mounts_in(list: str) -> Vec<Mount> {
+    let mounts: Vec<Mount> = []
+    for line in list.lines() {
+        // Such as `36 35 98:0 /in/the/file/system /mounted/here rw …`, with codes for blanks and backslashes.
+        let words = line.split(" ")
+        if words.len() < 5 { continue }
+        mounts.push(Mount { system: words[2].clone(), root: without_codes(words[3]), point: without_codes(words[4]) })
+    }
+    mounts
+}
+
+/// The kinds of file systems by which WSL shows the files of Windows.
+const WINDOWS_KINDS: [str; 3] = ["9p", "virtiofs", "drvfs"]
+
+/// Where WSL shows the drives and shared folders of Windows, such as `/mnt/c`. The user's Windows account keeps its secrets
+/// there, in more places than anyone could list. `list` is `/proc/self/mountinfo`.
+priv fn windows_drives(list: str) -> Vec<str> {
+    let drives: Vec<str> = []
+    for line in list.lines() {
+        // The kind comes after the dash, since the number of words before it differs.
+        let .Some(parts) = (try std.text.split_once(line, " - ")).ok() else { continue }
+        let kind = parts.after.split(" ")[0]
+        let words = parts.before.split(" ")
+        if words.len() < 5 || !WINDOWS_KINDS.any({ known => known == kind }) { continue }
+        let point = without_codes(words[4])
+        // WSL's own drivers for graphics cards come from Windows, too.
+        if point != "/" && !lies_at_any(point, FOR_EVERYBODY.to_vec()) { drives.push(point) }
+    }
+    drives
+}
+
+/// Whether this Linux runs in WSL. Elsewhere, such file systems hold the user's own files, for example in a virtual machine.
+priv fn is_wsl() -> bool needs { std.sys.Fs } { is_there("/run/WSL") || text_at("/proc/sys/kernel/osrelease").lower().contains("microsoft") }
+
+priv fn without_codes(word: str) -> str { word.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\") }
+
+/// This path, and all others that lead to the same place, because its file system is mounted several times. With
+/// `with_parts`, also those that lead to something in it, and those to what is mounted in it.
+priv fn ways_to(path: str, mounts: Vec<Mount>, with_parts: bool) -> Vec<str> {
+    let ways: Vec<str> = [path.clone()]
+    if with_parts {
+        for inner in mounts {
+            if inner.point == path || rest_below(path, inner.point).is_none() { continue }
+            let others = inner.ways(mounts, true)
+            // No secret is there, and programs need it.
+            if others.any({ way => lies_at_any(way, FOR_EVERYBODY.to_vec()) }) { continue }
+            for way in others { if !ways.contains(way) { ways.push(way.clone()) } }
+        }
+    }
+    let own: Option<Mount> = .None
+    for mount in mounts {
+        let is_nearer = if own is .Some(known) { mount.point.len() >= known.point.len() } else { true }
+        // Of those in the same place, only the last one can be seen.
+        if is_nearer && rest_below(mount.point, path).is_some() { own = .Some(mount.clone()) }
+    }
+    let .Some(near) = own else { return ways }
+    let place = path_of_parts(near.root, rest_below(near.point, path) ?? "")
+    for way in (Mount { system: near.system, root: place, point: "" }).ways(mounts, with_parts) { if !ways.contains(way) { ways.push(way.clone()) } }
+    ways
+}
+
+/// All paths that lead to the root of this mount.
+priv fn Mount.ways(own: Mount, mounts: Vec<Mount>, with_parts: bool) -> Vec<str> {
+    let (ways, place): (Vec<str>, str) = ([], own.root.clone())
+    for mount in mounts {
+        if mount.system != own.system { continue }
+        let way = if rest_below(mount.root, place) is .Some(rest) { path_of_parts(mount.point, rest) } else if with_parts && rest_below(place, mount.root).is_some() { mount.point.clone() } else { continue }
+        if way != "/" && !ways.contains(way) { ways.push(way) }
+    }
+    ways
+}
+
+/// What follows after `top` in a path that is there or below: nothing, or a part that begins with a slash.
+priv fn rest_below(top: str, path: str) -> Option<str> {
+    if top == "/" { return .Some(if path == "/" { "" } else { path.clone() }) }
+    if path == top || path.starts_with("$top/") { .Some(path[top.len()..path.len()].clone()) } else { .None }
+}
+
+priv fn path_of_parts(top: str, rest: str) -> str { if top != "/" { "$top$rest" } else if rest.is_empty() { "/" } else { rest.clone() } }

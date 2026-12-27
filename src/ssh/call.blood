@@ -1,0 +1,165 @@
+namespace purgatory
+
+/// A remote that git reaches over SSH, in the words that git gives to ssh.
+@derive(Eq, std.Json)
+pub struct SshRemote {
+    /// With the name of the user, if there is one.
+    host: str
+    port: str = ""
+    path: str
+}
+
+/// Reads the address of a remote as git does. None for one without SSH, and for the rare ones that this doesn't know: then
+/// no call fits it.
+priv fn ssh_remote(url: str) -> Option<SshRemote> {
+    if url.contains("%") || url.contains("[") || url.starts_with("-") { return .None }
+    for scheme in ["ssh://", "git+ssh://", "ssh+git://"] {
+        if !url.starts_with(scheme) { continue }
+        let rest = url[scheme.len()..url.len()].clone()
+        let slash = rest.find("/") ?? return .None
+        let (place, path) = (rest[0..slash].clone(), rest[slash..rest.len()].clone())
+        let end = place.rfind(":") ?? place.len()
+        let host = place[0..end].clone()
+        if host.is_empty() || host.starts_with("-") { return .None }
+        return .Some(SshRemote {
+            host,
+            port: if end < place.len() { place[end + 1..place.len()].clone() } else { "" },
+            path: if path.starts_with("/~") { path[1..path.len()].clone() } else { path },
+        })
+    }
+    let colon = url.find(":") ?? return .None
+    // With a slash before the colon, it is a folder. With two behind it, another scheme.
+    if colon == 0 || url[0..colon].contains("/") || url[colon..url.len()].starts_with("://") { return .None }
+    .Some(SshRemote { host: url[0..colon].clone(), path: url[colon + 1..url.len()].clone() })
+}
+
+/// A path as git writes it into the command for the other side.
+priv fn in_git_shell_quotes(path: str) -> str { "'${path.replace("'", "'\\''").replace("!", "'\\!'")}'" }
+
+const FETCH_PROGRAM: str = "git-upload-pack"
+const PUSH_PROGRAM: str = "git-receive-pack"
+
+/// A call of the user's ssh. All of it comes from the remotes of the project, and none of it from the sandbox.
+@derive(Eq)
+pub struct SshCall {
+    remote: SshRemote
+    pushes: bool
+    /// What git wants to speak, as in `GIT_PROTOCOL`.
+    protocol: str
+}
+
+pub fn SshCall.command(call: SshCall) -> str { "${if call.pushes { PUSH_PROGRAM } else { FETCH_PROGRAM }} ${in_git_shell_quotes(call.remote.path)}" }
+
+/// Why git in the sandbox doesn't get there.
+pub struct SshRefusal { trouble: Trouble }
+
+priv fn refuse_ssh(problem: str, fix: str) -> SshRefusal { SshRefusal { trouble: trouble_of(problem, fix) } }
+
+/// The call that git in the sandbox wants: `words` are its protocol and what it gave to ssh. `fetches` and `pushes` are the
+/// remotes of the project.
+priv fn wanted_ssh_call(words: Vec<str>, fetches: Vec<SshRemote>, pushes: Vec<SshRemote>, access: SshAccess) -> SshCall fails { SshRefusal } {
+    let port = ""
+    let at: u64 = 1
+    while at < words.len() && words[at].starts_with("-") {
+        if words[at] == "-p" { port = words.get_cloned(at + 1) ?? "" }
+        // Purgatory sets its own options, so these don't count.
+        at += if words[at] == "-4" || words[at] == "-6" { 1 } else { 2 }
+    }
+    if words.len() != at + 2 { fail refuse_ssh("Only git can use SSH in the sandbox.", "Use git fetch, git pull or git clone.") }
+    let (host, command) = (words[at].clone(), words[at + 1].clone())
+    let is_push = command.starts_with("$PUSH_PROGRAM ")
+    if is_push && !(access is .Push) {
+        fail refuse_ssh("With --auth ssh, git can fetch, but not push.", "The user can push for you: 'purgatory accept ID --branch NAME' brings the commits into a branch. Or the user starts you with --auth ssh-push.")
+    }
+    let remotes = if is_push { pushes.clone() } else { fetches.clone() }
+    for remote in remotes {
+        let call = SshCall { remote: remote.clone(), pushes: is_push, protocol: if !is_push && (words[0] == "version=1" || words[0] == "version=2") { words[0].clone() } else { "" } }
+        if call.remote.host == host && call.remote.port == port && call.command() == command { return call }
+    }
+    let known = if remotes.is_empty() { "The project has none with SSH." } else { "The project has ${few_of([remote.shown() for remote in remotes])}." }
+    fail refuse_ssh("In the sandbox, git reaches only the SSH remotes that the project itself has.", "$known The user can add one there with git remote add, and then make a new sandbox.")
+}
+
+pub fn SshRemote.shown(remote: SshRemote) -> str {
+    if remote.port.is_empty() { "${remote.host}:${remote.path}" } else { "ssh://${remote.host}:${remote.port}/${remote.path}" }
+}
+
+pub fn Sandbox.ssh_call(box: Sandbox, words: Vec<str>, access: SshAccess) -> SshCall needs { std.sys.Clock, std.sys.Process } fails { Error, SshRefusal, std.sys.IoError } {
+    let (fetches, pushes) = box.ssh_remotes()?
+    wanted_ssh_call(words, fetches, pushes, access)?
+}
+
+/// Without a repository, there are no remotes either, and the answer is empty.
+priv fn Sandbox.ask_about_remotes(box: Sandbox, script: str) -> str needs { std.sys.Clock, std.sys.Process } fails { Error, std.sys.IoError } {
+    box.ask_outside("export LC_ALL=C\n$script", [], "") catch {
+        Error.GitFailed(reason) => if reason.contains("not a git repository") { "" } else { fail .UnreadableRemotes(reason.clone()) },
+        _ => ?,
+    }
+}
+
+/// The remotes of the project that git fetches from over SSH, and those that it pushes to. The shortcuts in the user's own
+/// settings are written out.
+pub fn Sandbox.ssh_remotes(box: Sandbox) -> (Vec<SshRemote>, Vec<SshRemote>) needs { std.sys.Clock, std.sys.Process } fails { Error, std.sys.IoError } {
+    let printed = box.ask_about_remotes("git remote -v")?
+    let (fetches, pushes): (Vec<SshRemote>, Vec<SshRemote>) = ([], [])
+    // `origin<tab>git@example.com:a/b.git (fetch)`
+    for line in printed.lines() {
+        let start = line.find("\t") ?? continue
+        for (kind, is_push) in [(" (fetch)", false), (" (push)", true)] {
+            let end = line.rfind(kind) ?? continue
+            let remote = ssh_remote(line[start + 1..end].clone()) ?? continue
+            if is_push { pushes.push(remote) } else { fetches.push(remote) }
+        }
+    }
+    (fetches, pushes)
+}
+
+/// Prints four words for each remote: its addresses, how the user's git spells them, and the same for pushing. Each can have
+/// several lines. The third one is mostly empty, and then the first one counts.
+const SPELLINGS: str = """
+    git remote | while read -r name; do
+      git config --get-all "remote.$$name.url"; printf '\\0'
+      git remote get-url --all "$$name"; printf '\\0'
+      git config --get-all "remote.$$name.pushurl"; printf '\\0'
+      git remote get-url --push --all "$$name"; printf '\\0'
+    done
+    """
+
+/// The settings with which git in the sandbox spells the remotes with SSH as the user's git does. The shortcuts themselves
+/// stay outside, because they also count for other addresses, and can hold a password.
+pub fn Sandbox.spelled_remotes(box: Sandbox) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Process } fails { Error, std.sys.IoError } {
+    let printed = box.ask_about_remotes(SPELLINGS)?
+    let words = printed.split("\0")
+    let settings: Vec<(str, str)> = []
+    for i in 0..words.len() / 4 {
+        let has_own = !words[4 * i + 2].is_empty()
+        for (from, to, key) in [(0u64, 1u64, "insteadOf"), (if has_own { 2u64 } else { 0u64 }, 3u64, if has_own { "insteadOf" } else { "pushInsteadOf" })] {
+            let (raw, spelled) = (words[4 * i + from].lines(), words[4 * i + to].lines())
+            for j in 0..std.num.min(raw.len(), spelled.len()) {
+                if raw[j] != spelled[j] && ssh_remote(spelled[j]).is_some() { settings.push(("url.${spelled[j]}.$key", raw[j].clone())) }
+            }
+        }
+    }
+    settings
+}
+
+/// Calls ssh as the user's git would. $1 is the protocol, and $2 the `core.sshCommand` of the user.
+const CALL_SSH: str = """
+    unset $$(git rev-parse --local-env-vars)
+    if [ -n "$$1" ]; then export GIT_PROTOCOL="$$1"; fi
+    ssh=$${GIT_SSH_COMMAND:-$$2}
+    shift 2
+    eval "$${ssh:-ssh}"' "$$@"'
+    """
+
+/// It asks nobody anything, and gives the other side nothing but the command.
+const SSH_OPTIONS: [str; 7] = ["BatchMode=yes", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no", "PermitLocalCommand=no", "ControlMaster=no", "SendEnv=GIT_PROTOCOL"]
+
+/// A command that only the project's own `.git` names doesn't run, see `users_git_setting`.
+pub fn SshCall.program(call: SshCall, box: Sandbox) -> std.sys.Command needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["-c", CALL_SSH, "sh", call.protocol.clone(), users_git_setting(box.original, "core.sshCommand")? ?? "", "-T"]
+    for option in SSH_OPTIONS { args.append_move(["-o", option.clone()]) }
+    if !call.remote.port.is_empty() { args.append_move(["-p", call.remote.port.clone()]) }
+    args.append_move([call.remote.host.clone(), call.command()])
+    std.sys.Command { args, cwd: box.original.clone(), ..std.sys.command("/bin/sh") }
+}

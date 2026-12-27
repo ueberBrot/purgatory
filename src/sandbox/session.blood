@@ -1,0 +1,134 @@
+namespace purgatory
+
+/// Tells which processes there are, and which session each one belongs to.
+pub shareable extern service SessionReading {
+    @target(os: "macos")
+    fn list_processes(kind: u32, filter: u32, mut into: [u8]) -> i32 = "proc_listpids";
+    @target(os: "macos")
+    fn session_of(process: i32) -> i32 = "getsid";
+    /// Whether the sandbox of a process lets it do this. 0 is a yes, also without a sandbox. In C, everything after `kind` is
+    /// `...`, which macOS on Apple's chips takes from the stack. So the name is there twice: where the others look, and there.
+    @target(os: "macos")
+    fn check_rule(process: i32, operation: std.ffi.CStr, kind: i32, name: [u8], unused_1: u64, unused_2: u64, unused_3: u64, again: [u8]) -> i32 = "sandbox_check";
+}
+
+/// `PROC_ALL_PIDS`
+const EVERY_PROCESS: u32 = 1
+/// More than macOS allows on any machine, with 4 bytes for each.
+const PROCESS_BYTES: u64 = 262_144
+/// Meanwhile, a process can start others.
+const LONGEST_ENDING_NS: u64 = 3_000_000_000
+const ROUND_NS: u64 = 1_000_000
+
+/// `SANDBOX_FILTER_GLOBAL_NAME`, and `SANDBOX_CHECK_NO_REPORT`, without which macOS would log each no.
+const QUIETLY_BY_NAME: i32 = 0x4000_0002
+
+/// The name of a service that doesn't exist. On macOS, the profile of each run allows its own one, so all processes of a run
+/// can be found by it: they can leave its session, but not its sandbox.
+priv fn mark_of(run: str) -> str { "purgatory.run.$run" }
+
+/// Kills whatever is left of a run, and of the session that `leader` began. A shell with job control puts each of its jobs
+/// into a group of its own, but they stay in its session. Answers whether nothing is left.
+priv fn end_session(leader: i32, run: str) -> bool needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    let deadline = std.sys.Clock.now() + LONGEST_ENDING_NS
+    let others: Set<i32> = Set.new()
+    while std.sys.Clock.now() < deadline {
+        if is_linux() {
+            // The first process of a bubblewrap sandbox stays in this group, and it only ends after all others in there.
+            if std.sys.ProcSys.kill(-leader, 9) != 0 { return true }
+            let left = linux_session(leader)
+            if left.is_empty() { return true }
+            for process in left { let _ = std.sys.ProcSys.kill(process, 9) }
+            std.sys.Clock.sleep(std.time.nanos(ROUND_NS))
+        } else if kill_run(leader, run, mut others) { return true }
+    }
+    false
+}
+
+/// Looks once at every process that isn't one of the `others`, and kills those of the run. A process can hand over to a new
+/// one and end before Purgatory gets to it, so each one is killed as soon as it is found, and the next round only looks at those
+/// that are new. Answers whether none of the run is left: none was found, and none started meanwhile. A number can go over from
+/// one of the others to a process of the run, so before that answer, it looks at every process again.
+priv fn kill_run(leader: i32, run: str, mut others: Set<i32>) -> bool needs { SessionReading, std.sys.ProcSys } {
+    let is_clean = true
+    for process in all_processes() {
+        if others.contains(process) { continue }
+        if is_of_run(process, leader, run) {
+            let _ = std.sys.ProcSys.kill(process, 9)
+            is_clean = false
+        } else if still_runs(process) { others.insert(process) }
+    }
+    if !is_clean { return false }
+    let left = [process for process in all_processes() if is_of_run(process, leader, run) || (!others.contains(process) && still_runs(process))]
+    for process in left { others.remove(process) }
+    left.is_empty()
+}
+
+/// No process has this number. The one of a leader can belong to anything after a while.
+const NO_LEADER: i32 = 2_000_000_000
+
+priv fn note_leftovers(box: Sandbox, leader: i32, run: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(box.leftovers_file(), .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, "$leader $run\n")?
+}
+
+/// Answers whether something that outlived its command still runs. On macOS, it first tries once more to end that.
+pub fn Sandbox.ends_leftovers(box: Sandbox) -> bool needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(box.leftovers_file())? { return false }
+    for line in text_at(box.leftovers_file()).lines() {
+        let words = line.split(" ")
+        let leader = (try std.num.parse_u64(words[0])).ok() ?? continue
+        let is_over = if is_linux() { linux_session(leader.to_i32()).is_empty() } else { end_session(NO_LEADER, words.get_cloned(1) ?? continue) }
+        if !is_over { return true }
+    }
+    std.sys.Fs.remove(box.leftovers_file())?
+    false
+}
+
+/// The numbers of all processes on macOS.
+priv fn all_processes() -> Vec<i32> needs { SessionReading } {
+    let numbers: Vec<i32> = []
+    // Written out, so that the compiler leaves it out on Linux.
+    if std.os.target() is .MacOs {
+        let found = std.bytes.Bytes.zeroed(PROCESS_BYTES)
+        let length = std.num.max(SessionReading.list_processes(EVERY_PROCESS, 0, mut found.slice_mut(0, PROCESS_BYTES)), 0).to_u64()
+        let listed = std.bytes.Reader.new(found.view_range(0, length))
+        while listed.u32_le() is .Some(number) { if number != 0 { numbers.push(number.to_i32()) } }
+    }
+    numbers
+}
+
+/// Whether the process is in the session of `leader`, or in the sandbox of the run. The names end like strings in C. A process
+/// without a sandbox, or with one that allows every name, may also use `none`, which no run has. Any process can begin its own
+/// sandbox in between, or end and leave its number to another one, so what tells them apart comes first and last.
+priv fn is_of_run(process: i32, leader: i32, run: str) -> bool needs { SessionReading } {
+    if std.os.target() is .MacOs {
+        let (own, none) = (std.bytes.of_str("${mark_of(run)}\0"), std.bytes.of_str("${mark_of("")}\0"))
+        return SessionReading.session_of(process) == leader || (!allows_name(process, none) && allows_name(process, own) && !allows_name(process, none))
+    }
+    false
+}
+
+/// Whether the process isn't about to end. One that is stays in the list for a moment, but it starts no others.
+priv fn still_runs(process: i32) -> bool needs { SessionReading } {
+    std.os.target() is .MacOs && SessionReading.session_of(process) >= 0
+}
+
+priv fn allows_name(process: i32, name: [u8]) -> bool needs { SessionReading } {
+    std.os.target() is .MacOs && SessionReading.check_rule(process, c"mach-lookup", QUIETLY_BY_NAME, name, 0, 0, 0, name) == 0
+}
+
+/// The processes of this session that still run, without those that only wait for their parent to notice their end.
+priv fn linux_session(leader: i32) -> Vec<i32> needs { std.sys.Fs } {
+    let members: Vec<i32> = []
+    for entry in (try std.sys.Fs.list("/proc")).ok() ?? [] {
+        let process = (try std.num.parse_u64(entry.name)).ok() ?? continue
+        // The name of the program comes first and can hold anything, then the state, the parent, the group and the session.
+        let stat = (try std.sys.Fs.read_text("/proc/$process/stat")).ok() ?? continue
+        let end = stat.rfind(") ") ?? continue
+        let fields = stat[end + 2..stat.len()].clone().split(" ")
+        if fields.get_cloned(3) == .Some("$leader") && fields[0] != "Z" && fields[0] != "X" { members.push(process.to_i32()) }
+    }
+    members
+}

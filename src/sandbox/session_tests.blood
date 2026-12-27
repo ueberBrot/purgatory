@@ -1,0 +1,50 @@
+namespace purgatory
+
+test "a process of the run is found by its number, also when another one had that before" {
+    // Elsewhere, bubblewrap ends all of them.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let rules = SandboxRules { writable: [], unreadable: [], run: .Some("reused") }
+        let running = std.sys.spawn_io(command_of(confined(rules, ["/bin/sleep", "60"])?, at, ["PATH=/usr/bin:/bin"]), std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+        })?
+        defer running.abort()
+        let process = running.pid().to_i32()
+        // It takes a moment until it is in its sandbox.
+        assert comes_true(10_000) { is_of_run(process, NO_LEADER, "reused") }
+
+        let others: Set<i32> = Set.new()
+        // Other programs of this computer start new ones all the time.
+        for _ in 0..200u64 { if kill_run(NO_LEADER, "another", mut others) { break } }
+        assert others.contains(process)
+        for _ in 0..200u64 {
+            assert !kill_run(NO_LEADER, "reused", mut others)
+            if !others.contains(process) { break }
+        }
+        assert !kill_run(NO_LEADER, "reused", mut others)
+        assert running.wait_within(5_000_000_000)? is .Some(.Signal(9))
+        assert end_session(NO_LEADER, "reused")
+    }
+}
+
+test "what outlived its command is ended later, and then nothing tells of it any more" {
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(at)?
+        assert !box.ends_leftovers()?
+        let rules = SandboxRules { writable: [], unreadable: [], run: .Some("escaped") }
+        let running = std.sys.spawn_io(command_of(confined(rules, ["/bin/sleep", "60"])?, at, ["PATH=/usr/bin:/bin"]), std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+        })?
+        defer running.abort()
+        assert comes_true(10_000) { is_of_run(running.pid().to_i32(), NO_LEADER, "escaped") }
+        note_leftovers(box, 1, "gone")?
+        note_leftovers(box, 1, "escaped")?
+        assert !box.ends_leftovers()? && running.wait_within(5_000_000_000)? is .Some(.Signal(9))
+        assert !std.sys.Fs.exists(box.leftovers_file())?
+    }
+}

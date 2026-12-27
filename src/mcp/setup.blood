@@ -1,0 +1,92 @@
+namespace purgatory
+
+/// An agent whose own command line can add an MCP server.
+@derive(Eq, Copy)
+pub enum McpClient { Claude, Codex, Pi }
+
+priv fn client_named(name: str) -> Option<McpClient> {
+    match name {
+        "claude" => .Some(.Claude),
+        "codex" => .Some(.Codex),
+        "pi" => .Some(.Pi),
+        _ => .None,
+    }
+}
+
+priv fn McpClient.program(client: McpClient) -> str {
+    match client { .Claude => "claude", .Codex => "codex", .Pi => "pi" }
+}
+
+pub fn McpClient.title(client: McpClient) -> str {
+    match client { .Claude => "Claude Code", .Codex => "Codex", .Pi => "Pi" }
+}
+
+/// How the agent's own command line adds the server for every project, or removes it.
+priv fn McpClient.adding(client: McpClient, purgatory: str, server: ServerOptions) -> Vec<str> {
+    let command: Vec<str> = [client.program(), "mcp", "add"]
+    match client {
+        .Claude => command.append_move(["--scope", "user", "purgatory"]),
+        .Codex => command.push("purgatory"),
+        .Pi => command.append_move(["purgatory", "--description", "Runs commands in a sandboxed copy of the project"]),
+    }
+    command.append_move(["--", purgatory.clone()])
+    command.append_move(server_args(server))
+    command
+}
+
+priv fn McpClient.removing(client: McpClient) -> Vec<str> {
+    let command: Vec<str> = [client.program(), "mcp", "remove"]
+    if client is .Claude { command.append_move(["--scope", "user"]) }
+    command.push("purgatory")
+    command
+}
+
+priv fn server_args(server: ServerOptions) -> Vec<str> {
+    let args: Vec<str> = ["mcp"]
+    if server.project is .Some(folder) { args.append_move(["--project", folder.clone()]) }
+    if server.read_only { args.push("--read-only") }
+    args.append_cloned(server.launch)
+    args.append_cloned(server.log)
+    args
+}
+
+/// Lets the agent use Purgatory in every project. A server that is there already gets the new options.
+priv fn add_to_agent(client: McpClient, server: ServerOptions) needs { std.os.Libc, std.sys.Process } fails { Error, std.sys.IoError } {
+    // Only Claude Code refuses to replace one.
+    if client is .Claude { let _ = run_agent(client, client.removing())? }
+    let added = run_agent(client, client.adding(own_path()?, server))?
+    if added.status != .Code(0) { fail .AgentFailed { title: client.title(), output: "${added.stderr}${added.stdout}" } }
+}
+
+/// Answers whether there was anything to remove.
+priv fn remove_from_agent(client: McpClient) -> bool needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let removed = run_agent(client, client.removing())?
+    let output = "${removed.stderr}${removed.stdout}"
+    // Codex says so, but doesn't fail. Pi says 'No global MCP server named'.
+    if output.lines().any({ line => line.starts_with("No ") && line.contains("MCP server named") }) { return false }
+    if removed.status != .Code(0) { fail .AgentFailed { title: client.title(), output } }
+    true
+}
+
+priv fn run_agent(client: McpClient, command: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    try {
+        std.sys.Process.run_status(std.sys.Command { args: command.slice(1, command.len()), ..std.sys.command(command[0]) })?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .AgentMissing { title: client.title(), program: client.program() },
+        _ => ?,
+    }
+}
+
+/// The settings in the form that most agents share.
+priv fn mcp_settings(purgatory: str, server: ServerOptions) -> str {
+    """
+        {
+          "mcpServers": {
+            "purgatory": {
+              "command": ${std.json.encode(purgatory)},
+              "args": ${std.json.encode(server_args(server))}
+            }
+          }
+        }
+        """
+}

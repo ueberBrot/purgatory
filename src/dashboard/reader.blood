@@ -1,0 +1,140 @@
+namespace purgatory
+
+/// What the dashboard wants to know or to be done. All of it touches files, so it happens beside the screen, which
+/// never waits for it.
+@derive(Eq)
+pub enum Wish {
+    List
+    Review { box: Sandbox }
+    Compare { box: Sandbox, change: Change }
+    /// `review` is what the user has read. With conflicts in it, both sides are merged. With `only`, it is about the
+    /// changes at these paths.
+    Accept { box: Sandbox, review: Review, only: Vec<str> = [] }
+    /// Into a branch of its own, see `Sandbox.own_branch`.
+    Branch { box: Sandbox, review: Review }
+    Discard { box: Sandbox }
+    /// To hear what is in the log of this sandbox, and what comes. An empty id ends that.
+    Follow { id: str }
+}
+
+/// What came of a wish. `trouble` is empty when it worked, and `missing` when all of it did.
+pub enum Answer {
+    Listed { found: Vec<Found>, now: i64, trouble: str }
+    Reviewed { id: str, review: Option<Review>, trouble: str, now: i64, took: i64, has_leftovers: bool = false }
+    /// `is_running` says whether a command may have changed something while the diff was made.
+    Compared { id: str, change: Change, diff: FileDiff, is_running: bool = false }
+    Decided { wish: Wish, trouble: str, missing: str }
+    /// The first ones for an id begin its log.
+    Logged { id: str, news: Vec<LogNews>, trouble: str }
+}
+
+pub struct Found { pub box: Sandbox, pub is_running: bool }
+
+/// How long the list may be old. Then it is read again, since commands start and end elsewhere.
+const LIST_EVERY_NS: u64 = 2_000_000_000
+
+/// How many bytes of a log the dashboard shows, also when it grows. 'purgatory logs' has all of it.
+const NEWEST_LOG: u64 = 1_048_576
+
+/// Reads and does things for the dashboard.
+pub struct Reader {
+    home: str
+    /// The log that the user looks at.
+    tail: Option<LogTail> = .None
+    /// When the list was read.
+    listed_at: u64 = 0
+}
+
+/// Answers wishes until their channel is closed. In between, it reads the list and the log again and again.
+priv fn answer_wishes(
+    move reader: Reader, wishes: std.sync.Channel<Wish>, messages: std.sync.Channel<Message>, waker: terminal.Waker,
+) needs { FolderReading, SessionReading, terminal.TermWakeSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        if std.sys.Clock.now() - reader.listed_at >= LIST_EVERY_NS || reader.listed_at == 0 { tell(messages, waker, reader.fulfill(.List)) }
+        match move wishes.recv_timeout(if reader.tail.is_some() { FOLLOW_EVERY_NS } else { LIST_EVERY_NS }) {
+            .Ok(wish) => tell(messages, waker, reader.fulfill(wish)),
+            .Err(.Timeout) => {},
+            .Err(.Closed) => return,
+        }
+        if reader.news() is .Some(answer) { tell(messages, waker, answer) }
+    }
+}
+
+priv fn tell(messages: std.sync.Channel<Message>, waker: terminal.Waker, move answer: Answer) needs { terminal.TermWakeSys } {
+    let _ = messages.try_send(.Told { answer })
+    let _ = waker.wake()
+}
+
+/// What came into the log since the last time. None when nothing did.
+pub fn Reader.news(mut reader: Reader) -> Option<Answer> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(tail) = std.mem.replace(mut reader.tail, .None) else { return .None }
+    let id = tail.id.clone()
+    let trouble = ""
+    let entries: Vec<LogEntry> = try { tail.read()? } catch {
+        std.sys.IoError { kind, path } => { trouble = system_trouble(kind, path).text(); [] }
+    }
+    // A log that can't be read once is left alone, or it would say so again and again.
+    if trouble.is_empty() { reader.tail = .Some(tail) } else { return .Some(.Logged { id, news: [], trouble }) }
+    if entries.is_empty() { return .None }
+    .Some(.Logged { id, news: [LogNews { entry: entry.clone(), at: local_time(entry.of.time) } for entry in entries], trouble })
+}
+
+pub fn Reader.fulfill(mut reader: Reader, wish: Wish) -> Answer needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    if wish is .List { reader.listed_at = std.sys.Clock.now() }
+    if wish is .Follow(id) {
+        reader.tail = if id.is_empty() { .None } else { .Some(follow_log("${reader.home}/.purgatory", id, .Some(NEWEST_LOG))) }
+        return reader.news() ?? .Logged { id: id.clone(), news: [], trouble: "" }
+    }
+    let began = std.sys.Clock.wall().ns
+    let trouble = try { return attempt(reader.home, wish, began)? } catch {
+        std.sys.IoError { kind, path } => system_trouble(kind, path).text()
+        e => e.trouble().text()
+    }
+    match wish {
+        .List => .Listed { found: [], now: began, trouble },
+        .Review(box) => .Reviewed { id: box.id.clone(), review: .None, trouble, now: began, took: 0 },
+        .Compare { box, change } =>
+            .Compared { id: box.id.clone(), change: change.clone(), diff: FileDiff { lines: [remark(trouble)] } },
+        .Accept | .Branch | .Discard(_) | .Follow(_) => .Decided { wish: wish.clone(), trouble, missing: "" },
+    }
+}
+
+priv fn attempt(home: str, wish: Wish, began: i64) -> Answer
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    match wish {
+        .List => {
+            let found = [Found { box: box.clone(), is_running: is_running(box) } for box in list_sandboxes(home)?]
+            return .Listed { found, now: began, trouble: "" }
+        }
+        .Review(box) => {
+            let has_leftovers = box.ends_leftovers()?
+            let review = review_with_history(box, home)?
+            let now = std.sys.Clock.wall().ns
+            return .Reviewed { id: box.id.clone(), review: .Some(review), trouble: "", now, took: now - began, has_leftovers }
+        }
+        .Compare { box, change } => {
+            let diff = diff_of(box, change) catch {
+                std.sys.IoError { kind: .NotFound, .. } => FileDiff { lines: [remark("This changed while Purgatory read it. It is read again in a moment.")], is_outdated: true }
+                _ => ?
+            }
+            return .Compared { id: box.id.clone(), change: change.clone(), diff, is_running: is_running(box) }
+        }
+        // When only the log fails, the wish still came true.
+        .Accept { box, review, only } => {
+            let accepted = accept_sandbox(box, home, .Whole(review.clone()), true, only)?
+            let _ = log_event(box, .Accepted { changes: accepted.changes.len(), stays: accepted.keeps_sandbox(only) })
+        }
+        .Branch { box, review } => {
+            let landed = accept_into_branch(box, home, box.own_branch(), .Whole(review.clone()))?
+            let _ = log_event(box, .Accepted { changes: landed.review.changes.len(), stays: landed.review.keeps_sandbox([]), branch: .Some(box.own_branch()) })
+            return .Decided { wish: wish.clone(), trouble: "", missing: std.text.join(landed.missing(box.id), "\n\n") }
+        }
+        .Discard(box) => {
+            discard_sandbox(box)?
+            let _ = log_event(box, .Discarded)
+        }
+        .Follow(_) => {}
+    }
+    .Decided { wish: wish.clone(), trouble: "", missing: "" }
+}

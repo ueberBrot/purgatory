@@ -1,0 +1,117 @@
+/* three words on the shore: what happens to the copy, you see in the mirror */
+.line {
+  position: relative;
+  margin-top: var(--gap-section);
+  padding: 0 var(--gutter);
+}
+.line ol {
+  display: grid;
+  grid-template-columns: auto auto auto;
+  justify-content: space-between;
+  column-gap: var(--s6);
+}
+.line li {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  /* the text must not make its column wider than the word */
+  contain: inline-size;
+  min-width: calc(var(--size-command) * var(--letters));
+}
+.line li:nth-child(1) {
+  --letters: 1.24;
+}
+.line li:nth-child(2) {
+  --letters: 1.4;
+}
+.line li:nth-child(3) {
+  --letters: 2.3;
+}
+.line h2,
+.line b {
+  font: 900 var(--size-command) / 0.591 var(--face-name);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.line h2 {
+  position: relative;
+  padding-top: calc(var(--size-command) * 0.32);
+  color: var(--ground);
+}
+.line h2 span {
+  position: absolute;
+  top: calc(var(--size-command) * 0.16);
+  left: 0.1em;
+  font: 600 var(--size-body) / 1 var(--face-text);
+  text-transform: none;
+}
+.line::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(var(--size-command) * 0.911);
+  background: var(--bone);
+}
+.line b {
+  display: block;
+  height: 0.591em;
+  color: transparent;
+  background: linear-gradient(var(--ground) 10%, var(--stamp) 96%);
+  background-clip: text;
+  transform: scaleY(-1);
+  transition: clip-path 600ms var(--ease-out);
+}
+.line b i {
+  font-style: normal;
+  color: var(--bone);
+}
+.js .line:not(.seen) b {
+  clip-path: inset(100% 0 0);
+}
+.line li:nth-child(2) b {
+  transition-delay: 90ms;
+}
+.line p {
+  grid-row: 3;
+  max-width: 24rem;
+  margin-top: var(--s5);
+  color: var(--bone-dim);
+}
+@media (prefers-reduced-motion: reduce) {
+  .js .line:not(.seen) b {
+    clip-path: none;
+  }
+}
+@media (width < 64rem) {
+  .line {
+    --size-command: min(30vw, 11rem);
+    padding: 0;
+  }
+  .line::before {
+    display: none;
+  }
+  .line ol {
+    display: block;
+  }
+  .line li {
+    display: block;
+    contain: none;
+    padding: 0 var(--gutter);
+  }
+  .line li + li {
+    margin-top: var(--gap-related);
+  }
+  .line h2 {
+    margin: 0 calc(var(--gutter) * -1);
+    padding-top: 2.5rem;
+    padding-left: var(--gutter);
+    background: var(--bone);
+  }
+  .line h2 span {
+    top: 1rem;
+    left: calc(var(--gutter) + 0.1em);
+  }
+  .line p {
+    max-width: 34rem;
+  }
+}

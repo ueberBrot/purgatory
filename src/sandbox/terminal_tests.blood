@@ -1,0 +1,66 @@
+namespace purgatory
+
+/// Reads the other end of a terminal until `last` appears.
+priv fn read_screen(screen: std.os.Fd, last: str) -> str needs { std.sys.Fs } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        let text = seen.to_str() ?? ""
+        if text.contains(last) { return text }
+        let read = std.sys.Fs.read_some(screen, mut seen) ?? 0
+        if read == 0 { return text }
+    }
+}
+
+/// Plays the user: waits for the question, types a name, and answers all that was on the screen.
+priv fn type_name(screen: i32) -> str needs { std.sys.Fs } {
+    let end = std.os.from_raw(screen)
+    defer { let _ = std.os.into_raw(move end) }
+    let asked = read_screen(end, "name? ")
+    let _ = try std.sys.Fs.write_all(end, "Ada\r")
+    "$asked${read_screen(end, "bye\r\n")}"
+}
+
+test "an interactive command gets a terminal of its own" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+
+        // The user's terminal, and a program that keeps it open.
+        let user = pty.Pty.spawn("/bin/sh", ["-c", "tty; exec sleep 60"], pty.SpawnOptions.new(pty.WinSize.new(33, 99)))?
+        defer { let _ = pty.Pty.kill_and_close(move user) }
+        let greeting = std.bytes.Bytes.new()
+        user.read_within(mut greeting, std.time.seconds(5))?
+        let name = std.text.trim(greeting.to_str()?).clone()
+        let window = std.sys.Fs.open(name, .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move window)
+        let mode = user.line_mode()
+        let left = std.sys.Fs.open("$at/work/file", .Read)?
+        defer std.sys.Fs.close_quiet(move left)
+        let _ = std.os.Libc.fcntl(left.borrow().raw_fd(), std.os.F_SETFD, 0)?
+
+        let script = """
+            [ "$$(tty)" != "$$1" ] && echo own terminal
+            stty size
+            head -c 1 "$$1" 2> /dev/null || echo cannot read the one of the user
+            (echo x > "$$1") 2> /dev/null || echo cannot write to it
+            (cat <&"$$2") > /dev/null 2>&1 || echo no file that Purgatory has open
+            printf 'name? '; read name; echo "hello $$name"
+            sleep 60 & echo bye; exit 7
+            """
+        let command: Vec<str> = ["/bin/sh", "-c", script, "sh", name.clone(), "${left.borrow().raw_fd()}"]
+        let fd = window.borrow().raw_fd()
+        let terminal: Option<UserTerminal> = .Some(UserTerminal { input: fd, output: fd })
+        let screen = user.wait_handle().as_raw_fd() ?? -1
+        scope {
+            let typing = fork { type_name(screen) }
+            let outcome: Option<Outcome> = try exec_in_sandbox(box, "$at/home", Launch { command, terminal })
+            let seen = std.tasks.Task.join_ok(move typing).replace("\r", "")
+            let status = outcome.map({ move ended => ended.status })
+            assert status == .Some(7)
+            let refusals = "cannot read the one of the user\ncannot write to it\nno file that Purgatory has open"
+            assert seen == "own terminal\n33 99\n$refusals\nname? Ada\nhello Ada\nbye\n"
+        }
+        assert user.line_mode() == mode
+    }
+}

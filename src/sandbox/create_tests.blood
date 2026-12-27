@@ -1,0 +1,316 @@
+namespace purgatory
+
+test "a sandbox holds a private copy of the project, and a home with nothing but Claude's settings" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let project = "$at/project"
+        put_file("$project/src/main.txt", "main")?
+        std.sys.Fs.make_dir_all("$at/home")?
+
+        let box = create_sandbox(project, "$at/home")?
+
+        assert box.original == std.sys.Fs.resolve(project)?
+        assert std.sys.Fs.read_text("${box.root}/project/src/main.txt")? == "main"
+        std.sys.write_text("${box.root}/project/src/main.txt", "changed")?
+        assert std.sys.Fs.read_text("$project/src/main.txt")? == "main"
+        assert [entry.name.clone() for entry in std.sys.Fs.list("${box.root}/home")?] == [".claude.json"]
+        assert std.sys.Fs.list("${box.root}/tmp")?.is_empty()
+        for folder in ["$at/home/.purgatory", box.root.clone()] {
+            assert std.sys.Fs.lstat(folder)?.mode & PERMISSIONS == 0o700
+        }
+        let record: Sandbox = std.json.decode(std.sys.Fs.read_text("${box.root}/record.json")?)?
+        assert record == box
+    }
+}
+
+test "only env files that git tracks stay in the copy" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let project = "$at/project"
+        std.sys.Fs.make_dir_all("$at/home")?
+        for path in [
+            ".env", ".env.example", ".envrc", ".environment", "app/.ENV.Local", "app/.env", "app/.env.test",
+            ".env.d/token", "node_modules/pkg/.env", ".git/.env",
+        ] {
+            put_file("$project/$path", "x")?
+        }
+        put_file("$at/elsewhere/.env", "x")?
+        std.sys.Fs.symlink("$at/elsewhere", "$project/linked")?
+        std.sys.Fs.symlink("$at/elsewhere/.env", "$project/app/.env.link")?
+        track_files(project, [".env.example", "app/.env.test"])?
+
+        let box = create_sandbox(project, "$at/home")?
+
+        let removed = [".env", ".envrc", ".git/.env", "app/.ENV.Local", "app/.env", "app/.env.link"]
+        assert box.removed == removed
+        for path in removed {
+            assert !std.sys.Fs.exists("${box.root}/project/$path")?
+            assert std.sys.Fs.exists("$project/$path")?
+        }
+        for path in [
+            ".env.example", ".environment", "app/.env.test", ".env.d/token", "node_modules/pkg/.env", "linked/.env",
+        ] {
+            assert std.sys.Fs.exists("${box.root}/project/$path")?
+        }
+        // The repository can begin above the project, or there is none.
+        assert create_sandbox("$project/app", "$at/home")?.removed == [".ENV.Local", ".env", ".env.link"]
+        put_file("$at/alone/.env.example", "x")?
+        assert create_sandbox("$at/alone", "$at/home")?.removed == [".env.example"]
+    }
+}
+
+test "a project gets no secret that commands can't read, whatever its folder is" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        for path in ["gh/hosts.yml", "gcloud/deep/keys", "app/settings"] { put_file("$home/.config/$path", "x")? }
+        put_file("$home/dotfiles/netrc", "x")?
+        put_file("$home/dotfiles/aws/credentials", "x")?
+        put_file("$home/dotfiles/profile", "x")?
+        put_file("$home/dotfiles/.env", "x")?
+        std.sys.Fs.symlink("dotfiles/netrc", "$home/.netrc")?
+        // Programs that keep all settings in one place also link single files of a folder.
+        std.sys.Fs.make_dir_all("$home/.aws")?
+        std.sys.Fs.symlink("../dotfiles/aws/credentials", "$home/.aws/credentials")?
+
+        let box = create_sandbox("$home/dotfiles", home)?
+        assert box.removed == [".env", "aws/credentials", "netrc"]
+        assert run_script(box, home, "find . -type f; echo new > netrc; echo new > profile; cat \"$$1/dotfiles/aws/credentials\"", [home.clone()])? == "./profile\n"
+        let review = review_sandbox(box)?
+        assert [change.path.clone() for change in review.changes] == ["profile"] && review.left_out == ["netrc"]
+
+        let settings = create_sandbox("$home/.config", home)?
+        assert settings.removed == ["gcloud", "gh"]
+        assert run_script(settings, home, "find . -type f; mkdir gh; echo new > gh/hosts.yml", [])? == "./app/settings\n"
+        let seen = review_sandbox(settings)?
+        assert seen.changes.is_empty() && seen.left_out == ["gh"]
+        for path in ["gh/hosts.yml", "gcloud/deep/keys"] { assert std.sys.Fs.read_text("$home/.config/$path")? == "x" }
+        assert settings.never_takes("gh/hosts.yml") && !settings.never_takes("ghost")
+        assert refusal("$home/.config/gh", home)? is .Some(.HoldsSecrets(_))
+    }
+}
+
+test "a locked folder in the home doesn't keep a project from its sandbox" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/file", "x")?
+        for path in [".claude/.credentials.json", ".config/gh/hosts.yml"] { put_file("$home/$path", "x")? }
+        run_program(["/bin/chmod", "000", "$home/.claude", "$home/.config"])?
+        defer { run_program(["/bin/chmod", "700", "$home/.claude", "$home/.config"])? }
+        let box = create_sandbox("$home/work", home)?
+        assert box.removed.is_empty() && std.sys.Fs.exists("${box.project()}/file")?
+        // The same for one whose history lies elsewhere.
+        shell_in("$home/work", "git init -q; git add .; git commit -qm one; git worktree add -q ../side")?
+        let side = create_sandbox("$home/side", home)?
+        assert std.sys.Fs.exists("${side.project()}/file")?
+    }
+}
+
+test "a link in a folder with secrets doesn't hide what everybody needs" {
+    provide { std.sys.Host } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/shared/more/key", "x")?
+        put_file("$at/home/.ssh/config", "x")?
+        put_file("$at/plugins/own", "x")?
+        for (target, name) in [("$at/home", "home"), ("/", "all"), ("/usr/bin", "programs"), ("/dev/null", "known_hosts"), ("/etc/ssl", "certificates"), ("$at/shared", "shared"), ("nowhere", "lost"), (".", "round")] {
+            std.sys.Fs.symlink(target, "$at/home/.ssh/$name")?
+        }
+        std.sys.Fs.symlink("/dev/null", "$at/home/.netrc")?
+        std.sys.Fs.make_dir_all("$at/home/.docker/cli-plugins")?
+        std.sys.Fs.symlink("$at/plugins/own", "$at/home/.docker/cli-plugins/own")?
+        let paths = secret_paths("$at/home")
+        assert [path.clone() for path in paths if !path.starts_with("$at/home/")] == ["$at/shared"]
+    }
+}
+
+test "the original is recorded under the path that Seatbelt sees" {
+    // Elsewhere, a folder has one spelling.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/Project/file", "x")?
+        std.sys.Fs.symlink("Project", "$at/link")?
+        for spelling in ["$at/link", "$at/project", "/System/Volumes/Data$at/Project"] {
+            assert create_sandbox(spelling, at)?.original == "$at/Project"
+        }
+    }
+}
+
+test "a secret is hidden under every spelling of its path" {
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/work/file", "x")?
+        put_file("$at/Real/Cloud/credentials", "secret\n")?
+        put_file("$at/Real/key", "secret\n")?
+        put_file("$at/home/.SSH/id", "secret\n")?
+        std.sys.Fs.make_dir_all("$at/Real/settings")?
+        // macOS takes both of these for what the folder is called.
+        std.sys.Fs.symlink("/System/Volumes/Data$at/real/cloud", "$at/home/.aws")?
+        std.sys.Fs.symlink("/System/Volumes/Data$at/real/key", "$at/home/.SSH/key")?
+        std.sys.Fs.symlink("/System/Volumes/Data$at/real/settings", "$at/home/.config")?
+        let home = "/System/Volumes/Data$at/HOME"
+        let box = create_sandbox("$at/work", home)?
+        // This one only comes later.
+        put_file("$at/Real/settings/gh/hosts.yml", "secret\n")?
+        let script = "for path in \"$$@\"; do cat \"$$path\" \"/System/Volumes/Data$$path\"; done; echo done"
+        let paths: Vec<str> = ["$at/Real/Cloud/credentials", "$at/Real/key", "$at/home/.SSH/id", "$at/home/.ssh/id", "$at/Real/settings/gh/hosts.yml"]
+        assert run_script(box, home, script, paths)? == "done\n"
+    }
+}
+
+/// Why `create_sandbox` refuses `project`, or `.None` when it doesn't.
+priv fn refusal(project: str, home: str) -> Option<Error>
+    needs { Machine } fails { std.sys.IoError }
+{
+    try {
+        create_sandbox(project, home)?
+        Option<Error>.None
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        e => .Some(e)
+    }
+}
+
+/// The sandboxes under `home`, without those that are being deleted.
+priv fn sandboxes_left(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    [entry.name.clone() for entry in std.sys.Fs.list("$home/.purgatory")? if is_id(entry.name)]
+}
+
+test "projects that Purgatory can't copy safely are refused" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_sandbox(home, ["file"])?
+
+        assert refusal("$at/missing", home)? is .Some(.NotAFolder(_))
+        assert refusal("$home/work/file", home)? is .Some(.NotAFolder(_))
+        assert refusal(home, home)? is .Some(.OverlapsSandboxes(_))
+        assert refusal(at, home)? is .Some(.OverlapsSandboxes(_))
+        assert refusal("$home/.purgatory", home)? is .Some(.OverlapsSandboxes(_))
+        assert refusal("${box.root}/project", home)? is .Some(.OverlapsSandboxes(_))
+
+        put_file("$at/lost/.git", "gitdir: $at/repository/.git/worktrees/one")?
+        assert refusal("$at/lost", home)? is .Some(.HistoryElsewhere(_))
+
+        put_file("$at/broken/.env", "x")?
+        put_file("$at/broken/.git/index", "not an index")?
+        assert refusal("$at/broken", home)? is .Some(.UnreadableIndex(_))
+        assert std.sys.Fs.exists("$at/broken/.env")?
+
+        assert sandboxes_left(home)? == [box.id]
+    }
+}
+
+test "a project on another volume is refused" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        if is_linux() {
+            // This one is in memory.
+            let elsewhere = std.r#test.TempDir.new_in("/dev/shm", "purgatory")?
+            defer elsewhere.close_quiet()
+            assert refusal(elsewhere.path(), "$at/home")? is .Some(.OtherVolume(_))
+            assert sandboxes_left("$at/home")?.is_empty()
+            return
+        }
+        std.sys.Fs.make_dir_all("$at/volume")?
+        let image = "$at/volume.sparseimage"
+        run_program(["/usr/bin/hdiutil", "create", "-quiet", "-size", "8m", "-fs", "APFS", "-type", "SPARSE", image.clone()])?
+        run_program(["/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", "$at/volume", image])?
+        let mounted = std.sys.Fs.lstat("$at/volume")?.dev != std.sys.Fs.lstat("$at/home")?.dev
+        let refused = try refusal("$at/volume", "$at/home")
+        run_program(["/usr/bin/hdiutil", "detach", "-quiet", "-force", "$at/volume"])?
+        assert mounted
+        assert refused? is .Some(.OtherVolume(_))
+        assert sandboxes_left("$at/home")?.is_empty()
+    }
+}
+
+test "a project in another mount is refused, even one of the same file system" {
+    let mounts = "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n21 20 8:1 /home/me /home/me rw - ext4 /dev/sda1 rw\n22 21 8:1 /x /home/me/my\\040app/lib rw - ext4 /dev/sda1 rw\n"
+    for (project, found) in [("/home/me/app", ""), ("/home/me/my app", "/home/me/my app/lib"), ("/home/me/my", ""), ("/home/mean", "/home/mean"), ("/srv", "/srv")] {
+        assert (mount_between(mounts, project, "/home/me/.purgatory") ?? "") == found
+    }
+    assert mount_between("", "/Users/me/app", "/Users/me/.purgatory").is_none()
+}
+
+test "a project's only sandbox needs no name" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/other/file", "x")?
+        let project = "$home/work"
+        let first = put_sandbox(home)?
+        let other = create_sandbox("$home/other", home)?
+        assert find_sandbox(home, project, .None)? == first
+        assert find_sandbox(home, project, .Some(other.id.clone()))? == other
+        assert find_sandbox(home, project, .Some(other.id[0..11].clone()))? == other
+        assert find_sandbox(home, "$project/old/deep", .None)? == first
+        // A project within the project comes first.
+        let inner = create_sandbox("$project/old", home)?
+        assert find_sandbox(home, "$project/old/deep", .None)? == inner && find_sandbox(home, project, .None)? == first
+        discard_sandbox(inner)?
+
+        let second = create_sandbox(project, home)?
+        let all = [second.clone(), other.clone(), first.clone()]
+        assert list_sandboxes(home)? == all
+        let both = [second.id.clone(), first.id.clone()]
+        assert why_not_found(home, project, .None)? is .Some(.SeveralSandboxes(ids)) && ids == both
+        assert why_not_found(home, "$home/.purgatory", .None)? is .Some(.NoSandbox(_))
+        assert why_not_found(home, project, .Some("../work"))? is .Some(.UnknownSandbox(_))
+    }
+}
+
+test "accept refuses a word that is a path and the beginning of an ID" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let project = "$home/work"
+        let box = put_sandbox(home, ["file"])?
+        let short = box.id[0..3].clone()
+        assert sandbox_to_accept(home, project, .Some(short.clone()))? == box
+        // A command knows the ID from its own folder.
+        for name in [short.clone(), box.id.clone()] { put_file("${box.project()}/$name", "x")? }
+        let why: Option<Error> = try { sandbox_to_accept(home, project, .Some(short.clone()))?; .None } catch {
+            Error.IdOrPath { path, id } => .Some(.IdOrPath { path, id })
+            _ => ?
+        }
+        assert why == .Some(.IdOrPath { path: short.clone(), id: box.id.clone() })
+        // The whole ID always means the sandbox, and in other projects there is no such path.
+        assert sandbox_to_accept(home, project, .Some(box.id.clone()))? == box && sandbox_to_accept(home, project, .None)? == box
+        assert sandbox_to_accept(home, home, .Some(short.clone()))? == box
+        // The user can also mean that this file is gone.
+        std.sys.Fs.remove("${box.project()}/$short")?
+        put_file("$project/$short", "x")?
+        let accepted: Option<Sandbox> = try sandbox_to_accept(home, project, .Some(short.clone()))
+        assert accepted.is_none()
+        std.sys.Fs.remove("$project/$short")?
+        put_file("$project/src/file", "x")?
+        assert sandbox_to_accept(home, "$project/src", .Some(short.clone()))? == box
+        put_file("${box.project()}/src/$short", "x")?
+        let below: Option<Sandbox> = try sandbox_to_accept(home, "$project/src", .Some(short))
+        assert below.is_none()
+    }
+}
+
+priv fn why_not_found(home: str, project: str, id: Option<str>) -> Option<Error>
+    needs { Machine } fails { std.sys.IoError }
+{
+    try {
+        find_sandbox(home, project, id)?
+        Option<Error>.None
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        e => .Some(e)
+    }
+}

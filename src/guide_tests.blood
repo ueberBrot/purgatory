@@ -1,0 +1,24 @@
+namespace purgatory
+
+test "the help fits every terminal, and says the same in each" {
+    let commands: Vec<str> = [""]
+    for command in COMMANDS { commands.push(command.clone()) }
+    for command in commands {
+        assert drawn_help(command, Ink {}, 0) == "${help_on(command)}\n"
+        let letters = letters_of(help_on(command))
+        for cols in 20..140u64 {
+            let help = drawn_help(command, Ink {}, cols)
+            for line in help.lines() { assert ui.tokens.str_width_with(line, .Unicode) <= cols }
+            assert letters_of(help).ends_with(letters)
+            assert without_colors(drawn_help(command, Ink { is_on: true }, cols)) == help
+        }
+    }
+}
+
+priv fn letters_of(text: str) -> str { std.text.replace(std.text.replace(text, "\n", ""), " ", "") }
+
+priv fn without_colors(text: str) -> str {
+    let plain = text.clone()
+    for color in ["0", STRONG, QUIET, BAD, GOOD, WARNING, ACCENT] { plain = std.text.replace(plain, "\u{1b}[${color}m", "") }
+    plain
+}

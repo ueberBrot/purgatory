@@ -1,0 +1,62 @@
+---
+import "../styles/site.css";
+import { drawn } from "../city.ts";
+import { docs, home } from "../links.ts";
+import { SIZES } from "../sections/hero/sizes.ts";
+import Arrival from "./Arrival.astro";
+import Fonts from "./Fonts.astro";
+
+const city = await drawn("city", 2000);
+
+const title = "Purgatory: let your agent work on a copy";
+
+const description =
+  "Purgatory runs commands and coding agents in a sandbox, on a copy of your project. Review the changes, then accept the ones you want or discard the copy.";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="text-scale" content="scale" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta name="theme-color" content="#040407" />
+    <link rel="icon" href={`${home}favicon.svg`} type="image/svg+xml" />
+    <Fonts />
+    <link
+      rel="preload"
+      href={city.src}
+      imagesrcset={city.srcset}
+      imagesizes={SIZES}
+      as="image"
+      type="image/avif"
+      fetchpriority="high"
+    />
+    <Arrival lastOfFirstScreen="start" likelyNextPage={docs("install")} />
+    <script is:inline>
+      document.documentElement.className = "js";
+
+      // WARNING: A script that doesn't arrive can't show again what waits for it. Then the page is as without any.
+      addEventListener(
+        "error",
+        ({ target }) => {
+          if (target instanceof HTMLScriptElement) {
+            document.documentElement.className = "";
+          }
+        },
+        true
+      );
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">
+      Skip to main content
+    </a>
+    <slot />
+  </body>
+</html>

@@ -1,0 +1,138 @@
+namespace purgatory
+
+/// The log of a sandbox on the screen. It grows while a command writes to it.
+pub struct LogView {
+    /// The sandbox whose log this is. Empty when nobody wants to see one.
+    id: str = ""
+    /// Turns entries into lines. What it still holds may change.
+    story: Story = Story { names_sandbox: false }
+    lines: Vec<LogLine> = []
+    /// The lines in rows of `width` cells, and how many of those rows stand for good.
+    rows: Vec<LogRow> = []
+    settled: u64 = 0
+    width: u64 = 0
+    /// The first row on the screen.
+    top: u64 = 0
+    /// Whether the user went up to read. Until they come back, news don't move the rows.
+    is_held: bool = false
+    has_commands: bool = false
+    has_output: bool = false
+    /// Why the log can't be read.
+    trouble: str = ""
+}
+
+/// A log longer than this forgets its beginning.
+const MOST_LOG_LINES: u64 = 20_000
+
+/// An entry, and when it was on the user's own clock.
+pub struct LogNews { entry: LogEntry, at: LocalTime }
+
+pub fn LogView.add(mut view: LogView, news: Vec<LogNews>) {
+    for LogNews { entry, at } in news {
+        view.has_commands = view.has_commands || entry.event is .Started
+        view.has_output = view.has_output || entry.event is .Output
+        view.story.tell(entry, at)
+    }
+    let fresh = view.story.take(false)
+    let old = view.lines.len()
+    let known = view.settled
+    view.lines.append_move(fresh)
+    let first = first_kept(view.lines)
+    if first > 0 { view.lines = view.lines.slice(first, view.lines.len()) }
+    // A log that isn't on the screen yet has no rows.
+    if view.width == 0 { return }
+    if first > 0 {
+        // What the user reads stays where it is.
+        let kept = old.saturating_sub(first)
+        view.rows = []
+        view.append_rows(view.lines.slice(0, kept))
+        view.top = view.top.saturating_sub(known - view.settled)
+        old = kept
+    }
+    view.rows.truncate(view.settled)
+    view.append_rows(view.lines.slice(old, view.lines.len()))
+}
+
+/// Where a log that got too long begins from now on: some lines later than it has to, so that this doesn't happen again
+/// with the next line. 0 for one that isn't too long.
+priv fn first_kept(lines: Vec<LogLine>) -> u64 {
+    let bytes = 0
+    for line in lines { bytes += line.text.len() }
+    if lines.len() <= MOST_LOG_LINES && bytes <= NEWEST_LOG { return 0 }
+    let first = lines.len().saturating_sub(MOST_LOG_LINES / 10 * 9)
+    let kept = 0
+    for i in 0..lines.len() - first {
+        kept += lines[lines.len() - 1 - i].text.len()
+        if kept > NEWEST_LOG / 10 * 9 { return lines.len() - i }
+    }
+    first
+}
+
+/// Puts these lines below the settled rows, and below them those that may still change.
+priv fn LogView.append_rows(mut view: LogView, lines: Vec<LogLine>) {
+    for line in lines { view.rows.append_move(log_rows(line, view.width)) }
+    view.settled = view.rows.len()
+    if view.story.growing() is .Some(line) { view.rows.append_move(log_rows(line, view.width)) }
+}
+
+pub fn LogView.lay_out(mut view: LogView, width: u64) {
+    view.width = width
+    view.rows = []
+    view.append_rows(view.lines)
+}
+
+/// Fits the rows to the pane, and shows the end unless the user is reading further up.
+pub fn LogView.fit(mut view: LogView, width: u64, page: u64) {
+    if width != view.width { view.lay_out(width) }
+    view.scroll_to(if view.is_held { view.top } else { std.u64.MAX }, page)
+}
+
+pub fn LogView.scroll_to(mut view: LogView, top: u64, page: u64) {
+    let end = view.rows.len().saturating_sub(page)
+    view.top = std.num.min(top, end)
+    view.is_held = view.top < end
+}
+
+/// What to know before reading, or instead of it.
+pub fn LogView.notice(view: LogView) -> str {
+    if !view.trouble.is_empty() { return std.text.replace(view.trouble, "\n\n", " ") }
+    if view.rows.is_empty() {
+        return "This sandbox has no log. Logging was off when you made it, or the log got too old and was deleted. To log new sandboxes, set log: true in ~/.purgatory/purgatory.blood."
+    }
+    if view.has_commands && !view.has_output {
+        return "This log leaves out what the commands print. To log that in new sandboxes too, set log_output: true in ~/.purgatory/purgatory.blood."
+    }
+    ""
+}
+
+priv fn draw_log(mut v: tui.View<Message>, dashboard: Dashboard, layout: Layout, colors: Colors) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    let view = dashboard.log
+    let page = layout.rows_in(.Log)
+    let at_end = if entry.is_running && !view.is_held { "● live" } else { position(view.top, page, view.rows.len()) }
+    draw_pane(mut v, layout.log, layout, colors, dashboard.focus is .Log, "Log of ${project_name(entry.box)}", at_end) { v =>
+        // Until the log of another sandbox is read, nothing is better than the wrong one.
+        if view.id == entry.box.id {
+            for line in layout.header { v.text(line.text, tui.TextOptions { width: .Fill, ..written(colors.theme.quiet) }) }
+            for i in view.top..std.num.min(view.top + page, view.rows.len()) { draw_log_row(mut v, view.rows[i], colors) }
+        }
+    }
+    v.on_click(.Focus { pane: .Log })
+}
+
+priv fn draw_log_row(mut v: tui.View<Message>, row: LogRow, colors: Colors) {
+    let (sign, text) = match row.kind {
+        .Good => (colors.theme.ok, colors.theme.ok),
+        .Bad => (colors.theme.danger, colors.theme.danger),
+        .Warning => (colors.theme.warn, colors.theme.warn),
+        .Output => (colors.theme.faint, colors.theme.text),
+        .Day | .Detail => (colors.theme.quiet, colors.theme.quiet),
+        .Blank | .Sandbox | .Command | .Note => (colors.theme.text, colors.theme.text),
+    }
+    v.row(width: .Fill, height: .fixed(1)) { v =>
+        v.text(row.time, written(colors.theme.quiet))
+        v.text(row.sign, written(sign))
+        let is_bold = row.kind is .Command || row.kind is .Sandbox
+        v.text_untrusted(row.text, tui.TextOptions { width: .Fill, bold: is_bold, ..written(text) })
+    }
+}

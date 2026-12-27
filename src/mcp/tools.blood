@@ -1,0 +1,389 @@
+namespace purgatory
+
+/// What the client's model reads. Codex shows it no more than the beginning.
+const INSTRUCTIONS: str = "Runs commands in a sandboxed copy of the project, so they can't harm the user's files. Call run: the first call makes the copy, later calls go on in it. read, write and edit work on one file there. When you are done, look at diff. accept copies the changes into the project. If the user wants to review them first, leave that to them: they run `purgatory accept ID` or `purgatory ui`. A blocked host needs the user too: they allow it with `purgatory mcp add AGENT --allow HOST` and start you again. Then pass the id of your sandbox to go on in it. More: `purgatory guide`."
+const READING_INSTRUCTIONS: str = "Shows what commands changed in sandboxed copies of this project, for example to review the work of another agent. diff answers the changes, read a file as it is now, and logs what ran. You can only read here. Whether the changes come into the project is up to others."
+
+priv fn instructions_for(server: ServerOptions) -> str { if server.read_only { READING_INSTRUCTIONS } else { INSTRUCTIONS } }
+
+/// A tool as the client gets to know it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct KnownTool { name: str, title: str, description: str, input_schema: std.json.Value, annotations: Hints }
+
+/// Whether the client can call a tool without asking the user.
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+priv struct Hints {
+    read_only_hint: bool = false
+    @std.Json(omit_empty)
+    destructive_hint: Option<bool> = .None
+    open_world_hint: bool = false
+}
+
+/// The tools that the user lets the client have.
+priv fn tools_for(server: ServerOptions) -> Vec<KnownTool> {
+    let (reading, changing) = (Hints { read_only_hint: true }, Hints { destructive_hint: .Some(false) })
+    let tools: Vec<KnownTool> = if server.read_only { [] } else { [
+        KnownTool {
+            name: "run", title: "Run in the sandbox",
+            description: "Runs a shell command in a sandboxed copy of the project and answers its output, errors included, and its exit status. The first call makes the copy, and later calls go on in it: files stay, but each command gets a new shell. A command can write only inside the sandbox, and reach only the hosts that the user allowed. When one was blocked, the output says so.",
+            input_schema: arguments_schema<RunArguments>(), annotations: Hints { open_world_hint: true, ..changing },
+        },
+        KnownTool {
+            name: "write", title: "Write a file",
+            description: "Writes a whole text file in the sandbox, new or in place of the old one, and makes the folders that it needs. The user's own files stay as they are.",
+            input_schema: arguments_schema<WriteArguments>(), annotations: changing,
+        },
+        KnownTool {
+            name: "edit", title: "Edit a file",
+            description: "Replaces one piece of a text file in the sandbox. It changes nothing unless old_text is in the file exactly once.",
+            input_schema: arguments_schema<EditArguments>(), annotations: changing,
+        },
+        KnownTool {
+            name: "accept", title: "Accept the changes",
+            description: "Copies the changes of the sandbox into the user's project, and then deletes the sandbox. Commits arrive as changed files, or with branch as commits. Those on another branch or in a stash don't, and then the sandbox stays: merge them into the current branch with run, call diff, and accept again. With paths, it copies only those, and the sandbox stays with the others. It copies nothing when the project changed in the meantime, and names the files. It also copies nothing when a command changed something after your last diff, or was running during it: then call diff again.",
+            input_schema: arguments_schema<AcceptArguments>(), annotations: Hints { destructive_hint: .Some(true) },
+        },
+        KnownTool {
+            name: "create", title: "Create another sandbox",
+            description: "Makes a new copy of the project and answers its id. You rarely need it, because run makes the first one by itself. Use it to try something in a fresh copy beside the first, and then name the sandbox in every call.",
+            input_schema: arguments_schema<CreateArguments>(), annotations: changing,
+        },
+        KnownTool {
+            name: "discard", title: "Discard the sandbox",
+            description: "Deletes a sandbox with everything that changed in it. Only do that when nobody needs the changes any more.",
+            input_schema: arguments_schema<DiscardArguments>(), annotations: Hints { destructive_hint: .Some(true) },
+        },
+    ] }
+    tools.append_move([
+        KnownTool {
+            name: "read", title: "Read a file",
+            description: "Answers the text of a file in the sandbox, as it is now. When it is too long for one answer, the end says how to read on.",
+            input_schema: arguments_schema<ReadArguments>(), annotations: reading,
+        },
+        KnownTool {
+            name: "diff", title: "Show the changes",
+            description: "Answers what changed in the sandbox compared with the project: a list of files and of commits, then a patch. Call it before accept, which takes only what the last diff showed.",
+            input_schema: arguments_schema<DiffArguments>(), annotations: reading,
+        },
+        KnownTool {
+            name: "logs", title: "Show the log",
+            description: "Answers what happened in the sandbox so far: which commands ran and when, how they ended, and which hosts were blocked. Use it to find your way back into a sandbox of an earlier session. What the commands printed is only in there if the user turned that on.",
+            input_schema: arguments_schema<LogsArguments>(), annotations: reading,
+        },
+    ])
+    tools
+}
+
+priv fn tool_names(server: ServerOptions) -> Vec<str> { [tool.name.clone() for tool in tools_for(server)] }
+
+/// Codex waits no longer than 5 minutes for a tool, and then the model wouldn't see any output.
+const DEFAULT_SECONDS: u64 = 240
+
+@derive(std.Json)
+priv struct ToolCall {
+    name: str
+    arguments: Option<std.json.Value>
+}
+
+// What follows is what the tools take. The model reads the comments.
+
+@derive(std.Json, std.JsonSchema, Copy)
+@std.Json(deny_unknown_fields)
+priv struct CreateArguments {}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct RunArguments {
+    /// A command for /bin/sh, such as `npm ci && npm test 2>&1 | tail -20`.
+    command: str
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+    /// The folder to start in, relative to the top of the project, such as `packages/api`.
+    cwd: Option<str>
+    /// When to stop the command: from 1 to 86400. Set it higher for a long one. Codex gives up after 300 by itself.
+    timeout_seconds: u64 = DEFAULT_SECONDS
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct ReadArguments {
+    /// The file, from the top of the project, such as `src/index.ts`.
+    path: str
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+    /// The first line to answer.
+    from_line: u64 = 1
+    /// How many lines to answer. Leave it out for as many as fit.
+    lines: Option<u64>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct WriteArguments {
+    /// The file, from the top of the project, such as `src/index.ts`.
+    path: str
+    /// Everything that the file has to contain.
+    content: str
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct EditArguments {
+    /// The file, from the top of the project, such as `src/index.ts`.
+    path: str
+    /// What to replace, exactly as it is in the file, with enough around it that only one place matches.
+    old_text: str
+    /// What comes in its place. Empty to delete it.
+    new_text: str
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct DiffArguments {
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+    /// Only these files and folders. Good for a part of a long diff.
+    paths: Option<Vec<str>>
+    /// Leave out the patch. Good for a first look when much changed. After a command changed something, accept needs a diff with the patch again.
+    only_list: bool = false
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct LogsArguments {
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+    /// text to read it, json for one event per line, or otel for OpenTelemetry logs as OTLP JSON.
+    format: LogFormat = .Text
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct AcceptArguments {
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+    /// Only these files and folders, as diff shows them. Leave it out to accept everything.
+    paths: Option<Vec<str>>
+    /// Keep what changed in the project in the meantime, too. It still copies nothing when both sides changed the same lines.
+    merge: bool = false
+    /// Brings the commits into this branch of the project, such as `feat/login`, with one more for what isn't committed. The user's files stay as they are. It has to be new, or not checked out anywhere. Not together with paths or merge.
+    branch: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct DiscardArguments {
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+}
+
+/// What the client's model wants.
+@derive(Eq)
+pub enum Tool {
+    Create
+    Run { command: str, cwd: Option<str>, seconds: u64 }
+    File { path: str, work: FileWork }
+    /// Everything, when there are no paths.
+    Diff { paths: Vec<str> = [], only_list: bool }
+    Logs { format: LogFormat }
+    /// Everything, when there are no paths.
+    Accept { paths: Vec<str>, merge: bool, branch: Option<str> }
+    Discard
+}
+
+/// A tool, and the sandbox that it is for. None when the model named none.
+@derive(Eq)
+priv struct ToolWish { tool: Tool, sandbox: Option<str> }
+
+/// Why a tool did nothing, for the client's model.
+priv struct Unfulfilled { reason: str }
+
+priv fn wish_of(call: ToolCall, server: ServerOptions) -> ToolWish fails { jsonrpc.RpcError, Unfulfilled } {
+    let .Some(tool) = tools_for(server).find({ tool => tool.name == call.name }) else {
+        fail jsonrpc.RpcError.invalid_params("There is no tool ${call.name}. There are ${std.text.join(tool_names(server), ", ")}.")
+    }
+    let given = call.checked(tool)?
+    match call.name {
+        "create" => ToolWish { tool: .Create, sandbox: .None }
+        "run" => {
+            let run: RunArguments = call.decoded(given)?
+            ToolWish { tool: .Run { command: run.command, cwd: run.cwd, seconds: std.num.min(run.timeout_seconds, LONGEST_SECONDS) }, sandbox: run.sandbox }
+        }
+        "read" => {
+            let read: ReadArguments = call.decoded(given)?
+            ToolWish { tool: .File { path: read.path, work: .Read { first: read.from_line, most: read.lines } }, sandbox: read.sandbox }
+        }
+        "write" => {
+            let write: WriteArguments = call.decoded(given)?
+            ToolWish { tool: .File { path: write.path, work: .Write(write.content) }, sandbox: write.sandbox }
+        }
+        "edit" => {
+            let edit: EditArguments = call.decoded(given)?
+            ToolWish { tool: .File { path: edit.path, work: .Edit { old: edit.old_text, new: edit.new_text } }, sandbox: edit.sandbox }
+        }
+        "diff" => {
+            let diff: DiffArguments = call.decoded(given)?
+            ToolWish { tool: .Diff { paths: diff.paths ?? [], only_list: diff.only_list }, sandbox: diff.sandbox }
+        }
+        "logs" => {
+            let logs: LogsArguments = call.decoded(given)?
+            ToolWish { tool: .Logs { format: logs.format }, sandbox: logs.sandbox }
+        }
+        "accept" => {
+            let accept: AcceptArguments = call.decoded(given)?
+            ToolWish { tool: .Accept { paths: accept.paths ?? [], merge: accept.merge, branch: accept.branch }, sandbox: accept.sandbox }
+        }
+        _ => {
+            let discard: DiscardArguments = call.decoded(given)?
+            ToolWish { tool: .Discard, sandbox: discard.sandbox }
+        }
+    }
+}
+
+/// The arguments, if they fit the tool. A model may write null for one that it leaves out.
+priv fn ToolCall.checked(call: ToolCall, tool: KnownTool) -> std.json.Value fails { Unfulfilled } {
+    let given = without_nulls(call.arguments ?? std.json.decode<std.json.Value>("{}") ?? .Null)
+    let problem = misfit(tool, given)
+    if !problem.is_empty() { fail Unfulfilled { reason: "The tool ${call.name} did nothing. $problem" } }
+    given
+}
+
+priv fn ToolCall.decoded<T: std.Json>(call: ToolCall, given: std.json.Value) -> T fails { Unfulfilled } {
+    std.json.decode<T>(std.json.encode(given)) catch {
+        wrong => fail Unfulfilled { reason: "The tool ${call.name} can't read its arguments: ${wrong.format()}" }
+    }
+}
+
+priv fn without_nulls(object: std.json.Value) -> std.json.Value {
+    let .Object { keys: names, values } = object else { return object.clone() }
+    let kept = [i for i in 0..names.len() if !(values[i] is .Null)]
+    let (kept_names, kept_values) = ([names[i].clone() for i in kept], [values[i].clone() for i in kept])
+    .Object { keys: kept_names.items, values: kept_values.items }
+}
+
+/// The part of a schema that says which arguments a tool takes.
+@derive(std.Json)
+priv struct InputSchema { properties: Map<str, Property> = Map.new(), required: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct Property {
+    type: str
+    @std.Json(rename: "enum")
+    choices: Option<Vec<str>>
+}
+
+/// What the client gets to know about the arguments of a tool. Blood says of an optional one that it can be null, but not
+/// every model takes two types for one argument.
+priv fn arguments_schema<T: std.JsonSchema>() -> std.json.Value { with_one_type(T.json_schema()) }
+
+/// What is wrong with these arguments, in the words of the tool's own schema. Empty when they fit.
+priv fn misfit(tool: KnownTool, given: std.json.Value) -> str {
+    let .Object { keys: names, values } = given else { return "Its arguments have to be an object." }
+    let InputSchema { properties, required } = std.json.decode<InputSchema>(std.json.encode(tool.input_schema)) ?? InputSchema {}
+    let missing = set_of(required)
+    for i in 0..names.len() {
+        missing.remove(names[i])
+        let .Some(property) = properties.get_view(names[i]) else {
+            let all = [name.clone() for name in properties.keys_view()]
+            all.sort()
+            return "It has no argument ${names[i]}. It takes ${if all.is_empty() { "none" } else { std.text.join(all, ", ") }}."
+        }
+        if names[i] == "timeout_seconds" && values[i] is .Number(number) && number.text == "0" { return "timeout_seconds has to be at least 1." }
+        if names[i] == "paths" && values[i] is .List(items) && items.len() == 0 { return "paths names nothing. Leave it out for everything." }
+        let fits = match values[i] {
+            .Str(_) => property.type == "string",
+            .Bool(_) => property.type == "boolean",
+            .Number(number) => property.type == "integer" && is_whole(number.text),
+            .List(items) => property.type == "array" && are_strings(items),
+            _ => false,
+        }
+        if !fits { return "${names[i]} has to be ${if property.type == "integer" { "a whole number" } else if property.type == "array" { "a list of strings" } else { "a ${property.type}" }}." }
+        if property.choices is .Some(choices) && values[i] is .Str(chosen) && !choices.contains(chosen) { return "${names[i]} can't be $chosen. It can be ${std.text.join(choices, ", ")}." }
+    }
+    for name in required { if missing.contains(name) { return "It needs $name." } }
+    ""
+}
+
+priv fn with_one_type(schema: std.json.Value) -> std.json.Value {
+    match schema {
+        .Object { keys: names, values } => {
+            let changed = [if names[i] == "type" && values[i] is .List(types) { types[0].clone() } else { with_one_type(values[i]) } for i in 0..names.len()]
+            .Object { keys: names.clone(), values: changed.items }
+        }
+        _ => schema.clone(),
+    }
+}
+
+priv fn are_strings(items: buf<std.json.Value>) -> bool {
+    for i in 0..items.len() { if !(items[i] is .Str(_)) { return false } }
+    true
+}
+
+priv fn is_whole(number: str) -> bool {
+    let read: Option<u64> = try std.num.parse_u64(number)
+    read.is_some()
+}
+
+/// A call of Purgatory's own command line.
+@derive(Eq)
+pub struct PurgatoryCall {
+    args: Vec<str>
+    seconds: u64 = DEFAULT_SECONDS
+    /// Whether the beginning of a long output counts more than its end.
+    starts_with_summary: bool = false
+}
+
+priv fn create_call(options: ServerOptions) -> PurgatoryCall {
+    let args: Vec<str> = ["create", "--json"]
+    args.append_cloned(options.log)
+    PurgatoryCall { args }
+}
+
+/// How Purgatory's command line does this in the sandbox `id`, with the options that the user gave the server. `digest` stands
+/// for the changes that the client saw last. None for the work on a file, which the server does by itself.
+pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str> = .None) -> Option<PurgatoryCall> {
+    let call = match tool {
+        .File => return .None,
+        .Create => create_call(options),
+        .Run { command, cwd, seconds } => {
+            let args: Vec<str> = ["exec", id.clone()]
+            args.append_cloned(options.launch)
+            if cwd is .Some(folder) { args.append_move(["--cwd", folder.clone()]) }
+            args.append_move(["--", "/bin/sh", "-c", command.clone()])
+            PurgatoryCall { args, seconds }
+        }
+        .Diff { paths, only_list } => {
+            let args: Vec<str> = ["diff", id.clone(), "--digest"]
+            if only_list { args.push("--list") }
+            if !paths.is_empty() { args.push("--") }
+            args.append_cloned(paths)
+            PurgatoryCall { args, starts_with_summary: true }
+        }
+        .Logs(format) => {
+            let args: Vec<str> = ["logs", id.clone()]
+            match format {
+                .Text => {}
+                .Json => args.push("--json"),
+                .Otel => args.push("--otel"),
+            }
+            PurgatoryCall { args }
+        }
+        .Accept { paths, merge, branch } => {
+            let args: Vec<str> = ["accept", id.clone()]
+            if branch is .Some(name) { args.push("--branch=$name") }
+            args.push("--digest=${digest ?? SHOWN_LAST}")
+            if merge { args.push("--merge") }
+            if !paths.is_empty() { args.push("--") }
+            args.append_cloned(paths)
+            PurgatoryCall { args, starts_with_summary: true }
+        }
+        .Discard => PurgatoryCall { args: ["discard", id.clone()], starts_with_summary: true },
+    }
+    .Some(call)
+}

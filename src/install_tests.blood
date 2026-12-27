@@ -1,0 +1,39 @@
+namespace purgatory
+
+test "what installed Purgatory shows in its path" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/app/lib/package.json", "{}")?
+        let below = "node_modules/@ueberbrot/purgatory/node_modules/@ueberbrot/purgatory-linux-x64/purgatory"
+        let wanted: [(str, Origin); 8] = [
+            ("$at/.local/bin/purgatory", .File),
+            ("$at/node_modules/other/purgatory", .File),
+            ("$at/node/lib/$below", .Npm { prefix: "$at/node" }),
+            ("$at/.bun/install/global/node_modules/@ueberbrot/purgatory-linux-x64/purgatory", .Bun),
+            ("/opt/homebrew/Cellar/purgatory/0.1.0/bin/purgatory", .Homebrew),
+            ("$at/app/$below", .Package),
+            ("$at/app/lib/$below", .Package),
+            ("$at/pnpm/global/5/.pnpm/@ueberbrot+purgatory-linux-x64@0.1.0/$below", .Package),
+        ]
+        for (path, origin) in wanted { assert install_origin(path) == origin }
+    }
+}
+
+test "everything that Purgatory keeps can be deleted, but not while a command runs" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/outside/file", "x")?
+        let box = put_sandbox(home)?
+        run_script(box, home, "ln -s \"$$1\" link; mkdir shut; echo x > shut/file; chmod 0 shut; chflags uchg same", ["$home/outside"])?
+        // Its deletion goes on in the background.
+        discard_sandbox(create_sandbox("$home/work", home)?)?
+        let held = hold_sandbox(box, .Shared)?
+        let done: Option<bool> = try { delete_everything(home)?; true }
+        std.sys.Fs.close_quiet(move held)
+        assert done.is_none() && std.sys.Fs.exists(box.root)?
+        delete_everything(home)?
+        assert !std.sys.Fs.exists("$home/.purgatory")? && std.sys.Fs.read_text("$home/outside/file")? == "x"
+    }
+}

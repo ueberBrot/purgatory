@@ -1,0 +1,140 @@
+// The system rules and Mach services follow @anthropic-ai/sandbox-runtime (Apache-2.0), and were changed and rewritten in Blood.
+namespace purgatory
+
+const SYSTEM_RULES: str = """
+    (version 1)
+    (deny default)
+    (allow process-exec)
+    (allow process-fork)
+    (allow process-info* (target same-sandbox))
+    (allow signal (target same-sandbox))
+    (allow mach-priv-task-port (target same-sandbox))
+    (allow user-preference-read)
+    (allow ipc-posix-shm)
+    (allow ipc-posix-sem)
+    (allow iokit-open
+      (iokit-registry-entry-class "IOSurfaceRootUserClient")
+      (iokit-user-client-class "IOSurfaceSendRight"))
+    (allow iokit-get-properties)
+    (allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))
+    (allow sysctl-read)
+    (allow sysctl-write (sysctl-name "kern.tcsm_enable"))
+    (allow distributed-notification-post)
+    (allow mach-lookup
+      (global-name "com.apple.audio.systemsoundserver")
+      (global-name "com.apple.distributed_notifications@Uv3")
+      (global-name "com.apple.FontObjectsServer")
+      (global-name "com.apple.fonts")
+      (global-name "com.apple.logd")
+      (global-name "com.apple.lsd.mapdb")
+      (global-name "com.apple.system.logger")
+      (global-name "com.apple.system.notification_center")
+      (global-name "com.apple.system.opendirectoryd.libinfo")
+      (global-name "com.apple.system.opendirectoryd.membership")
+      (global-name "com.apple.bsd.dirhelper")
+      (global-name "com.apple.coreservices.launchservicesd")
+      (global-name "com.apple.SecurityServer")
+      ; Many programs, such as those in Rust, crash when they can't ask macOS for its proxy.
+      (global-name "com.apple.SystemConfiguration.configd"))
+    (allow file-read*)
+
+    """
+
+const DEVICE_RULES: str = """
+    (allow file-read* file-write-data file-ioctl
+      (literal "/dev/null")
+      (literal "/dev/zero")
+      (literal "/dev/stdout")
+      (literal "/dev/stderr")
+      (literal "/dev/dtracehelper")
+      (subpath "/dev/fd"))
+
+    """
+
+// A program that reads from someone's terminal takes what they type there, such as a password.
+const TERMINAL_RULES: str = """
+    (deny file-read-data file-write* (regex #"^/dev/tty"))
+
+    """
+
+const OWN_TERMINAL_RULES: str = """
+    (allow file-read* file-write-data file-ioctl (literal "/dev/tty") (literal (param "TTY")))
+
+    """
+
+/// Only the program in a new terminal can tell its name, which the profile needs.
+const IN_OWN_TERMINAL: str = """
+    exec /usr/bin/sandbox-exec -D TTY="$$(/usr/bin/tty)" "$$@"
+    """
+
+/// The call that starts `command` in Seatbelt, the sandbox of macOS.
+pub fn seatbelt_call(rules: SandboxRules, command: Vec<str>) -> Vec<str> {
+    let call: Vec<str> = if rules.own_terminal { ["/bin/sh", "-c", IN_OWN_TERMINAL, "sh"] } else { ["/usr/bin/sandbox-exec"] }
+    call.append_move(["-p", seatbelt_profile(rules), "--"])
+    call.append_cloned(command)
+    call
+}
+
+/// The Seatbelt profile for `sandbox-exec -p`. The last rule that matches wins, so the order counts.
+priv fn seatbelt_profile(rules: SandboxRules) -> str {
+    let writable = [filter("subpath", path) for path in rules.writable]
+    let unreadable = [filter("subpath", path) for path in rules.unreadable]
+    let in_place = [filter("literal", path) for path in rules.writable]
+    in_place.append_move(folders_above(rules.writable))
+
+    let profile = SYSTEM_RULES
+    if rules.sandboxes is .Some(folder) {
+        profile.push(rule("deny file-read*", [filter("subpath", folder)]))
+        // Programs look up the folders above their own to find out where they are.
+        profile.push(rule("allow file-read-metadata", folders_above(rules.writable)))
+        profile.push(rule("allow file-read*", writable))
+    }
+    profile.push(rule("allow file-write*", writable))
+    // One call clones a folder with everything in it, and Seatbelt only judges the folder itself. So a clone of the folder
+    // above a secret would hold the secret.
+    profile.push("(deny file-clone)\n")
+    profile.push(rule("allow file-clone", writable))
+    profile.push(rule("deny file-write-unlink file-write-create", in_place))
+    profile.push(DEVICE_RULES)
+    profile.push(TERMINAL_RULES)
+    if rules.own_terminal { profile.push(OWN_TERMINAL_RULES) }
+    profile.push(rule("deny file-read* file-write*", unreadable))
+    profile.push(rule("deny file-write-unlink", folders_above(rules.unreadable)))
+    profile.push("(allow system-socket (socket-domain AF_UNIX))\n")
+    profile.push(rule("allow network-bind", ["(local unix-socket $at)" for at in writable]))
+    profile.push(rule("allow network-outbound", ["(remote unix-socket $at)" for at in writable]))
+    profile.push(rule("allow network-outbound", ["(remote unix-socket ${filter("literal", path)})" for path in rules.sockets]))
+    let own: Vec<str> = if rules.any_local_port { ["*"] } else { ["$port" for port in rules.listen_ports] }
+    profile.push(rule("allow network-bind network-inbound", ["(local ip \"localhost:$port\")" for port in own]))
+    // A server's own tests connect to it.
+    own.append_move(["$port" for port in rules.local_ports])
+    profile.push(rule("allow network-outbound", ["(remote ip \"localhost:$port\")" for port in own]))
+    if rules.run is .Some(run) { profile.push(rule("allow mach-lookup", [filter("global-name", mark_of(run))])) }
+    if rules.macos_certificates { profile.push(rule("allow mach-lookup", ["(global-name \"com.apple.trustd.agent\")"])) }
+    profile
+}
+
+/// Without filters a rule would match every path, so there is no rule then.
+priv fn rule(head: str, filters: Vec<str>) -> str {
+    if filters.is_empty() { return "" }
+    let body = std.text.join(filters, "\n  ")
+    "($head\n  $body)\n"
+}
+
+priv fn filter(kind: str, path: str) -> str {
+    let quoted = path.replace("\\", "\\\\").replace("\"", "\\\"")
+    "($kind \"$quoted\")"
+}
+
+/// Moving a folder above a rule's path would move the path out from under the rule.
+priv fn folders_above(paths: Vec<str>) -> Vec<str> {
+    let folders: Vec<str> = []
+    for path in paths {
+        let at = path.clone()
+        while (try std.path.parent(at)).ok() is .Some(parent) {
+            folders.push(filter("literal", parent))
+            at = parent.clone()
+        }
+    }
+    folders
+}

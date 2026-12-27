@@ -1,0 +1,74 @@
+namespace purgatory
+
+/// How long a client's wish to cancel, or the end of a command, can go unnoticed.
+const CALL_CHECK_NS: u64 = 50_000_000
+/// How long Purgatory gets to stop its command before it is killed.
+const STOP_NS: u64 = 5_000_000_000
+/// About 10,000 tokens. Agents warn about longer answers, or cut them.
+const LONGEST_OUTPUT: u64 = 40_000
+/// One day.
+const LONGEST_SECONDS: u64 = 86_400
+
+/// How a call of Purgatory's own command line ended.
+@derive(Eq)
+priv struct CallOutcome {
+    status: u8
+    output: str
+}
+
+/// Runs Purgatory itself, until it ends, its time is over, or `is_unwanted` says that nobody waits for it any more. What
+/// it writes to its errors is part of the output.
+priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool) -> CallOutcome
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_io(std.sys.Command { args: call.args.clone(), cwd: folder.clone(), ..std.sys.command(own_path()?) }, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    defer child.abort()
+
+    let output = std.bytes.Bytes.new()
+    let left_out: u64 = 0
+    let deadline = std.sys.Clock.now() + std.num.min(call.seconds, LONGEST_SECONDS) * 1_000_000_000
+    let has_ended = false
+    let is_late = false
+    // 0 while Purgatory may go on.
+    let killed_at: u64 = 0
+    let reads_after_end: u64 = 0
+    while !has_ended && (killed_at == 0 || std.sys.Clock.now() < killed_at) {
+        is_late = is_late || std.sys.Clock.now() > deadline
+        if killed_at == 0 && (is_late || is_unwanted()) {
+            // Only Purgatory can stop its command, so it is asked before it is killed. It can have something to say about that.
+            let _ = std.sys.ProcSys.kill(child.pid().to_i32(), std.sys.Signal.Term.number())
+            killed_at = std.sys.Clock.now() + STOP_NS
+        }
+        // Something that outlived the command can still hold its output open, and even write to it.
+        let is_gone = child.try_wait()?.is_some()
+        if is_gone { reads_after_end += 1 }
+        has_ended = match (try child.read_stdout_within(mut output, if is_gone { 0 } else { CALL_CHECK_NS })) {
+            .Ok(read) => read == 0 || reads_after_end > MOST_READS_AFTER_END,
+            .Err(e) if e.kind is .TimedOut => is_gone,
+            .Err(e) => fail e,
+        }
+        if output.len() > 2 * LONGEST_OUTPUT { left_out += shorten(mut output, call.starts_with_summary) }
+    }
+    let exit = child.wait_within(if has_ended { STOP_NS } else { 0 })?
+
+    left_out += shorten(mut output, call.starts_with_summary)
+    let text = std.text.from_utf8_lossy(output)
+    if left_out > 0 {
+        text = if call.starts_with_summary { "$text\n[The last $left_out bytes are left out. To see the rest, call diff with paths, such as one folder at a time.]" } else {
+            "[The first $left_out bytes are left out.]\n$text"
+        }
+    }
+    if is_late { text.push("\n[Stopped after ${counted(call.seconds, "second")}. For more time, set timeout_seconds.]") }
+    if exit.is_none() { text.push("\n[Purgatory itself had to be killed, so something of this may still run.]") }
+    CallOutcome { status: exit_status(exit ?? .Unknown), output: text }
+}
+
+/// Keeps the end of a long output, where a command says how it went, or its beginning. Answers how much is gone.
+priv fn shorten(mut output: std.bytes.Bytes, keep_beginning: bool) -> u64 {
+    if output.len() <= LONGEST_OUTPUT { return 0 }
+    let gone = output.len() - LONGEST_OUTPUT
+    if keep_beginning { output.truncate(LONGEST_OUTPUT) } else { output.consume(gone) }
+    gone
+}

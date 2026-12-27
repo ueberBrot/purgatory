@@ -1,0 +1,237 @@
+namespace purgatory
+
+/// Copies what commands changed into the original, and answers it. The sandbox is gone afterwards, unless this is about
+/// the changes at `only` these paths, or something is left that no accept brings. See `Review.keeps_sandbox`.
+///
+/// It accepts only what was read, so it refuses when a command changed something since then.
+/// It also refuses when the original changed since the copy, unless it may `merge` both and they fit together.
+/// When this stops halfway, it can run again: what the original already has is no change any more.
+priv fn accept_sandbox(known: Sandbox, home: str, read: Reading = .AsShown, merge: bool = false, only: Vec<str> = []) -> Review
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    let lock = hold_sandbox(known, .ExclusiveNonBlocking)?
+    defer std.sys.Fs.close_quiet(move lock)
+    // Another accept may have ended since then.
+    let box = ((try read_record(known.root)).ok() ?? fail .UnknownSandbox(known.id.clone())).recovered()?
+    let review = review_with_history(box, home)?
+    let part: Option<Review> = if only.is_empty() { .None } else { .Some(box.narrowed(review, only)?) }
+    box.refuse_unread(read, review, part)?
+    if part is .Some(chosen) { review = chosen.clone() }
+    if !review.clashes.is_empty() { fail .BothChanged { copy: box.project(), paths: review.clashes } }
+    if !review.conflicts.is_empty() && !merge { fail .OriginalChanged { id: box.id.clone(), paths: review.conflicts, only: only.clone() } }
+    if !review.in_the_way.is_empty() { fail .InTheWay(review.in_the_way) }
+    let merged = box.merge(review)?
+    review.changes.retain() { change => !merged.of_the_user.contains(change.path) }
+    let stays = review.keeps_sandbox(only)
+    let quiet = if !stays { Vec.new() } else { box.quiet_folders(review)? }
+    let accepting = Accepting {}
+    for change in review.changes { accepting.paths.insert(change.path.clone(), if change.after is .Some(after) { after.changed.ns } else { 0 }) }
+    box.prepare(review, merged, mut accepting.prepared)?
+    box.write_down(accepting)?
+
+    // A folder that was read-only has to open before anything in it can change.
+    for change in review.changes { if change.opens_folder() { box.copy_mode(change)? } }
+    let links = Links.among(review.changes)
+    // What a folder held goes before the folder, and a folder comes before what it holds.
+    let count = review.changes.len()
+    for i in 0..count { box.clear_place(review.changes[count - 1 - i], mut links)? }
+    // Should this stop, these folders have to be told from those of the user.
+    errdefer { let _ = try box.write_down(accepting) }
+    box.make_folders(review, mut accepting.made)?
+    box.write_down(accepting)?
+    for change in review.changes { if accepting.prepared.get_cloned(change.path) is .Some(number) { box.put_in_place(change, number, mut links)? } }
+    // A folder may be read-only, so it gets its mode after what it holds.
+    for i in 0..count {
+        let change = review.changes[count - 1 - i]
+        if !change.opens_folder() { box.copy_mode(change)? }
+    }
+    if !stays { delete_sandbox(box)? } else {
+        accepting.is_written = true
+        box.write_down(accepting)?
+        box.settle(accepting, quiet, [])?
+        if only.is_empty() { box.know_commits(review.history.taken(), ONLY_FILES)? }
+    }
+    review
+}
+
+priv fn Sandbox.write_down(box: Sandbox, accepting: Accepting) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save_record(Sandbox { begun: .Some(accepting.clone()), ..box.clone() })?
+}
+
+const OWNER_WRITES: u16 = 0o200
+
+/// Whether it gives a folder a mode that lets its owner write into it.
+priv fn Change.opens_folder(change: Change) -> bool { change.is_folder_mode() && change.after is .Some(after) && after.mode & OWNER_WRITES != 0 }
+
+/// Makes every file and link that the original gets, and numbers them. Each then only has to move, in one step. So the
+/// ones that are still here after an accept stopped are those that didn't arrive. Fails when one isn't what was reviewed any
+/// more: on macOS, a process can outlive its run and still write into the copy.
+pub fn Sandbox.prepare(box: Sandbox, review: Review, merged: Merge, mut prepared: Map<str, u64>)
+    needs { FolderReading, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError }
+{
+    std.sys.Fs.remove_tree(box.arriving())?
+    std.sys.Fs.create_dir_mode(box.arriving(), PRIVATE)?
+    for change in review.changes {
+        let .Some(after) = change.after else { continue }
+        if after.kind is .Dir { continue }
+        let number = prepared.len()
+        let place = box.arriving_file(number)
+        let copy = box.in_copy(change.path)
+        let is_reviewed = if merged.files.get_view(change.path) is .Some(file) {
+            std.sys.Fs.write_atomic(place, file.text)?
+            set_mode(place, file.mode)?
+            file.inode == after.inode && is_still(copy, after)?
+        } else if after.kind is .Symlink {
+            let target = seen_target(copy, after)?
+            if target is .Some(to) { std.sys.Fs.symlink(to, place)? }
+            target.is_some()
+        } else { clone_reviewed(copy, place, after)? }
+        if !is_reviewed { fail .ReviewOutdated(box.id.clone()) }
+        prepared.insert(change.path.clone(), number)
+    }
+}
+
+/// Whether an entry is the same as in the review, and nobody touched it since then.
+priv fn is_still(path: str, seen: std.sys.Stat) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let now = std.sys.Fs.lstat(path)?
+    now.inode == seen.inode && now.changed == seen.changed
+}
+
+/// Where files wait until they are whole.
+pub fn Sandbox.arriving(box: Sandbox) -> str { "${box.root}/arriving" }
+
+pub fn Sandbox.arriving_file(box: Sandbox, number: u64) -> str { "${box.arriving()}/$number" }
+
+/// Makes every new folder of the original, and notes its inode. Made in its place, it inherits what the folder around it
+/// gives to new ones.
+priv fn Sandbox.make_folders(box: Sandbox, review: Review, mut made: Map<str, u64>) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    for change in review.changes {
+        let .Some(after) = change.after else { continue }
+        if !(after.kind is .Dir) || change.is_folder_mode() { continue }
+        box.refuse_changed(change, Links {})?
+        let place = box.in_original(change.path)
+        let mode = mode_until_filled(after)
+        // In one step where possible: a folder without a note has to look like the copy's, or the next accept refuses it.
+        std.sys.Fs.create_dir_mode(place, mode.to_u32())?
+        made.insert(change.path.clone(), std.sys.Fs.lstat(place)?.inode)
+        // The umask can have taken something away.
+        set_mode(place, mode)?
+    }
+}
+
+/// The mode of a new folder until everything is in it.
+pub fn mode_until_filled(folder: std.sys.Stat) -> u16 { (folder.mode & PERMISSIONS) | OWNER_ONLY }
+
+const OWNER_ONLY: u16 = 0o700
+
+const SPECIAL_BITS: u16 = 0o7000
+
+/// Fails when the user changed this place of the original after the review. By now, it is empty for an entry that is new
+/// or of another kind.
+priv fn Sandbox.refuse_changed(box: Sandbox, change: Change, links: Links) needs { std.sys.Fs } fails { Error } {
+    let now = (try std.sys.Fs.lstat(box.in_original(change.path))).ok()
+    let is_replaced = change.before is .Some(before) && change.after is .Some(after) && before.kind == after.kind
+    let is_expected = match (if is_replaced { change.before } else { Option<std.sys.Stat>.None }) {
+        .Some(before) => now is .Some(entry) && links.is_same(before, entry),
+        .None => now.is_none(),
+    }
+    if !is_expected { fail .ChangedMeanwhile { id: box.id.clone(), path: change.path.clone() } }
+}
+
+/// The files that have several names in a review, by inode. When one name goes, the change time of the others moves.
+priv struct Links {
+    names: Map<u64, Vec<str>> = Map.new()
+    /// The change times since Purgatory took a name away.
+    changed: Map<u64, i64> = Map.new()
+}
+
+pub fn Links.among(changes: Vec<Change>) -> Links {
+    let first: Map<u64, str> = Map.new()
+    let names: Map<u64, Vec<str>> = Map.new()
+    for change in changes {
+        let .Some(before) = change.before else { continue }
+        if before.kind is .Dir { continue }
+        let .Some(other) = first.get_cloned(before.inode) else {
+            first.insert(before.inode, change.path.clone())
+            continue
+        }
+        let same = names.remove(before.inode) ?? [other]
+        same.push(change.path.clone())
+        names.insert(before.inode, same)
+    }
+    Links { names }
+}
+
+/// Whether nobody replaced or wrote this entry. A program can put the old time of the last write back, but not the change
+/// time.
+priv fn Links.is_same(links: Links, then: std.sys.Stat, now: std.sys.Stat) -> bool {
+    if then.kind != now.kind || then.inode != now.inode { return false }
+    then.kind is .Dir || then.changed == now.changed || links.changed.get_cloned(then.inode) == .Some(now.changed.ns)
+}
+
+/// Notes the new change time, right after Purgatory took a name of this file away.
+priv fn Links.follow(mut links: Links, box: Sandbox, gone: Option<std.sys.Stat>) needs { std.sys.Fs } {
+    let .Some(then) = gone else { return }
+    for name in links.names.get_cloned(then.inode) ?? [] {
+        let .Some(now) = (try std.sys.Fs.lstat(box.in_original(name))).ok() else { continue }
+        if now.inode != then.inode { continue }
+        let is_unwritten = then.kind == now.kind && then.modified == now.modified && then.len == now.len && has_same_mode(then, now)
+        if is_unwritten { links.changed.insert(then.inode, now.changed.ns) }
+        return
+    }
+}
+
+/// Gives a folder in the original the mode that it has in the copy, if it is still a folder on both sides. Fails when the
+/// user gave it another one after the review.
+pub fn Sandbox.copy_mode(box: Sandbox, change: Change) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let .Some(after) = change.after else { return }
+    if !(after.kind is .Dir) || !has_folder(box.original, change.path)? { return }
+    let place = box.in_original(change.path)
+    let expected = if change.is_folder_mode() && change.before is .Some(before) { before.mode } else { mode_until_filled(after) }
+    let now = std.sys.Fs.lstat(place)?.mode & PERMISSIONS
+    if now != expected & PERMISSIONS && now != after.mode & PERMISSIONS { fail .ChangedMeanwhile { id: box.id.clone(), path: change.path.clone() } }
+    set_mode(place, after.mode)?
+}
+
+/// Whether `path` is a folder in `root`, and so is everything above it.
+priv fn has_folder(root: str, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = without_links(root)
+    for name in path.split("/") {
+        at.push("/$name")
+        if !std.sys.Fs.exists(at)? || !(std.sys.Fs.lstat(at)?.kind is .Dir) { return false }
+    }
+    true
+}
+
+/// Removes the original entry that is deleted now, or that became another kind. A folder stays that still holds
+/// something of the user such as an env file.
+pub fn Sandbox.clear_place(box: Sandbox, change: Change, mut links: Links) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let .Some(before) = change.before else { return }
+    if change.after is .Some(after) && after.kind == before.kind { return }
+    let place = box.in_original(change.path)
+    let is_there = (try std.sys.Fs.lstat(place)).ok() is .Some(now) && links.is_same(before, now)
+    if !is_there { fail .ChangedMeanwhile { id: box.id.clone(), path: change.path.clone() } }
+    if before.kind is .Dir {
+        if (try std.sys.Fs.lstat("$place/.DS_Store")).ok() is .Some(note) && !(note.kind is .Dir) { std.sys.Fs.remove("$place/.DS_Store")? }
+        if !std.sys.Fs.list(place)?.is_empty() { return }
+    }
+    std.sys.Fs.remove(place)?
+    links.follow(box, .Some(before))
+}
+
+/// Moves the file or link with this number into the original.
+pub fn Sandbox.put_in_place(box: Sandbox, change: Change, number: u64, mut links: Links) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    box.refuse_changed(change, links)?
+    std.sys.Fs.rename(box.arriving_file(number), box.in_original(change.path)) catch {
+        std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: "${box.original}/${change.path}" }
+    }
+    links.follow(box, change.before)
+}
+
+/// Sets who may read, write and run it. A folder can pass its group on to what is made in it, and that stays.
+priv fn set_mode(path: str, mode: u16) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let special = std.sys.Fs.stat_fd(fd)?.mode & SPECIAL_BITS
+    std.sys.set_file_mode(fd, ((mode & PERMISSIONS) | special).to_u32())?
+}

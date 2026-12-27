@@ -1,0 +1,83 @@
+---
+import Code from "../../components/Code.astro";
+import { docs, installScript } from "../../links.ts";
+
+import "./install.css";
+
+const program = `import { createSandbox } from "@ueberbrot/purgatory";
+
+await using sandbox = await createSandbox({ allow: ["npm"] });
+const { exitCode } = await sandbox.run("npm update && npm test");
+
+if (exitCode === 0) {
+  await sandbox.accept(await sandbox.changes());
+}`;
+
+const ways = [
+  {
+    id: "script",
+    name: "Script",
+    says: "The script puts the latest release into ~/.local/bin after it checks the checksum. To update Purgatory later, run purgatory upgrade.",
+    text: `curl -fsSL ${installScript} | sh`,
+  },
+  {
+    id: "npm",
+    name: "npm",
+    says: "npm picks the program for your system. You can also add the package to one project, for everyone who works on it.",
+    text: "npm install --global @ueberbrot/purgatory",
+  },
+  {
+    id: "typescript",
+    name: "TypeScript",
+    says: "The same package lets your app make sandboxes, run commands, and accept changes, with types for all of it. It also has adapters for TanStack AI and Pi Durable.",
+    text: program,
+  },
+];
+---
+
+<section class="part" id="install">
+  <div>
+    <h2>Install Purgatory</h2>
+    <p>
+      You need macOS 15 or later on Apple silicon, or Linux with bubblewrap. On
+      x86, the processor needs AVX2.{" "}
+      <a href={docs("install")}>Read the install guide</a>
+    </p>
+    <a class="press" href={`${docs("install")}#run-your-first-sandbox`}>
+      Run your first sandbox
+    </a>
+  </div>
+  <div>
+    <div class="tabs" role="tablist" aria-label="Way to install">
+      {ways.map(({ id, name }, at) => (
+        <button
+          type="button"
+          role="tab"
+          id={`tab-${id}`}
+          aria-controls={`way-${id}`}
+          aria-selected={at === 0 ? "true" : "false"}
+          tabindex={at === 0 ? 0 : -1}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
+    <div class="turns">
+      {ways.map(({ id, name, says, text }, at) => (
+        <div
+          id={`way-${id}`}
+          role="tabpanel"
+          aria-labelledby={`tab-${id}`}
+          hidden={at !== 0}
+        >
+          <p class="turn">{name}</p>
+          <p>{says}</p>
+          <Code label={`the code for ${name}`} text={text} />
+        </div>
+      ))}
+    </div>
+  </div>
+</section>
+<script>
+  import "./install.ts";
+</script>

@@ -1,0 +1,80 @@
+namespace purgatory
+
+/// Gives bubblewrap the filter as its file 9.
+const OPEN_FILTER: str = "exec 9< \"$$1\"; shift; exec \"$$@\""
+
+/// Where a kind of processor has the calls that a command can't have.
+@derive(Copy)
+priv struct Calls {
+    processor: u32
+    /// `add_key`, `request_key` and `keyctl`, which are next to each other. The kernel's keyrings can hold Kerberos tickets and
+    /// other logins of the user, and no namespace keeps a command from them.
+    keys: u32
+    socket: u32
+    /// `socketcall`, which hides the kind of a socket from the filter.
+    several: u32 = 0xFFFF_FFFF
+}
+
+const CALLS: [Calls; 4] = [
+    // x86_64, and its 32-bit programs
+    Calls { processor: 0xC000_003E, keys: 248, socket: 41 }, Calls { processor: 0x4000_0003, keys: 286, socket: 359, several: 102 },
+    // arm64, and its 32-bit programs
+    Calls { processor: 0xC000_00B7, keys: 217, socket: 198 }, Calls { processor: 0x4000_0028, keys: 309, socket: 281 },
+]
+/// `io_uring_setup`, the same everywhere. What a command puts into such a queue, no filter sees. Docker forbids it, too.
+const QUEUE_CALL: u32 = 425
+/// `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK`. Others don't care for the network that a command is in, such as
+/// `AF_VSOCK`, which leads out of a virtual machine.
+const SOCKET_KINDS: [u32; 4] = [1, 2, 10, 16]
+
+/// `BPF_LD | BPF_W | BPF_ABS`, `BPF_ALU | BPF_AND | BPF_K`, `BPF_JMP | BPF_JEQ | BPF_K`, and so on.
+const LOAD: u16 = 0x20
+const MASK: u16 = 0x54
+const JUMP_IF_EQUAL: u16 = 0x15
+const JUMP_IF_ABOVE: u16 = 0x25
+const JUMP_IF_NOT_BELOW: u16 = 0x35
+const ANSWER: u16 = 0x06
+
+/// `SECCOMP_RET_ALLOW`, and `SECCOMP_RET_ERRNO` with `EPERM` or with `EAFNOSUPPORT`.
+const LET_THROUGH: u32 = 0x7FFF_0000
+const FORBID: u32 = 0x0005_0001
+const NO_SUCH_KIND: u32 = 0x0005_0061
+
+/// The program that the kernel asks for each call of a command, with 8 bytes for each step.
+priv fn call_filter_bytes() -> std.bytes.Bytes {
+    // The number of the call is at 0, the processor at 4, and what the call is about at 16. Each step says how many of the
+    // next ones to leave out, when it's true and when it isn't.
+    let steps: Vec<(u16, u8, u8, u32)> = [(LOAD, 0, 0, 4)]
+    for Calls { processor, keys, socket, several } in CALLS {
+        steps.append_move([
+            (JUMP_IF_EQUAL, 0, 18, processor), (LOAD, 0, 0, 0),
+            // x86_64 knows each call by a second number, with this bit.
+            (MASK, 0, 0, 0xBFFF_FFFF), (JUMP_IF_EQUAL, 14, 0, QUEUE_CALL),
+            (JUMP_IF_NOT_BELOW, 0, 1, keys), (JUMP_IF_ABOVE, 0, 12, keys + 2),
+            (JUMP_IF_EQUAL, 7, 0, several), (JUMP_IF_EQUAL, 0, 9, socket),
+            (LOAD, 0, 0, 16), (JUMP_IF_EQUAL, 7, 0, SOCKET_KINDS[0]), (JUMP_IF_EQUAL, 6, 0, SOCKET_KINDS[1]), (JUMP_IF_EQUAL, 5, 0, SOCKET_KINDS[2]), (JUMP_IF_EQUAL, 4, 0, SOCKET_KINDS[3]),
+            (ANSWER, 0, 0, NO_SUCH_KIND),
+            // The first one of the several calls makes a socket.
+            (LOAD, 0, 0, 16), (JUMP_IF_EQUAL, 0, 1, 1), (ANSWER, 0, 0, NO_SUCH_KIND),
+            (ANSWER, 0, 0, LET_THROUGH), (ANSWER, 0, 0, FORBID),
+        ])
+    }
+    // Purgatory runs on no other processor.
+    steps.push((ANSWER, 0, 0, FORBID))
+    let bytes = std.bytes.Bytes.new()
+    for (code, if_true, if_false, value) in steps {
+        bytes.push_u16_le(code)
+        bytes.push_byte(if_true)
+        bytes.push_byte(if_false)
+        bytes.push_u32_le(value)
+    }
+    bytes
+}
+
+/// The path of the filter. It is beside the sandboxes, where no command can change it.
+priv fn call_filter(sandboxes: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$sandboxes/call-filter"
+    let wanted = call_filter_bytes()
+    if !((try std.sys.Fs.read(path)).ok() is .Some(known) && std.bytes.eq(known, wanted)) { std.sys.Fs.write_atomic(path, wanted)? }
+    path
+}

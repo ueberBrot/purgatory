@@ -1,0 +1,122 @@
+namespace purgatory
+
+/// What git in the sandbox may do with the user's SSH keys. They stay outside, and count only for the remotes of the
+/// project.
+@derive(Eq, Copy)
+pub enum SshAccess {
+    Fetch
+    /// Also push, see `PushGuard`.
+    Push
+}
+
+/// The way from git in the sandbox to the user's ssh. In there, Purgatory takes the place of ssh, and passes everything on to a
+/// socket. Outside, Purgatory decides what of it reaches the real one.
+pub struct SshDoor {
+    /// Where Purgatory listens, outside.
+    pub socket: str
+    /// What git calls in the sandbox.
+    pub command: str
+    /// The remotes of the project whose address only leads to SSH through the user's own settings: see `Sandbox.spelled_remotes`.
+    pub remotes: Vec<(str, str)> = []
+    /// Only for the door, on macOS. On Linux, it is one of the gates.
+    pub folder: Option<str> = .None
+}
+
+/// The first word when Purgatory starts in the place of ssh.
+const AS_SSH: str = "__ssh"
+
+priv fn make_ssh_door(gates: Option<Gates>) -> SshDoor needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    if gates is .Some(own) { return SshDoor { socket: "${own.folder}/ssh", command: "$GATES_PROGRAM $AS_SSH $GATES/ssh" } }
+    // The path of a socket has to be short, and the sandbox can't write there.
+    let own = make_gates()?
+    errdefer { let _ = try std.sys.Fs.remove_tree(own.folder) }
+    // Seatbelt compares paths without links, and `/tmp` is one.
+    let folder = std.sys.Fs.resolve(own.folder)?
+    // The sandbox can't read the program itself when it lies in the project.
+    std.sys.Fs.copy_file(own.purgatory, "$folder/purgatory")?
+    SshDoor { socket: "$folder/ssh", command: "$folder/purgatory $AS_SSH $folder/ssh", folder: .Some(folder) }
+}
+
+/// Between the words of a call: the protocol that git wants to speak, and what git gives to ssh. Two of them end it.
+const WORD_END: str = "\0"
+const LONGEST_SSH_CALL: u64 = 65_536
+
+/// What comes back is in pieces: one of these, how many bytes follow, and the bytes. The last piece is the exit status.
+const SAID: u8 = 1
+const COMPLAINED: u8 = 2
+const ENDED: u8 = 3
+const PIECE_HEAD: u64 = 5
+
+priv fn push_piece(mut into: std.bytes.Bytes, kind: u8, content: [u8]) {
+    into.push_byte(kind)
+    into.push_u32_be(content.len().to_u32())
+    into.push_bytes(content)
+}
+
+/// What Purgatory does in the sandbox when git calls it instead of ssh. Answers the exit status of the real one.
+priv fn run_as_ssh(args: Vec<str>) -> u8 needs { Machine } fails { std.sys.IoError } {
+    let outside = std.os.unix_connect_nonblocking(args.get_cloned(1) ?? "") catch { std.os.Errno { code } => fail std.sys.io_of(code, "ssh") }
+    defer std.sys.Net.close_quiet(move outside)
+    let waiter = Waiter.new()?
+    defer waiter.close()
+    waiter.watch(outside, .Server)?
+    let input = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move input) }
+    // A file can't be watched, but it is always ready.
+    waiter.watch(input, .Client) ?? ()
+
+    let words: Vec<str> = [std.sys.Env.var("GIT_PROTOCOL") ?? ""]
+    words.append_move(args.slice(2, args.len()))
+    let up = std.bytes.Bytes.new()
+    up.push_str("${std.text.join(words, WORD_END)}$WORD_END$WORD_END")
+    let input_ended = false
+    let down = std.bytes.Bytes.new()
+    loop {
+        let has_moved = false
+        if up.is_empty() && !input_ended && std.os.term_poll(0, CAN_READ, 0) != 0 {
+            let read = up.read_from_borrowed_fd_upto(input.borrow(), MOVED_AT_ONCE) catch { std.os.Errno { code } => fail std.sys.io_of(code, "ssh") }
+            if read == 0 {
+                input_ended = true
+                std.sys.Net.shutdown_write(outside)?
+            }
+            has_moved = true
+        }
+        if !up.is_empty() {
+            let sent = when_ready(try std.sys.Net.send_from(outside, up, 0))? ?? 0
+            up.consume(sent)
+            has_moved = has_moved || sent > 0
+        }
+        if when_ready(try std.sys.Net.recv_upto(outside, mut down, MOVED_AT_ONCE))? is .Some(read) {
+            // Purgatory ended before it could say how ssh did.
+            if read == 0 { return PURGATORY_FAILED }
+            has_moved = true
+        }
+        while next_piece(down) is .Some((kind, end)) {
+            if kind == ENDED { return down.byte(PIECE_HEAD) }
+            let content = down.view_of()[PIECE_HEAD..end]
+            std.os.write_raw_all(if kind == COMPLAINED { 2 } else { 1 }, content) catch { std.os.Errno { code } => fail std.sys.io_of(code, "ssh") }
+            down.consume(end)
+        }
+        if !has_moved { let _ = waiter.wait(.None) }
+    }
+}
+
+/// `POLLIN` and `POLLOUT`
+const CAN_READ: i16 = 1
+const CAN_WRITE: i16 = 4
+
+/// What the first piece is, and where it ends. None until all of it is there.
+priv fn next_piece(bytes: [u8]) -> Option<(u8, u64)> {
+    if bytes.len() < PIECE_HEAD { return .None }
+    let length: u64 = 0
+    for byte in bytes[1..PIECE_HEAD] { length = length << 8 | byte.to_u64() }
+    if bytes.len() < PIECE_HEAD + length { .None } else { .Some((bytes[0], PIECE_HEAD + length)) }
+}
+
+/// How many bytes went through a socket. None when it isn't ready.
+priv fn when_ready(moved: Result<u64, std.sys.IoError>) -> Option<u64> fails { std.sys.IoError } {
+    match moved {
+        .Ok(count) => .Some(count),
+        .Err(std.sys.IoError { kind, path }) => if kind is .WouldBlock { .None } else { fail std.sys.IoError { kind, path: path.clone() } },
+    }
+}

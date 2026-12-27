@@ -1,0 +1,177 @@
+namespace purgatory
+
+/// Answers git in the sandbox with the user's ssh, until its task is cancelled.
+priv fn serve_ssh(listener: std.os.Fd, box: Sandbox, access: SshAccess, run: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
+    let refused = std.sync.Mutex.new<Set<str>>(Set.new())
+    serve_each(.Clients(listener.borrow().raw_fd())) { client => answer_git(client, box, access, refused, run) }
+    let _ = std.sync.Mutex.into_inner(move refused)
+}
+
+/// Answers one call. The log names those that were `refused`, each once, and no more than a few.
+priv fn answer_git(client: std.os.Fd, box: Sandbox, access: SshAccess, refused: std.sync.Mutex<Set<str>>, run: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
+    let refusal: Option<Trouble> = try {
+        let early = std.bytes.Bytes.new()
+        let words = read_ssh_words(client, mut early)?
+        let call = box.ssh_call(words, access) catch {
+            SshRefusal { trouble } => {
+                let call = beginning_of(shell_line(words.slice(1, words.len())))
+                let is_new = refused.with { mut known => known.len() < MOST_REPORTED && known.insert(call.clone()) }
+                if is_new { let _ = log_event(box, .Ssh { call, refused: true }, run) }
+                fail SshRefusal { trouble }
+            }
+            _ => ?,
+        }
+        // Whether the log can be written, the user hears at the end of the command.
+        let _ = log_event(box, .Ssh { call: beginning_of("${call.remote.host} ${call.command()}"), refused: false }, run)
+        carry_ssh(client, box, call, early)?
+        .None
+    } catch {
+        SshRefusal { trouble } => .Some(trouble),
+        // A connection that broke has nobody left to tell.
+        std.sys.IoError { .. } => .None,
+        problem => .Some(problem.trouble()),
+    }
+    if refusal is .Some(trouble) {
+        let answer = std.bytes.Bytes.new()
+        push_piece(mut answer, COMPLAINED, std.bytes.of_str("purgatory: ${trouble.problem}\n   fix: ${trouble.fix}\n"))
+        push_piece(mut answer, ENDED, [PURGATORY_FAILED])
+        std.sys.Net.send(client, answer) ?? ()
+    }
+}
+
+/// How much of a call the log gets.
+const LONGEST_LOGGED_CALL: u64 = 1_000
+
+priv fn beginning_of(call: str) -> str {
+    if call.len() <= LONGEST_LOGGED_CALL { return call.clone() }
+    let end = LONGEST_LOGGED_CALL
+    while !call.is_char_boundary(end) { end -= 1 }
+    "${call[0..end]} …"
+}
+
+/// The words of a call. What came behind them goes into `rest`.
+priv fn read_ssh_words(client: std.os.Fd, mut rest: std.bytes.Bytes) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { SshRefusal, std.sys.IoError } {
+    let waiter = Waiter.new()?
+    defer waiter.close()
+    waiter.watch(client, .Client)?
+    loop {
+        let end = std.bytes.find(rest, 0, rest.len(), "$WORD_END$WORD_END")
+        if end < rest.len() {
+            let words = std.text.from_utf8_lossy(rest.view_of()[0..end]).split(WORD_END)
+            rest.consume(end + 2)
+            return words
+        }
+        if rest.len() > LONGEST_SSH_CALL { fail refuse_ssh("This call of ssh is too long.", "Use git as usual.") }
+        if when_ready(try std.sys.Net.recv_upto(client, mut rest, MOVED_AT_ONCE))? is .Some(read) {
+            if read == 0 { fail std.sys.IoError { kind: .BrokenPipe, path: "ssh" } }
+        } else if !waiter.wait(.None) { fail std.sys.IoError { kind: .BrokenPipe, path: "ssh" } }
+    }
+}
+
+/// How long to wait for bytes from one side before looking at the other.
+const SSH_CHECK_MS: u64 = 10
+/// The same while ssh doesn't take what git said. Nothing tells when it does again, and it takes little at once.
+const SSH_FULL_CHECK_MS: u64 = 1
+
+/// The bytes between git in the sandbox and the user's ssh.
+pub struct SshLine {
+    up: std.bytes.Bytes
+    /// Whether git has nothing more to say, and whether ssh knows.
+    up_ended: bool = false
+    up_closed: bool = false
+    /// In pieces, see `push_piece`.
+    down: std.bytes.Bytes
+    down_sent: u64 = 0
+    has_output: bool = true
+    has_errors: bool = true
+    guard: PushGuard
+}
+
+/// Runs the user's ssh, and passes the bytes on until it ends or the task is cancelled.
+priv fn carry_ssh(client: std.os.Fd, box: Sandbox, call: SshCall, early: std.bytes.Bytes) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { SshRefusal, std.sys.IoError } {
+    let child = std.sys.spawn_io(call.program(box)?, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, detached: true, reset_sigpipe: true })?
+    defer child.abort()
+    let line = SshLine { up: early.clone(), down: std.bytes.Bytes.new(), guard: PushGuard.new(box, call) }
+    // Whoever sent the last bytes will mostly send the next ones, so that is the side to wait for.
+    let (awaits_git, is_quiet) = (true, false)
+    while !is_cancelled() {
+        if is_quiet && (awaits_git || !line.down.is_empty()) { line.wait_for_git(client) }
+        let went_up = line.send_up(client, mut child)?
+        let ended = child.try_wait()?
+        let went_down = line.send_down(client, mut child, if is_quiet && !awaits_git { line.patience() } else { 0 })?
+        awaits_git = if went_up { true } else if went_down { false } else if is_quiet { !awaits_git } else { awaits_git }
+        is_quiet = !went_up && !went_down
+        // ssh can leave a process behind that keeps its output open, so that doesn't have to end.
+        if ended is .Some(exit) && is_quiet && line.down.is_empty() {
+            push_piece(mut line.down, ENDED, [exit_status(exit)])
+            std.sys.Net.send(client, line.down)?
+            return
+        }
+    }
+}
+
+priv fn is_cancelled() -> bool needs { std.tasks.Tasks } { scope { std.tasks.scope_token().is_cancelled() } }
+
+priv fn SshLine.patience(line: SshLine) -> u64 { if line.up.is_empty() { SSH_CHECK_MS } else { SSH_FULL_CHECK_MS } }
+
+/// Waits a little until git takes more or says more.
+pub fn SshLine.wait_for_git(line: SshLine, client: std.os.Fd) needs { std.os.Libc } {
+    let wanted = if line.down.is_empty() { 0i16 } else { CAN_WRITE } | if line.up_ended || line.up.len() >= MOVED_AT_ONCE { 0i16 } else { CAN_READ }
+    let _ = std.os.term_poll(if wanted == 0 { -1 } else { client.borrow().raw_fd() }, wanted, line.patience().to_i32())
+}
+
+/// Whether something moved from git to ssh.
+pub fn SshLine.send_up(mut line: SshLine, client: std.os.Fd, mut child: std.sys.IoChild) -> bool
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process } fails { SshRefusal, std.sys.IoError }
+{
+    let has_moved = false
+    // What waits for the guard can be longer.
+    if (line.up.len() < MOVED_AT_ONCE || !line.guard.lets_out(line.up)?) && !line.up_ended {
+        if when_ready(try std.sys.Net.recv_upto(client, mut line.up, MOVED_AT_ONCE))? is .Some(read) {
+            line.up_ended = read == 0
+            has_moved = true
+        }
+    }
+    if !line.up.is_empty() && line.guard.lets_out(line.up)? {
+        let written = when_ready(try child.write_some(line.up)) catch {
+            // It tells by itself why it ended.
+            std.sys.IoError { kind, .. } if kind is .BrokenPipe => .Some(line.up.len()),
+            _ => ?,
+        }
+        line.up.consume(written ?? 0)
+        has_moved = has_moved || written.is_some()
+    }
+    if line.up_ended && line.up.is_empty() && !line.up_closed {
+        child.close_stdin()
+        line.up_closed = true
+    }
+    has_moved
+}
+
+/// Whether something moved from ssh to git. Waits up to `patience` for that.
+pub fn SshLine.send_down(mut line: SshLine, client: std.os.Fd, mut child: std.sys.IoChild, patience: u64) -> bool
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net } fails { SshRefusal, std.sys.IoError }
+{
+    if line.down.is_empty() {
+        line.down_sent = 0
+        for is_error in [true, false] {
+            if !(if is_error { line.has_errors } else { line.has_output }) { continue }
+            let read = std.bytes.Bytes.new()
+            let count = try { if is_error { child.read_stderr_within(mut read, 0)? } else { child.read_stdout_within(mut read, patience * 1_000_000)? } } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue,
+                _ => ?,
+            }
+            if count == 0 {
+                if is_error { line.has_errors = false } else { line.has_output = false }
+                continue
+            }
+            if !is_error { line.guard.hear(read)? }
+            push_piece(mut line.down, if is_error { COMPLAINED } else { SAID }, read)
+        }
+    }
+    if line.down.is_empty() { return false }
+    let sent = when_ready(try std.sys.Net.send_from(client, line.down, line.down_sent))? ?? return false
+    line.down_sent += sent
+    if line.down_sent == line.down.len() { line.down.clear() }
+    true
+}

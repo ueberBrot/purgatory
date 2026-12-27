@@ -1,0 +1,272 @@
+namespace purgatory
+
+/// The change to one entry, made for reading. `patch_of` makes the one for `git apply`.
+pub struct FileDiff {
+    pub lines: Vec<DiffLine>
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    /// Why there are no lines to count, such as "binary".
+    pub note: str = ""
+    /// Whether there was something else than the review says, so that only the next review can tell more.
+    pub is_outdated: bool = false
+    /// How long the text of all lines is. The dashboard counts it once, when it gets the diff.
+    pub bytes: u64 = 0
+}
+
+pub struct DiffLine {
+    pub kind: LineKind
+    /// Safe to show in a terminal, and without tabs.
+    pub text: str
+    /// The line numbers before and after, from 1. 0 where the line isn't.
+    pub old: u64 = 0
+    pub new: u64 = 0
+    /// The bytes of `text` that differ from the line that this one replaces, or that replaces it.
+    pub from: u64 = 0
+    pub to: u64 = 0
+}
+
+@derive(Eq, Copy)
+pub enum LineKind {
+    /// A sentence of Purgatory's own.
+    Remark
+    /// Unchanged lines that aren't shown.
+    Gap
+    Same
+    Removed
+    Added
+}
+
+priv fn diff_of(box: Sandbox, seen: Change) -> FileDiff needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let (change, root) = box.own_change(seen)
+    let shown = FileDiff { lines: [remark(sentence) for sentence in remarks_on(change)] }
+    let old = content_of(root, change.path, change.before)?
+    let new = content_of(box.project(), change.path, change.after)?
+    let hides_old = old is .Some(was) && was.bytes.is_none()
+    let hides_new = new is .Some(now) && now.bytes.is_none()
+    if hides_old || hides_new {
+        let is_long = (old is .Some(was) && was.len > LONGEST_SHOWN) || (new is .Some(now) && now.len > LONGEST_SHOWN)
+        shown.note = if is_long { "long" } else { "binary" }
+        let reason = if is_long { "Longer than 4 MB" } else { "Binary" }
+        let sizes = match (old, new) {
+            (.Some(was), .Some(now)) if was.len == now.len => "${size_of(now.len)} before and after",
+            (.Some(was), .Some(now)) => "${size_of(was.len)} before, ${size_of(now.len)} after",
+            (.Some(only), .None) | (.None, .Some(only)) => size_of(only.len),
+            (.None, .None) => "",
+        }
+        shown.lines.push(remark("$reason, so the content isn't shown: $sizes."))
+        // Of a link, the other side is where it leads.
+        if is_link(change.after) || is_link(change.before) { shown.compare_lines(if hides_old { std.bytes.Bytes.new() } else { bytes_of(old) }, if hides_new { std.bytes.Bytes.new() } else { bytes_of(new) }, false) }
+        return shown
+    }
+    shown.compare_lines(bytes_of(old), bytes_of(new), !is_link(change.before) && !is_link(change.after))
+    // The user may have changed what a command only wrote again.
+    if shown.lines.is_empty() { shown.lines.push(remark(if bytes_of(new).is_empty() { "The file is empty." } else { "The commands left the content as it was copied." })) }
+    shown
+}
+
+priv fn remark(sentence: str) -> DiffLine { DiffLine { kind: .Remark, text: sentence.clone() } }
+
+/// What the lines alone wouldn't tell.
+priv fn remarks_on(change: Change) -> Vec<str> {
+    let remarks = about_kinds(change)
+    if change.after is .Some(after) && !(after.kind is .Symlink) && !(change.before is .Some(before) && before.kind == after.kind) {
+        if is_program(after) { remarks.push("It can be started, because its mode is ${permissions(after)}.") }
+        if after.mode & OTHERS_WRITE != 0 { remarks.push("Every user of this computer can change it, because its mode is ${permissions(after)}.") }
+    }
+    remarks
+}
+
+priv fn about_kinds(change: Change) -> Vec<str> {
+    match (change.before, change.after) {
+        (.Some(before), .Some(after)) if before.kind != after.kind =>
+            ["This was a ${kind_name(before)} and is a ${kind_name(after)} now."],
+        (.Some(before), .Some(after)) if before.kind is .File && before.mode != after.mode =>
+            ["The mode changed from ${permissions(before)} to ${permissions(after)}."],
+        (.Some(before), .Some(after)) if before.kind is .Dir && after.kind is .Dir =>
+            ["A folder. Its mode changed from ${permissions(before)} to ${permissions(after)}."],
+        (.None, .Some(after)) if after.kind is .Dir => ["A new folder."],
+        (.Some(before), .None) if before.kind is .Dir => ["A folder that was deleted."],
+        (_, .Some(after)) if after.kind is .Symlink => ["A link. The line is where it leads."],
+        (.Some(before), .None) if before.kind is .Symlink => ["A link that was deleted. The line is where it led."],
+        _ => [],
+    }
+}
+
+priv fn kind_name(entry: std.sys.Stat) -> str {
+    match entry.kind {
+        .File => "file",
+        .Dir => "folder",
+        .Symlink => "link",
+        _ => "special file",
+    }
+}
+
+priv fn is_link(entry: Option<std.sys.Stat>) -> bool { entry is .Some(stat) && stat.kind is .Symlink }
+
+priv fn bytes_of(content: Option<Content>) -> std.bytes.Bytes {
+    if content is .Some(side) && side.bytes is .Some(bytes) { bytes.clone() } else { std.bytes.Bytes.new() }
+}
+
+priv fn size_of(bytes: u64) -> str {
+    if bytes == 1 { return "1 byte" }
+    if bytes < 1000 { return "$bytes bytes" }
+    if bytes < 1_000_000 { return "${bytes / 1000}.${bytes / 100 % 10} KB" }
+    "${bytes / 1_000_000}.${bytes / 100_000 % 10} MB"
+}
+
+/// Adds the lines that differ, with some unchanged ones around them.
+priv fn FileDiff.compare_lines(mut shown: FileDiff, a: [u8], b: [u8], tells_missing_newline: bool) {
+    let old = split_text(a)
+    let new = split_text(b)
+    let edits = diff.diff_lines(a, b)
+    let total = diff.stats(edits)
+    shown.added = total.added
+    shown.removed = total.deleted
+    let next = 0
+    for hunk in diff.group_hunks(edits, CONTEXT_LINES) {
+        shown.push_gap(hunk.edits[0].a_start - next)
+        for edit in hunk.edits {
+            match edit.op {
+                .Equal => for i in 0..edit.a_len {
+                    let (o, n) = (edit.a_start + i, edit.b_start + i)
+                    shown.lines.push(DiffLine { kind: .Same, text: line_text(a, old, o), old: o + 1, new: n + 1 })
+                },
+                .Delete => for o in edit.a_start..edit.a_start + edit.a_len {
+                    shown.lines.push(DiffLine { kind: .Removed, text: line_text(a, old, o), old: o + 1 })
+                    if tells_missing_newline && lacks_newline(a, old, o) { shown.lines.push(remark(NO_NEWLINE)) }
+                },
+                .Insert => {
+                    let first = shown.lines.len()
+                    for n in edit.b_start..edit.b_start + edit.b_len {
+                        shown.lines.push(DiffLine { kind: .Added, text: line_text(b, new, n), new: n + 1 })
+                        if tells_missing_newline && lacks_newline(b, new, n) { shown.lines.push(remark(NO_NEWLINE)) }
+                    }
+                    shown.mark_changed_parts(first)
+                }
+            }
+            next = edit.a_start + edit.a_len
+        }
+    }
+    if !shown.lines.is_empty() && next > 0 { shown.push_gap(old.len() - 1 - next) }
+}
+
+const NO_NEWLINE: str = "No newline at the end of the file."
+
+priv fn FileDiff.push_gap(mut shown: FileDiff, count: u64) {
+    if count > 0 { shown.lines.push(DiffLine { kind: .Gap, text: counted(count, "unchanged line") }) }
+}
+
+/// Where each line starts, and where the last one ends.
+priv fn split_text(bytes: [u8]) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' && i + 1 < bytes.len() { starts.push(i + 1) }
+    }
+    if !bytes.is_empty() { starts.push(bytes.len()) }
+    starts
+}
+
+priv fn lacks_newline(bytes: [u8], starts: Vec<u64>, line: u64) -> bool { bytes[starts[line + 1] - 1] != '\n' }
+
+priv fn line_text(bytes: [u8], starts: Vec<u64>, line: u64) -> str {
+    let end = starts[line + 1]
+    if bytes[end - 1] == '\n' { end -= 1 }
+    std.text.replace(visible(bytes[starts[line]..end]), "\t", "    ")
+}
+
+/// How many added lines may stand before the one that replaces a removed line.
+const LOOK_AHEAD: u64 = 20
+
+/// Finds for each removed line right above `first` the added one that replaces it, in the order they are in.
+priv fn FileDiff.mark_changed_parts(mut shown: FileDiff, first: u64) {
+    let above = first
+    while above > 0 && shown.lines[above - 1].kind is .Removed { above -= 1 }
+    let next = first
+    for i in above..first {
+        for j in next..std.num.min(next + LOOK_AHEAD, shown.lines.len()) {
+            if !(shown.lines[j].kind is .Added) { continue }
+            let .Some(part) = changed_part(shown.lines[i].text, shown.lines[j].text) else { continue }
+            shown.lines[i].from = part.from
+            shown.lines[i].to = part.old_to
+            shown.lines[j].from = part.from
+            shown.lines[j].to = part.new_to
+            next = j + 1
+            break
+        }
+    }
+}
+
+@derive(Eq, Copy)
+priv struct ChangedPart { from: u64, old_to: u64, new_to: u64 }
+
+/// The whole words between what two lines share at their start and at their end. None when they share so little that
+/// they are just two lines.
+priv fn changed_part(old: str, new: str) -> Option<ChangedPart> {
+    let shorter = std.num.min(old.len(), new.len())
+    let longer = std.num.max(old.len(), new.len())
+    let start = 0
+    let indent = 0
+    while start < shorter && old.byte(start) == new.byte(start) {
+        if start == indent && old.byte(start) == ' ' { indent += 1 }
+        start += 1
+    }
+    while start > 0 && (is_within_word(old, start) || is_within_word(new, start)) { start -= 1 }
+    let end = 0
+    while end < shorter - start && old.byte(old.len() - 1 - end) == new.byte(new.len() - 1 - end) { end += 1 }
+    while end > 0 && (is_within_word(old, old.len() - end) || is_within_word(new, new.len() - end)) { end -= 1 }
+    if start + end == longer || (start.saturating_sub(indent) + end) * 3 < longer - indent { return .None }
+    .Some(ChangedPart { from: start, old_to: old.len() - end, new_to: new.len() - end })
+}
+
+/// Whether a cut at `at` would split a word, or a letter that takes several bytes.
+priv fn is_within_word(text: str, at: u64) -> bool {
+    if at == 0 || at >= text.len() { return false }
+    is_word_byte(text.byte(at - 1)) && is_word_byte(text.byte(at))
+}
+
+priv fn is_word_byte(byte: u8) -> bool {
+    byte >= 128 || byte == '_' || (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'z')
+        || (byte >= 'A' && byte <= 'Z')
+}
+
+/// The part of a line that fits into one row of the screen.
+@derive(Eq, Copy)
+pub struct DiffRow { pub line: u64, pub from: u64, pub to: u64 }
+
+/// Long lines go on in the next row, so nothing of a change is out of sight.
+priv fn rows_of(lines: Vec<DiffLine>, width: u64, method: ui.tokens.WidthMethod) -> Vec<DiffRow> {
+    let rows: Vec<DiffRow> = Vec.with_capacity(lines.len())
+    for i in 0..lines.len() {
+        let text: view str = lines[i].text
+        let from = 0
+        while text.len() - from > width {
+            let to = row_end(text, from, width, method)
+            if to >= text.len() { break }
+            rows.push(DiffRow { line: i, from, to })
+            from = to
+        }
+        rows.push(DiffRow { line: i, from, to: text.len() })
+    }
+    rows
+}
+
+/// Moves a cut at `at` behind the last space, or at least out of a word, unless that would leave half of the row empty.
+priv fn better_cut(text: str, from: u64, at: u64) -> u64 {
+    let spare = (at - from) / 2
+    for back in 0..spare { if text.byte(at - back - 1) == ' ' { return at - back } }
+    for back in 0..spare { if !is_within_word(text, at - back) { return at - back } }
+    at
+}
+
+/// Where the row that starts at `from` ends. It holds at least one letter, however narrow the screen is.
+priv fn row_end(text: str, from: u64, width: u64, method: ui.tokens.WidthMethod) -> u64 {
+    let at = std.text.cluster_bounded(text, from, text.len()).end
+    let used = ui.tokens.cluster_width_with(text, from, at, method)
+    while at < text.len() {
+        let end = std.text.cluster_bounded(text, at, text.len()).end
+        used += ui.tokens.cluster_width_with(text, at, end, method)
+        if used > width { return better_cut(text, from, at) }
+        at = end
+    }
+    at
+}

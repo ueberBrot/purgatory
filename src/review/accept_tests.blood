@@ -1,0 +1,400 @@
+namespace purgatory
+
+test "accepting copies every kind of change into the original, or nothing if that changed" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, """
+            echo changed > edited; chmod +x edited; rm -r gone old; ln -s same old
+            mkdir -p new/empty; echo made > new/file; ln -s /etc new/link; echo x > .git/config; echo x > .env
+            """, [])?
+        let work = "$home/work"
+        put_file("$work/same", "user\n")?
+        let refused = try { accept_sandbox(box, home)?; false } catch { Error.OriginalChanged { paths, .. } => paths == ["same"], _ => ? }
+        assert refused && std.sys.Fs.read_text("$work/edited")? == "original\n" && std.sys.Fs.exists("$work/gone")?
+        put_file("$work/same", "original\n")?
+
+        accept_sandbox(box, home)?
+
+        assert std.sys.Fs.read_text("$work/edited")? == "changed\n"
+        assert std.sys.Fs.lstat("$work/edited")?.mode & 0o100 != 0
+        assert std.sys.Fs.read_text("$work/new/file")? == "made\n"
+        assert std.sys.Fs.lstat("$work/new/empty")?.kind is .Dir
+        assert std.sys.Fs.read_link("$work/new/link")? == "/etc"
+        assert std.sys.Fs.read_link("$work/old")? == "same"
+        assert !std.sys.Fs.exists("$work/gone")?
+        for untouched in ["same", ".git/config", ".env"] {
+            assert std.sys.Fs.read_text("$work/$untouched")? == "original\n"
+        }
+        assert list_sandboxes(home)?.is_empty()
+    }
+}
+
+test "folders that a command renamed or swapped arrive whole" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["app/deep/file", "one/file", "two/file"] { put_file("$home/work/$name", name)? }
+        let box = create_sandbox("$home/work", home)?
+        run_script(box, home, "mv app App; mv one x; mv two one; mv x two", [])?
+        accept_sandbox(box, home)?
+        let work = "$home/work"
+        assert [entry.name.clone() for entry in std.sys.Fs.list(work)?].contains("App")
+        assert std.sys.Fs.read_text("$work/App/deep/file")? == "app/deep/file"
+        assert std.sys.Fs.read_text("$work/one/file")? == "two/file" && std.sys.Fs.read_text("$work/two/file")? == "one/file"
+    }
+}
+
+test "an accept that stopped halfway can run again" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["locked/file", "old/file"] { put_file("$home/work/$name", "original\n")? }
+        set_mode("$home/work/locked", 0o555)?
+        let box = create_sandbox("$home/work", home)?
+        // The accept gets as far as the folder that it can't write into.
+        run_script(box, home, "echo made > first; mkdir -m 755 beside; mkdir -m 555 beside/below; chmod 755 locked; echo made > locked/new; chmod 555 locked; rm -r old; echo made > zone", [])?
+        let stopped = try { accept_sandbox(box, home)?; "" } catch { std.sys.IoError { path, .. } => path, _ => ? }
+        assert stopped == "$home/work/locked/new"
+        assert std.sys.Fs.exists("$home/work/first")? && !std.sys.Fs.exists("$home/work/zone")?
+        set_mode("$home/work/locked", 0o755)?
+
+        // What the user deletes meanwhile doesn't come back.
+        std.sys.Fs.rename("$home/work/locked/file", "$home/kept")?
+        let refused = try { accept_sandbox(find_sandbox(home, "$home/work", .None)?, home)?; false } catch { Error.OriginalChanged { paths, .. } => paths == ["locked/file"], _ => ? }
+        assert refused
+        std.sys.Fs.rename("$home/kept", "$home/work/locked/file")?
+
+        accept_sandbox(find_sandbox(home, "$home/work", .None)?, home)?
+
+        for made in ["first", "locked/new", "zone"] { assert std.sys.Fs.read_text("$home/work/$made")? == "made\n" }
+        assert !std.sys.Fs.exists("$home/work/old")?
+        assert std.sys.Fs.lstat("$home/work/beside")?.mode & PERMISSIONS == 0o755 && std.sys.Fs.lstat("$home/work/beside/below")?.mode & PERMISSIONS == 0o555
+    }
+}
+
+test "a folder that became a link after a stopped accept doesn't stop the next one" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/locked/file", "original\n")?
+        set_mode("$home/work/locked", 0o555)?
+        let box = create_sandbox("$home/work", home)?
+        run_script(box, home, "mkdir -p first/below; chmod 755 locked; echo made > locked/new; chmod 555 locked", [])?
+        let stopped = try { accept_sandbox(box, home)?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        assert stopped && std.sys.Fs.exists("$home/work/first/below")?
+        set_mode("$home/work/locked", 0o755)?
+
+        let again = find_sandbox(home, "$home/work", .None)?
+        run_script(again, home, "rm -r first; ln -s locked first", [])?
+        accept_sandbox(again, home)?
+        assert std.sys.Fs.read_link("$home/work/first")? == "locked"
+        assert list_sandboxes(home)?.is_empty()
+    }
+}
+
+test "a read-only folder arrives with what it holds" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "mkdir -p outer/inner; for name in file other; do echo made > outer/inner/$$name; done; chmod 555 outer/inner outer", [])?
+        accept_sandbox(box, home, .AsShown, false, ["outer/inner/file"])?
+        assert std.sys.Fs.read_text("$home/work/outer/inner/file")? == "made\n"
+        for folder in ["outer", "outer/inner"] { assert std.sys.Fs.lstat("$home/work/$folder")?.mode & PERMISSIONS == 0o555 }
+        assert listed(fresh_review(box)?.changes) == ["A outer/inner/other"]
+
+        // Now the user has to open them, and that stays.
+        for folder in ["outer", "outer/inner"] { set_mode("$home/work/$folder", 0o755)? }
+        accept_sandbox(box, home, .AsShown, true)?
+        assert std.sys.Fs.exists("$home/work/outer/inner/other")? && std.sys.Fs.lstat("$home/work/outer")?.mode & PERMISSIONS == 0o755
+    }
+}
+
+test "an env file whose folder became something else stops the accept before it changes anything" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["app/sub/.env", "app/file", "app/.DS_Store", "lib/.DS_Store"])?
+        run_script(box, home, "rm -r app lib; echo made > app; echo made > lib; echo made > aaa", [])?
+        let refused = try { accept_sandbox(box, home)?; false } catch { Error.InTheWay(paths) => paths == ["app/sub/.env"], _ => ? }
+        assert refused
+        assert std.sys.Fs.read_text("$home/work/app/file")? == "original\n" && !std.sys.Fs.exists("$home/work/aaa")?
+
+        // On macOS, the volume takes these for one folder.
+        if is_linux() { return }
+        let renamed = create_sandbox("$home/work", home)?
+        run_script(renamed, home, "mv app App", [])?
+        assert review_sandbox(renamed)?.in_the_way == ["app/sub/.env"]
+    }
+}
+
+test "the user's env file outlives its deleted folder" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["app/.env", "app/file", "app/.DS_Store", "lib/file", "lib/.DS_Store"])?
+        run_script(box, home, "rm -r app lib", [])?
+        accept_sandbox(box, home)?
+        assert [entry.name.clone() for entry in std.sys.Fs.list("$home/work/app")?] == [".env"]
+        assert !std.sys.Fs.exists("$home/work/lib")?
+    }
+}
+
+test "no command can change the Purgatory that npm put into the project" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let own: Vec<str> = ["node_modules/@ueberbrot/purgatory/x", "node_modules/@ueberbrot/purgatory-linux-x64/purgatory", "node_modules/.bin/purgatory", "node_modules/.pnpm/a/node_modules/@ueberbrot/purgatory/x"]
+        let others: Vec<str> = ["node_modules/@ueberbrot/other/x", "node_modules/.bin/purgatorybone", "node_modules/purgatory", "ueberbrot/purgatory"]
+        let names = own.clone()
+        names.append_cloned(others)
+        let box = put_sandbox(home, names)?
+        // In place, as new files in new folders, and in a project that had none.
+        run_script(box, home, """
+            for file; do echo x > "$$file"; done
+            rm -r node_modules/@ueberbrot/purgatory; mkdir node_modules/@ueberbrot/purgatory; echo x > node_modules/@ueberbrot/purgatory/x
+            mkdir app; cp -R node_modules app
+            mkdir -p mine/purgatory-darwin-arm64 far/@ueberbrot/purgatory-darwin-arm64; echo x > far/@ueberbrot/purgatory-darwin-arm64/purgatory
+            ln -s ../../far node_modules/@ueberbrot/node_modules; mkdir app/tools; ln -s ../../mine app/tools/.BIN; ln -s ../mine far/linked; ln -s ../mine app/@ueberbrot
+            """, names)?
+        accept_sandbox(box, home)?
+        for name in own { assert std.sys.Fs.read_text("$home/work/$name")? == "original\n" }
+        for name in others { assert std.sys.Fs.read_text("$home/work/$name")? == "x\n" }
+        for name in own { assert !std.sys.Fs.exists("$home/work/app/$name")? }
+        assert std.sys.Fs.exists("$home/work/app/node_modules/@ueberbrot/other/x")?
+        // Through a link, a folder with another name would do.
+        for name in ["far/@ueberbrot/purgatory-darwin-arm64", "app/tools/.BIN", "app/@ueberbrot"] { assert !std.sys.Fs.exists("$home/work/$name")? }
+        assert std.sys.Fs.read_link("$home/work/far/linked")? == "../mine"
+
+        // Something else in place of a folder above it.
+        for script in ["mv node_modules mine; ln -s mine node_modules", "mv node_modules/.bin mine; echo x > node_modules/.bin"] {
+            let next = create_sandbox("$home/work", home)?
+            run_script(next, home, script, [])?
+            let refused = try { accept_sandbox(next, home)?; false } catch { Error.InTheWay(paths) => paths.contains("node_modules/@ueberbrot/purgatory") || paths.contains(own[2]), _ => ? }
+            assert refused
+        }
+        let last = create_sandbox("$home/work", home)?
+        run_script(last, home, "cd node_modules; mv @ueberbrot mine; ln -s mine @ueberbrot", [])?
+        assert accept_sandbox(last, home)?.left_out.contains("node_modules/@ueberbrot") && std.sys.Fs.read_text("$home/work/${own[0]}")? == "original\n"
+    }
+}
+
+test "nothing is accepted or discarded while a command runs" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        assert refused_while_running(box, home)?
+        discard_sandbox(box)?
+    }
+}
+
+priv fn refused_while_running(box: Sandbox, home: str) -> bool needs { Machine } fails { Error, std.sys.IoError } {
+    let running = hold_sandbox(box, .Shared)?
+    defer std.sys.Fs.close_quiet(move running)
+    let accepted = try { accept_sandbox(box, home)?; true } catch { Error.StillRunning(_) => false, _ => ? }
+    let discarded = try { discard_sandbox(box)?; true } catch { Error.StillRunning(_) => false, _ => ? }
+    !accepted && !discarded
+}
+
+test "a folder's new mode is accepted, but not over one that the user gave it" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["closed", "opened", "mine", "both"] {
+            put_file("$home/work/$name/file", "x")?
+            set_mode("$home/work/$name", if name == "opened" { 0o555 } else { 0o755 })?
+        }
+        let box = create_sandbox("$home/work", home)?
+        run_script(box, home, "chmod 500 closed; chmod 755 opened; echo new > opened/file; rm mine/file; chmod 711 both", [])?
+        set_mode("$home/work/mine", 0o700)?
+        let review = review_sandbox(box)?
+        assert listed(review.changes) == ["M both", "M closed", "D mine/file", "M opened", "M opened/file"]
+        assert summary(box, review).contains("M closed (folder, mode 755 to 500)") && review.conflicts.is_empty()
+
+        set_mode("$home/work/both", 0o700)?
+        assert review_sandbox(box)?.clashes == ["both"]
+        set_mode("$home/work/both", 0o711)?
+        accept_sandbox(box, home)?
+        let modes = [std.sys.Fs.lstat("$home/work/$name")?.mode & PERMISSIONS for name in ["closed", "opened", "mine", "both"]]
+        assert modes == [0o500, 0o755, 0o700, 0o711]
+        assert std.sys.Fs.read_text("$home/work/opened/file")? == "new\n"
+        set_mode("$home/work/closed", 0o700)?
+    }
+}
+
+test "what the user changes during an accept stays" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["file", "gone", "mode/file"] { put_file("$work/$name", "original\n")? }
+        set_mode("$work/mode", 0o755)?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "echo command > file; mv gone \"$$TMPDIR\"; chmod 711 mode", [])?
+        let review = review_sandbox(box)?
+        let (links, prepared): (Links, Map<str, u64>) = (Links.among(review.changes), Map.new())
+        box.prepare(review, Merge {}, mut prepared)?
+        for name in ["file", "gone"] {
+            // Some programs give a file its old time back.
+            let then = std.sys.FileTime.At(std.sys.Fs.lstat("$work/$name")?.modified)
+            put_file("$work/$name", "my words\n")?
+            let file = std.sys.Fs.open("$work/$name", .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move file)
+            std.sys.Fs.set_times_fd(file, then, then)?
+        }
+        set_mode("$work/mode", 0o700)?
+        let refused: Vec<str> = []
+        for change in review.changes {
+            let is_refused = try {
+                box.clear_place(change, mut links)?
+                if prepared.get_cloned(change.path) is .Some(number) { box.put_in_place(change, number, mut links)? }
+                box.copy_mode(change)?
+                false
+            } catch { Error.ChangedMeanwhile { .. } => true, _ => ? }
+            if is_refused { refused.push(change.path.clone()) }
+        }
+        assert refused == ["file", "gone", "mode"]
+        for name in ["file", "gone"] { assert std.sys.Fs.read_text("$work/$name")? == "my words\n" }
+    }
+}
+
+test "an accept brings nothing that changed after the review" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let changes = ["echo later > file", "chmod +x file", "ln -sf /later link", "mv near far; mv other near", "echo 5 >> both"]
+        for change in changes {
+            let box = put_sandbox(home, ["same", "both"])?
+            run_script(box, home, "echo made > file; ln -s /made link; mkdir near other; echo made > near/file; echo later > other/file; echo 4 >> both", [])?
+            std.sys.write_text("$home/work/both", "0\noriginal\n")?
+            let review = review_sandbox(box)?
+            let merged = box.merge(review)?
+            let (before, after): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
+            box.prepare(review, merged, mut before)?
+            // A process that outlived its run can still do this on macOS.
+            run_script(box, home, change, [])?
+            let is_refused = try { box.prepare(review, merged, mut after)?; false } catch { Error.ReviewOutdated(_) => true, _ => ? }
+            assert is_refused
+            std.sys.write_text("$home/work/both", "original\n")?
+        }
+    }
+}
+
+test "a file that a command locked arrives, and can be changed again" {
+    // Linux lets only an administrator do this.
+    if is_linux() { return }
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["gone", "edited", "other"])?
+        run_script(box, home, "rm gone; echo made > edited; echo made > other; chflags uchg,hidden edited", [])?
+        accept_sandbox(box, home, .AsShown, false, ["edited", "gone"])?
+        assert std.sys.Fs.read_text("$home/work/edited")? == "made\n" && !std.sys.Fs.exists("$home/work/gone")?
+        assert run_program(["/bin/ls", "-lO", "$home/work/edited"])?.stdout.contains(" hidden ")
+        run_script(box, home, "chflags nouchg edited; echo again > edited; chflags uappnd edited", [])?
+        accept_sandbox(find_sandbox(home, "$home/work", .None)?, home)?
+        put_file("$home/work/edited", "mine\n")?
+    }
+}
+
+test "a stopped merge doesn't forget the new mode of a file" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["locked/file", "zone"] { put_file("$work/$name", "original\n")? }
+        set_mode("$work/locked", 0o555)?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "chmod 755 locked; mkdir locked/new; chmod 555 locked; chmod +x zone", [])?
+        put_file("$work/zone", "my own\n")?
+        let stopped = try { accept_sandbox(box, home, .AsShown, true)?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        let review = review_sandbox(list_sandboxes(home)?[0])?
+        assert stopped && listed(review.changes).contains("M zone") && review.conflicts == ["zone"]
+    }
+}
+
+test "the mode that the user gives a file after a stopped accept stays" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["merged", "mode", "text", "zone/file"] { put_file("$work/$name", "original\n")? }
+        for name in ["merged", "mode", "text"] { set_mode("$work/$name", 0o644)? }
+        set_mode("$work/zone", 0o555)?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "echo made > text; chmod 755 merged mode text zone; echo made > zone/new; chmod 555 zone", [])?
+        put_file("$work/merged", "my own\n")?
+        let stopped = try { accept_sandbox(box, home, .AsShown, true)?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        assert stopped
+        for name in ["merged", "mode", "text"] {
+            assert std.sys.Fs.lstat("$work/$name")?.mode & PERMISSIONS == 0o755
+            set_mode("$work/$name", 0o600)?
+        }
+        set_mode("$work/zone", 0o755)?
+
+        accept_sandbox(find_sandbox(home, work, .None)?, home, .AsShown, true)?
+        for name in ["merged", "mode", "text"] { assert std.sys.Fs.lstat("$work/$name")?.mode & PERMISSIONS == 0o600 }
+        assert std.sys.Fs.read_text("$work/text")? == "made\n" && std.sys.Fs.read_text("$work/merged")? == "my own\n"
+    }
+}
+
+test "after a stopped accept, what the user did meanwhile counts" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["locked/file", "zone"] { put_file("$work/$name", "original\n")? }
+        put_file("$home/mine/only", "my own\n")?
+        set_mode("$home/mine", 0o755)?
+        set_mode("$work/locked", 0o555)?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "mkdir -m 755 early place; chmod 755 locked; mkdir locked/new; chmod 555 locked; echo made > zone", [])?
+        let stopped = try { accept_sandbox(box, home)?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        assert stopped && std.sys.Fs.exists("$work/early")? && !std.sys.Fs.exists("$work/place")?
+        set_mode("$work/locked", 0o755)?
+        // The accept never came to these.
+        std.sys.Fs.rename("$home/mine", "$work/place")?
+        std.sys.Fs.remove("$work/zone")?
+        set_mode("$work/early", 0o750)?
+
+        let again = find_sandbox(home, work, .None)?
+        let review = review_sandbox(again)?
+        assert review.conflicts == ["place/only", "zone"]
+        let refused = try { accept_sandbox(again, home)?; false } catch { Error.OriginalChanged { .. } | Error.BothChanged { .. } => true, _ => ? }
+        assert refused && std.sys.Fs.read_text("$work/place/only")? == "my own\n" && !std.sys.Fs.exists("$work/zone")?
+        assert std.sys.Fs.lstat("$work/early")?.mode & PERMISSIONS == 0o750
+    }
+}
+
+test "a folder with the name of Finder's notes is a folder like any other" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        let box = put_sandbox(home, ["app/file"])?
+        run_script(box, home, "rm -r app; echo made > app", [])?
+        put_file("$work/app/.DS_Store/file", "my own\n")?
+        let refused = try { accept_sandbox(box, home)?; false } catch { Error.BothChanged { .. } => true, _ => ? }
+        assert refused && std.sys.Fs.read_text("$work/app/.DS_Store/file")? == "my own\n"
+    }
+}
+
+test "a new folder inherits what its parent in the original gives to new folders" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/shared/file", "original\n")?
+        // Its group on Linux, and a rule about it on macOS.
+        let rule: Vec<str> = if is_linux() { ["/bin/chmod", "g+s"] } else { ["/bin/chmod", "+a", "everyone deny delete_child,directory_inherit"] }
+        rule.push("$home/work/shared")
+        run_program(rule)?
+        let box = create_sandbox("$home/work", home)?
+        run_script(box, home, "mkdir -p shared/new/below", [])?
+        accept_sandbox(box, home)?
+        let shown = run_program(["/bin/ls", if is_linux() { "-ld" } else { "-led" }, "$home/work/shared/new/below"])?.stdout
+        assert if is_linux() { shown[4..7].contains("s") } else { shown.contains("inherited deny") }
+    }
+}

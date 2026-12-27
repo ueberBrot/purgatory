@@ -1,0 +1,68 @@
+namespace purgatory
+
+/// The settings for git in the sandbox: the name and the email of the user, as they count in the project, so that commits
+/// work there. Aliases, logins and signing keys stay out. Without a name or without git, only the login of the system is
+/// turned off.
+priv fn git_settings(project: str) -> str needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let ask = std.sys.Command { args: ["config", "--null", "--get-regexp", "^user\\.(name|email)$$"], cwd: project.clone(), ..std.sys.command("git") }
+    let identity: Map<str, str> = Map.new()
+    // The last one counts, as in git.
+    let printed = output_of(ask, "")? ?? std.bytes.Bytes.new()
+    for entry in std.text.from_utf8_lossy(printed).split("\0") {
+        let end = entry.find("\n") ?? continue
+        identity.insert(entry[0..end].clone(), entry[end + 1..entry.len()].clone())
+    }
+    // An empty helper takes back the one of the system, which would ask the Keychain.
+    let settings = "[credential]\n\thelper =\n"
+    if !identity.is_empty() { settings.push("[user]\n") }
+    for name in ["name", "email"] {
+        if identity.get_view("user.$name") is .Some(value) { settings.push("\t$name = ${in_git_quotes(value)}\n") }
+    }
+    settings
+}
+
+/// A setting of the user's own git, as it counts in the project. Whoever made the project can have put settings into its
+/// `.git`, and those don't count here: they could name any file or program. None without one.
+pub fn users_git_setting(project: str, name: str, kind: str = "") -> Option<str> needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let found: Option<str> = .None
+    // The last one counts, as in git.
+    for (scope, value) in git_setting(project, name, kind)? { if scope == "system" || scope == "global" || scope == "command" { found = .Some(value.clone()) } }
+    found
+}
+
+/// The setting of the project that git would take, but Purgatory doesn't, see `users_git_setting`.
+pub fn projects_git_setting(project: str, name: str) -> Option<str> needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let places = git_setting(project, name, "")?
+    let (scope, value) = (try places.pop()).ok()?
+    if scope == "local" || scope == "worktree" { .Some(value) } else { .None }
+}
+
+/// Every place that sets it, and its value there, the one that counts last.
+priv fn git_setting(project: str, name: str, kind: str) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["config", "--null", "--show-scope"]
+    if !kind.is_empty() { args.push("--type=$kind") }
+    args.append_move(["--get-all", name.clone()])
+    let printed = output_of(std.sys.Command { args, cwd: project.clone(), ..std.sys.command("git") }, "")? ?? return []
+    let words = std.text.from_utf8_lossy(printed).split("\0")
+    [(words[2 * i].clone(), words[2 * i + 1].clone()) for i in 0..words.len() / 2]
+}
+
+const GLOBAL_IGNORES: str = """
+    at=$${1:-$${XDG_CONFIG_HOME:-$$HOME/.config}/git/ignore}
+    [ ! -f "$$at" ] || cat "$$at"
+    """
+
+/// What the user's git ignores in every project. Otherwise `git add .` in the sandbox would take files that the user never
+/// commits.
+priv fn global_ignores(project: str) -> str needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let own = users_git_setting(project, "core.excludesFile", "path")? ?? ""
+    // From the project's folder on, it would name a file of the project, or a link in there.
+    if !own.is_empty() && !own.starts_with("/") { return "" }
+    let ask = std.sys.Command { args: ["-c", GLOBAL_IGNORES, "sh", own], ..std.sys.command("/bin/sh") }
+    std.text.from_utf8_lossy(output_of(ask, "")? ?? std.bytes.Bytes.new())
+}
+
+/// A value as git's settings take it.
+priv fn in_git_quotes(value: str) -> str {
+    "\"${value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")}\""
+}

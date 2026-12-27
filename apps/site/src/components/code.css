@@ -1,0 +1,56 @@
+.code {
+  position: relative;
+  border-radius: var(--round);
+  background: var(--ground-raised);
+  box-shadow: var(--edge-stone);
+}
+.code pre {
+  padding: var(--panel);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--size-code);
+  line-height: var(--leading-code);
+}
+.code[data-code] pre {
+  padding-right: 6rem;
+}
+.copy {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  min-width: 5.2rem;
+  min-height: var(--tap);
+  padding: 0 0.8rem;
+  font-size: var(--size-small);
+  border-radius: calc(var(--round) - 0.1rem);
+  color: var(--bone-dim);
+  background: var(--ground-raised);
+  transition:
+    color var(--fast) ease,
+    background-color var(--fast) ease,
+    transform var(--fast) var(--ease-out);
+}
+.copy:active {
+  transform: var(--pressed);
+}
+.copy.done {
+  color: var(--add);
+}
+@media (hover: hover) and (pointer: fine) {
+  .copy:hover {
+    color: var(--bone);
+    background: var(--ground-pressed);
+  }
+}
+@media (width < 48rem) {
+  .code pre {
+    font-size: var(--size-small);
+  }
+  .code[data-code] pre {
+    padding: 1.1rem 1rem 3rem;
+  }
+  .copy {
+    top: auto;
+    bottom: 0.3rem;
+  }
+}

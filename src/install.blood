@@ -1,0 +1,89 @@
+namespace purgatory
+
+const INSTALL_SCRIPT: str = "https://ueberbrot.github.io/purgatory/install.sh"
+const NPM_PACKAGE: str = "@ueberbrot/purgatory"
+
+/// How this Purgatory came here. What brought it also has to replace and remove it.
+@derive(Eq)
+pub enum Origin {
+    /// One file, from the install script or from a build.
+    File
+    /// Installed for every project, below this prefix.
+    Npm { prefix: str }
+    Bun
+    Homebrew
+    /// The package of a project, or of a package manager that Purgatory doesn't know.
+    Package
+}
+
+/// `path` is that of the program, with links resolved.
+priv fn install_origin(path: str) -> Origin needs { std.sys.Fs } {
+    if path.contains("/Cellar/purgatory/") { return .Homebrew }
+    let at = path.find("/node_modules/$NPM_PACKAGE") ?? return .File
+    let folder = path[0..at].clone()
+    // Both keep the packages of a project in the same way, so only what is around them tells the difference.
+    if folder.ends_with("/install/global") { return .Bun }
+    if folder.ends_with("/lib") && !is_there("$folder/package.json") { return .Npm { prefix: folder_of(folder) } }
+    .Package
+}
+
+/// What installs the latest version over this one. None when nothing but the user can.
+pub fn Origin.upgrading(origin: Origin) -> Option<Vec<str>> {
+    match origin {
+        .Npm(prefix) => .Some(["npm", "--prefix", prefix.clone(), "install", "--global", "$NPM_PACKAGE@latest"]),
+        .Bun => .Some(["bun", "add", "--global", "$NPM_PACKAGE@latest"]),
+        .Homebrew => .Some(["brew", "upgrade", "purgatory"]),
+        .File | .Package => .None,
+    }
+}
+
+pub fn Origin.removing(origin: Origin) -> Option<Vec<str>> {
+    match origin {
+        .Npm(prefix) => .Some(["npm", "--prefix", prefix.clone(), "uninstall", "--global", NPM_PACKAGE]),
+        .Bun => .Some(["bun", "remove", "--global", NPM_PACKAGE]),
+        .Homebrew => .Some(["brew", "uninstall", "purgatory"]),
+        .File | .Package => .None,
+    }
+}
+
+/// Replaces the program at `path` with the latest release.
+priv fn upgrade(path: str, origin: Origin) needs { Machine } fails { Error, std.sys.IoError } {
+    if origin.upgrading() is .Some(command) { return run_in_view(command)? }
+    if origin is .Package { fail .NotForAll { path: path.clone(), doing: "Upgrade" } }
+    // The script replaces what has this name.
+    if !path.ends_with("/purgatory") { fail .Renamed(path.clone()) }
+    let script = install_script()?
+    run_in_view(["/usr/bin/env", "PURGATORY_INSTALL_DIR=${folder_of(path)}", "/bin/sh", "-c", script])?
+}
+
+priv fn install_script() -> str needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let args: Vec<str> = ["--proto", "=https", "--tlsv1.2", "-fsSL", "--retry", "3", INSTALL_SCRIPT]
+    let got = std.sys.Process.run_status(std.sys.Command { args, ..std.sys.command("curl") }) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .NoProgram("curl"),
+        _ => ?,
+    }
+    if got.status != .Code(0) { fail .NoInstallScript { reason: got.stderr.trim().clone() } }
+    got.stdout
+}
+
+/// Runs a command that talks to the user by itself, and also says by itself what went wrong.
+priv fn run_in_view(command: Vec<str>) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.Command { args: command.slice(1, command.len()), ..std.sys.command(command[0]) }, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .NoProgram(command[0].clone()),
+        _ => ?,
+    }
+    if child.wait()? != .Code(0) { fail .InstallerFailed { program: command[0].clone() } }
+}
+
+/// Deletes all sandboxes, logs and settings. Before anything is gone, it fails when a command still runs.
+priv fn delete_everything(home: str) needs { Machine } fails { Error, std.sys.IoError } {
+    let purgatory = purgatory_folder(home)?
+    for box in list_sandboxes(home)? { if is_running(box) { fail .StillRunning(box.id.clone()) } }
+    let paths = ["$purgatory/${entry.name}" for entry in std.sys.Fs.list(purgatory)?]
+    // It waits for what still deletes the sandboxes that were discarded before.
+    let call = deleting(paths, purgatory, "$purgatory/deleted")?
+    let _ = std.sys.Process.run_status(command_of(call, purgatory, ["PATH=/usr/bin:/bin"]))?
+    std.sys.Fs.remove_tree(purgatory)?
+}

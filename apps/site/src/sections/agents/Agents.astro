@@ -1,0 +1,85 @@
+---
+import Code from "../../components/Code.astro";
+import { docs } from "../../links.ts";
+
+import "./agents.css";
+
+const agents = [
+  {
+    id: "claude",
+    inside: "purgatory run --allow claude --env CLAUDE_CODE_OAUTH_TOKEN claude",
+    name: "Claude Code",
+    outside: "purgatory mcp add claude",
+  },
+  {
+    id: "codex",
+    inside: "purgatory run --auth codex codex",
+    name: "Codex",
+    outside: "purgatory mcp add codex",
+  },
+  {
+    id: "pi",
+    inside: "purgatory run --allow claude --env ANTHROPIC_API_KEY pi",
+    name: "Pi",
+    outside: "purgatory mcp add pi",
+  },
+];
+---
+
+<section class="part" id="agents">
+  <h2>Pick your coding agent</h2>
+  <p>Claude Code, Codex, and Pi each work with Purgatory in two ways.</p>
+  <div class="tabs" role="tablist" aria-label="Coding agent">
+    {agents.map(({ id, name }, at) => (
+      <button
+        type="button"
+        role="tab"
+        id={`tab-${id}`}
+        aria-controls={`ways-${id}`}
+        aria-selected={at === 0 ? "true" : "false"}
+        tabindex={at === 0 ? 0 : -1}
+      >
+        {name}
+      </button>
+    ))}
+  </div>
+  <div class="turns">
+    {agents.map(({ id, inside, name, outside }, at) => (
+      <div
+        class="ways"
+        id={`ways-${id}`}
+        role="tabpanel"
+        aria-labelledby={`tab-${id}`}
+        hidden={at !== 0}
+      >
+        <p class="turn">{name}</p>
+        <div>
+          <h3>Run it in the sandbox</h3>
+          <p>
+            The agent starts in the copy, and all its work stays there until you
+            accept.
+          </p>
+          <Code label={`the command to run ${name}`} text={inside} />
+        </div>
+        <div>
+          <h3>Connect it to Purgatory</h3>
+          <p>
+            The agent runs as usual, outside the sandbox. Over MCP, it runs
+            commands and edits files in the sandbox. It can also accept changes,
+            so tell it not to accept if you want to review them first.
+          </p>
+          <Code label={`the command to connect ${name}`} text={outside} />
+        </div>
+      </div>
+    ))}
+  </div>
+  <p>
+    An agent in the sandbox needs a login. Claude Code takes a token or an API
+    key, Codex borrows your ChatGPT login, and Pi takes an API key. For any
+    other agent, allow its hosts and pass its API key.{" "}
+    <a href={docs("coding-agents")}>Set up your agent</a>
+  </p>
+</section>
+<script>
+  import "./agents.ts";
+</script>

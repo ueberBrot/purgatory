@@ -1,0 +1,116 @@
+namespace purgatory
+
+/// The entry as one line of OTLP in JSON, the form in which OpenTelemetry keeps logs in files.
+pub fn LogEntry.otel_line(entry: LogEntry) -> str {
+    let (name, body, is_warning) = match entry.event {
+        .Created(project) => ("created", project.clone(), false),
+        .Started { command, .. } => ("started", shell_line(command), false),
+        .Output { text, .. } => ("output", text.clone(), false),
+        .Blocked(host) => ("blocked", "blocked $host", true),
+        .Ssh { call, refused } => ("ssh", if refused { "refused ssh $call" } else { "ssh $call" }, refused),
+        .Ended { status, blocked, .. } => ("ended", "exit status $status", status != 0 || !blocked.is_empty()),
+        .Accepted { changes, .. } => ("accepted", "accepted ${counted(changes, "change")}", false),
+        .Discarded => ("discarded", "discarded", false),
+    }
+    let record = OtelRecord {
+        time_unix_nano: "${time_of(entry)}",
+        severity_number: if is_warning { 13 } else { 9 },
+        severity_text: if is_warning { "WARN" } else { "INFO" },
+        event_name: "purgatory.$name",
+        body: OtelValue { string_value: body },
+        attributes: entry.attributes(),
+    }
+    let sandbox: Vec<OtelAttribute> = [
+        text_attribute("service.name", "purgatory"), text_attribute("service.version", VERSION), text_attribute("purgatory.sandbox.id", entry.of.sandbox),
+    ]
+    json_line(OtelLogs { resource_logs: [OtelResourceLogs {
+        resource: OtelResource { attributes: sandbox },
+        scope_logs: [OtelScopeLogs { scope: OtelScope { name: "purgatory" }, log_records: [record] }],
+    }] })
+}
+
+pub fn LogEntry.attributes(entry: LogEntry) -> Vec<OtelAttribute> {
+    let found: Vec<OtelAttribute> = []
+    if !entry.of.run.is_empty() { found.push(text_attribute("purgatory.run.id", entry.of.run)) }
+    match entry.event {
+        .Started { command, cwd, allow, listen, env } => {
+            found.push(list_attribute("process.command_args", command))
+            found.push(text_attribute("process.working_directory", cwd))
+            found.push(list_attribute("purgatory.allow", allow))
+            found.push(list_attribute("purgatory.listen", ["$port" for port in listen]))
+            found.push(list_attribute("purgatory.env", env))
+        }
+        .Output { stream: .Stdout, .. } => found.push(text_attribute("log.iostream", "stdout")),
+        .Output { stream: .Stderr, .. } => found.push(text_attribute("log.iostream", "stderr")),
+        .Blocked(host) => found.push(text_attribute("purgatory.host", host)),
+        .Ssh { call, .. } => found.push(text_attribute("purgatory.ssh", call)),
+        .Ended { status, ms, blocked, more_blocked, .. } => {
+            found.push(OtelAttribute { key: "process.exit.code", value: OtelValue { int_value: "$status" } })
+            found.push(OtelAttribute { key: "purgatory.duration_ms", value: OtelValue { int_value: "$ms" } })
+            found.push(list_attribute("purgatory.blocked", blocked))
+            if more_blocked == .Some(true) { found.push(OtelAttribute { key: "purgatory.more_blocked", value: OtelValue { bool_value: .Some(true) } }) }
+        }
+        .Accepted { changes, stays, branch } => {
+            found.push(OtelAttribute { key: "purgatory.changes", value: OtelValue { int_value: "$changes" } })
+            found.push(text_attribute("purgatory.sandbox.state", if stays { "open" } else { "deleted" }))
+            if branch is .Some(name) { found.push(text_attribute("purgatory.branch", name)) }
+        }
+        _ => {}
+    }
+    found
+}
+
+priv fn text_attribute(key: str, text: str) -> OtelAttribute { OtelAttribute { key: key.clone(), value: OtelValue { string_value: text.clone() } } }
+
+priv fn list_attribute(key: str, texts: Vec<str>) -> OtelAttribute {
+    OtelAttribute { key: key.clone(), value: OtelValue { array_value: .Some(OtelList { values: [OtelValue { string_value: text.clone() } for text in texts] }) } }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct OtelLogs { resource_logs: Vec<OtelResourceLogs> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct OtelResourceLogs { resource: OtelResource, scope_logs: Vec<OtelScopeLogs> }
+
+@derive(std.Json)
+priv struct OtelResource { attributes: Vec<OtelAttribute> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct OtelScopeLogs { scope: OtelScope, log_records: Vec<OtelRecord> }
+
+@derive(std.Json)
+priv struct OtelScope { name: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct OtelRecord {
+    time_unix_nano: str
+    severity_number: u8
+    severity_text: str
+    event_name: str
+    body: OtelValue
+    attributes: Vec<OtelAttribute>
+}
+
+@derive(std.Json)
+pub struct OtelAttribute { key: str, value: OtelValue }
+
+/// Exactly one of them is set, or none for an empty text. In JSON, OTLP has 64-bit numbers as text.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct OtelValue {
+    @std.Json(omit_empty)
+    string_value: str = ""
+    @std.Json(omit_empty)
+    int_value: str = ""
+    @std.Json(omit_empty)
+    bool_value: Option<bool> = .None
+    @std.Json(omit_empty)
+    array_value: Option<OtelList> = .None
+}
+
+@derive(std.Json)
+pub struct OtelList { values: Vec<OtelValue> }

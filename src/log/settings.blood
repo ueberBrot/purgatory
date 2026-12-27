@@ -1,0 +1,22 @@
+namespace purgatory
+
+/// What a sandbox logs. It keeps this for as long as it exists.
+@derive(Eq, Copy, std.Json)
+pub struct LogSettings {
+    pub is_on: bool = true
+    /// Whether to log what the commands print, too.
+    pub output: bool = false
+}
+
+/// What the command line says about the log of a new sandbox. None where it says nothing.
+@derive(Eq, Copy)
+pub struct LogWish {
+    pub is_on: Option<bool> = .None
+    pub output: Option<bool> = .None
+}
+
+pub fn Config.log_settings(config: Config, wish: LogWish) -> LogSettings {
+    let output = wish.output ?? config.log_output
+    // Whoever asks for the output wants a log.
+    LogSettings { is_on: wish.is_on ?? (config.log || wish.output == .Some(true)), output }
+}

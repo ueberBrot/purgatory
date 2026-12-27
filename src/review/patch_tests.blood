@@ -1,0 +1,228 @@
+namespace purgatory
+
+/// Everything that `purgatory diff` writes to a file or a pipe.
+priv fn report_text(box: Sandbox) -> str needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let review = review_sandbox(box)?
+    let text = summary(box, review)
+    for change in review.changes { text.push(std.text.from_utf8_lossy(patch_of(box, change)?)) }
+    text
+}
+
+test "the colors of a review change no letter" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo two >> edited; rm gone; echo x > new; chmod +x new", [])?
+        let review = review_sandbox(box)?
+        let ink = Ink { is_on: true }
+        assert summary(box, review, ink).contains("  \u{1b}[32mA\u{1b}[0m new\u{1b}[2m (mode 755)")
+        assert without_colors(summary(box, review, ink)) == summary(box, review)
+        for change in review.changes {
+            let patch = visible(patch_of(box, change)?)
+            assert colored(patch, ink) != patch && without_colors(colored(patch, ink)) == patch && colored(patch, Ink {}) == patch
+        }
+    }
+}
+
+test "a changed line that looks like the name of a file has the color of its change" {
+    let patch = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n--- old\n+++ new\n"
+    let shown = colored(patch, Ink { is_on: true })
+    assert shown.contains("\u{1b}[31m--- old") && shown.contains("\u{1b}[32m+++ new") && shown.contains("\u{1b}[1m--- a/a")
+}
+
+test "git apply turns the original into the copy" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, """
+            printf 'no newline' > edited; chmod +x same; rm -r gone old; ln -s same old; ln -s edited link
+            printf 'tab\\there\\n' > 'with space'; : > nothing; mkdir ünï; echo x > "$$(printf 'ünï/a"\\\\\\n\\tb')"
+            """, [])?
+        put_file("$home/changes.patch", report_text(box)?)?
+        std.sys.Fs.remove_tree("$home/work/.git")?
+        let applied = run_program(["/usr/bin/git", "-C", "$home/work", "apply", "$home/changes.patch"])?
+        assert applied.stderr == "" && applied.status == .Code(0)
+        let compare: Vec<str> = ["/usr/bin/diff", "-r", "--exclude=.git", "--exclude=.env", "$home/work", box.project()]
+        assert run_program(compare)?.status == .Code(0)
+        assert std.sys.Fs.read_link("$home/work/old")? == "same"
+        assert std.sys.Fs.lstat("$home/work/same")?.mode & 0o100 != 0
+    }
+}
+
+test "the patch keeps what the user changed since the copy, and git refuses it when both changed the same line" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let lines = std.text.join(["line $i\n" for i in 1..=20], "")
+        for path in ["both", "clash", "app/node_modules/x"] { put_file("$home/work/$path", lines)? }
+        let box = put_sandbox(home)?
+        run_script(box, home, "for file in both clash app/node_modules/x; do perl -pi -e 's/line 2$$/theirs/' $$file; done", [])?
+        put_file("$home/work/both", "$lines\nmine\n")?
+        put_file("$home/work/app/node_modules/x", "$lines\nmine\n")?
+        put_file("$home/changes.patch", report_text(box)?)?
+        let apply: Vec<str> = ["/usr/bin/git", "-C", "$home/work", "apply", "$home/changes.patch"]
+        assert run_program(apply)?.status == .Code(0)
+        let merged = std.sys.Fs.read_text("$home/work/both")?
+        assert merged.contains("theirs\n") && merged.ends_with("mine\n")
+        // Purgatory doesn't know how this one was, so it doesn't guess.
+        assert std.sys.Fs.read_text("$home/work/app/node_modules/x")?.ends_with("mine\n")
+        assert report_text(box)?.contains("because it also changed in the original: app/node_modules/x")
+
+        put_file("$home/work/clash", lines.replace("line 2\n", "mine\n"))?
+        put_file("$home/work/both", lines)?
+        assert run_program(apply)?.status != .Code(0)
+        assert std.sys.Fs.read_text("$home/work/both")? == lines
+    }
+}
+
+test "a patch only shows the file that was reviewed" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/hidden/file", "secret\n")?
+        for (swap, name) in [("mv near far; mv other near", "file"), ("mv near far; mv other near", "link"), ("mv near far; ln -s \"$$1\" near", "file"), ("mv near far; ln -s \"$$1\" near", "link")] {
+            let box = put_sandbox(home, ["same"])?
+            run_script(box, home, "mkdir near other; echo bad > near/file; echo good > other/file; ln -s /bad near/link; ln -s /good other/link", [])?
+            let found = [change.clone() for change in review_sandbox(box)?.changes if change.path == "near/$name"]
+            assert std.text.from_utf8_lossy(patch_of(box, found[0])?).contains("bad")
+            run_script(box, home, swap, ["$home/hidden"])?
+            let is_refused = try { patch_of(box, found[0])?; false } catch { std.sys.IoError { .. } => true }
+            assert is_refused
+        }
+    }
+}
+
+test "what a patch can't hold doesn't stop git apply" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["tool", "built", "linked"] { put_file("$home/work/$name", "a\u{0}b")? }
+        let box = put_sandbox(home)?
+        run_script(box, home, "printf 'a\\0b' > binary; echo x > edited; chmod 640 same; : > empty; printf 'a\\0b' > empty2; chmod +x old/gone; chmod +x tool; printf 'a\\0c' > built; chmod +x built; rm linked; ln -s foo linked; printf 'a\\0b' > gone; echo x > last", [])?
+        put_file("$home/changes.patch", report_text(box)?)?
+        let applied = run_program(["/usr/bin/git", "-C", "$home/work", "apply", "$home/changes.patch"])?
+        assert applied.stderr == "" && applied.status == .Code(0)
+        assert std.sys.Fs.read_text("$home/work/edited")? == "x\n" && std.sys.Fs.read_text("$home/work/last")? == "x\n"
+        assert std.sys.Fs.lstat("$home/work/tool")?.mode & 0o100 != 0
+        // Half a change would look like a whole one.
+        assert std.sys.Fs.lstat("$home/work/built")?.mode & 0o100 == 0
+    }
+}
+
+test "the report names what a patch can't show" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "printf 'a\\0b' > binary; chmod 640 same; mkdir empty; echo x > .env", [])?
+        let text = report_text(box)?
+        let list = "Changes in sandbox ${box.id}:\n  A binary\n  A empty (folder)\n  M same (mode 600 to 640)\nNever copied back:\n  .env\n"
+        assert text.starts_with(list)
+        assert text.contains("Not in this patch, because it is binary or longer than 4 MB: binary\n")
+    }
+}
+
+test "a review tells what became of an entry, also when no patch can hold it" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["logo", "open", "tool"])?
+        std.sys.write_text("$home/work/logo", "a\0b")?
+        std.sys.write_text("${box.project()}/logo", "a\0b")?
+        let box = create_sandbox("$home/work", home)?
+        run_script(box, home, "umask 022; rm logo open tool; ln -s '/a b/..' logo; mkdir -m 777 open; echo x > tool; chmod 755 tool; printf 'a\\0b' > new; chmod 755 new", [])?
+        let report = report_text(box)?
+        for line in [
+            "  M logo (was a file, now a link)\n", "  A new (mode 755)\n", "  M open (was a file, now a folder, mode 777)\n",
+            "Not in this patch, because it was binary or longer than 4 MB: logo is now a link to /a b/..\n",
+        ] {
+            assert report.contains(line)
+        }
+        let json = std.json.encode(review_report(box, review_sandbox(box)?, true)?)
+        assert json.contains("\"note\":\"was a file, now a link, to /a b/..\",\"not_shown\":true")
+        let change = review_sandbox(box)?.only(["logo"]).changes[0]
+        assert drawn_diff(diff_of(box, change)?) == ["(This was a file and is a link now.)", "(Binary, so the content isn't shown: 3 bytes before, 7 bytes after.)", "1 + /a b/.."]
+    }
+}
+
+test "another program gets the whole review as JSON" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/both", "1\n2\n3\n4\n")?
+        let box = put_sandbox(home, ["app/x", "app/.env", "clash", "edited", "gone", "same", ".git/config", ".env"])?
+        run_script(box, home, """
+            mv gone 'a "ü"'; mv app folder; echo x > app; printf 'a\\0b' > binary; perl -pi -e 's/^1$$/theirs/' both
+            echo theirs > clash; printf 'gr\\374n\\n' > edited; ln -s same link; chmod 640 same; echo x > .env
+            """, [])?
+        put_file("$home/work/both", "1\n2\n3\n4\nmine\n")?
+        put_file("$home/work/clash", "mine\n")?
+        let review = review_sandbox(box)?
+        let changes: Vec<str> = [
+            r#"{"path":"a \"ü\"","change":"added","kind":"file"}"#, r#"{"path":"app","change":"changed","kind":"file","note":"was a folder, now a file"}"#,
+            r#"{"path":"app/x","change":"deleted","kind":"file"}"#, r#"{"path":"binary","change":"added","kind":"file"}"#,
+            r#"{"path":"both","change":"changed","kind":"file"}"#, r#"{"path":"clash","change":"changed","kind":"file"}"#,
+            r#"{"path":"edited","change":"changed","kind":"file"}"#, r#"{"path":"folder","change":"added","kind":"folder","note":"folder"}"#,
+            r#"{"path":"folder/x","change":"added","kind":"file"}"#, r#"{"path":"gone","change":"deleted","kind":"file"}"#,
+            r#"{"path":"link","change":"added","kind":"link","note":"link"}"#, r#"{"path":"same","change":"changed","kind":"file","note":"mode 600 to 640"}"#,
+        ]
+        let rest = r#""needs_merge":["both"],"refused":["clash","app/.env"],"left_out":[".env"],"commits":[]}"#
+        let list = std.json.encode(review_report(box, review, false)?)
+        assert list == "{\"sandbox\":\"${box.id}\",\"digest\":\"${review.digest()}\",\"changes\":[${std.text.join(changes, ",")}],$rest"
+
+        let whole = std.json.encode(review_report(box, review, true)?)
+        for part in [
+            r#""kind":"file","patch":"diff --git \"a/a \\\"\\303\\274\\\"\""#, r#"{"path":"binary","change":"added","kind":"file","not_shown":true}"#,
+            r#"-1\n+theirs\n"#, r#"{"path":"folder","change":"added","kind":"folder","note":"folder"}"#, r#"-original\n+gr�n\n"#, r#"deleted file mode"#,
+            r#""note":"mode 600 to 640"}"#,
+        ] { assert whole.contains(part) }
+        assert !whole.contains("\n") && whole.ends_with(rest)
+
+        let nothing = review_report(box, box.narrowed(review, ["link"])?, false)?
+        assert nothing.changes.len() == 1 && nothing.needs_merge.is_empty() && nothing.refused.is_empty() && nothing.left_out.is_empty()
+    }
+}
+
+test "another program gets only as many patches as it can hold" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["same"])?
+        run_script(box, home, "for i in 1 2 3 4 5; do head -c 4000000 /dev/zero | tr '\\0' x > long$$i; done; mkdir made; echo x > small", [])?
+        let report = review_report(box, review_sandbox(box)?, true)?
+        assert [change.path.clone() for change in report.changes if change.not_shown is .Some(true)] == ["long5"]
+        assert [change.path.clone() for change in report.changes if change.patch.is_empty()] == ["long5", "made"]
+
+        // Each of these bytes becomes three in the report.
+        let old = put_sandbox("$home/old", ["same"])?
+        run_script(old, "$home/old", "for i in 1 2; do head -c 3000000 /dev/zero | LC_ALL=C tr '\\0' '\\374' > old$$i; done", [])?
+        let grown = review_report(old, review_sandbox(old)?, true)?
+        assert [change.path.clone() for change in grown.changes if change.not_shown is .Some(true)] == ["old2"]
+    }
+}
+
+test "the patch of a file with a new spelling holds both names" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["note"])?
+        run_script(box, home, "mv note Note", [])?
+        let report = report_text(box)?
+        assert report.contains("deleted file mode 100644\n--- a/note\n") && report.contains("new file mode 100644\n--- /dev/null\n+++ b/Note\n")
+    }
+}
+
+test "the list tells when everybody may write to something new" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        std.sys.Fs.make_dir_all(work)?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "umask 022; mkdir open closed; echo x > file; echo x > usual; chmod 777 open; chmod 666 file", [])?
+        let report = report_text(box)?
+        for line in ["  A closed (folder)\n", "  A file (mode 666)\n", "  A open (folder, mode 777)\n", "  A usual\n"] { assert report.contains(line) }
+    }
+}

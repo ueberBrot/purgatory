@@ -1,0 +1,233 @@
+namespace purgatory
+
+/// Runs a line of shell in `folder`, with a git that knows no settings of the user, and answers what it prints.
+priv fn shell_in(folder: str, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let settings = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a"
+    std.text.from_utf8_lossy(run_program(["/bin/sh", "-c", "$settings; cd \"$$1\" && { $line; } 2>&1", "sh", folder.clone()])?.stdout)
+}
+
+/// What git says about a folder: the branch, what isn't committed, the history, and what is stashed.
+const STATE: str = "git status --short --branch; git log --oneline --all; git stash list; git config core.hooksPath; git rev-parse --is-inside-work-tree"
+
+test "the copy of a worktree has the whole history, and the state of this worktree" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        std.sys.Fs.make_dir_all("$at/main")?
+        shell_in("$at/main", "git init -q -b main; echo 1 > a; echo x > .env; git add -f a .env; git commit -qm one; echo s > a; git stash -q; git worktree add -q ../side -b side")?
+        shell_in("$at/side", "echo 2 > b; git add b; git commit -qm two; echo 3 > c; git add c; echo changed > a; echo new > d; echo secret > .env.local")?
+        // Halfway through a merge, only in the main worktree.
+        shell_in("$at/main", "echo m > b; git add b; git commit -qm three; git merge side")?
+        assert std.sys.Fs.exists("$at/main/.git/MERGE_HEAD")?
+
+        let box = create_sandbox("$at/side", "$at/home")?
+        assert box.removed == [".env.local"]
+        let state = shell_in(box.project(), STATE)?
+        assert state.contains("## side") && state.contains(" M a") && state.contains("A  c") && state.contains("?? d")
+        assert state == std.text.replace(shell_in("$at/side", STATE)?, "?? .env.local\n", "")
+        assert shell_in(box.project(), "git rev-parse --show-toplevel")? == "${box.project()}\n"
+        assert !std.sys.Fs.exists("${box.project()}/.git/MERGE_HEAD")? && !std.sys.Fs.exists("${box.project()}/.git/worktrees")?
+        assert shell_in(box.project(), "git reflog --format=%gs")? == shell_in("$at/side", "git reflog --format=%gs")?
+
+        shell_in(box.project(), "git commit -qam four; git switch -qc other; echo 5 > e; git add e; git commit -qm five")?
+        assert review_sandbox(box)?.changes.len() == 1
+        accept_sandbox(box, "$at/home")?
+        assert std.sys.Fs.read_text("$at/side/e")? == "5\n"
+        assert std.sys.Fs.lstat("$at/side/.git")?.kind is .File
+        assert shell_in("$at/side", "git status --short --branch")?.contains("## side")
+        assert !shell_in("$at/main", "git log --oneline --all")?.contains("four")
+    }
+}
+
+test "a worktree in the middle of a rebase stays there, also without a main worktree" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        shell_in(at, "git init -q -b main first; cd first; echo 1 > a; git add a; git commit -qm one; cd ..; git clone -q --bare first bare.git; cd bare.git; git worktree add -q ../side -b side")?
+        shell_in("$at/side", "echo 2 > a; git commit -qam two; git switch -q --detach main; echo 3 > a; git commit -qam three; git rebase side")?
+        let box = create_sandbox("$at/side", "$at/home")?
+        let status = shell_in(box.project(), "git status")?
+        assert status.contains("rebase in progress") && status == shell_in("$at/side", "git status")?
+        assert shell_in(box.project(), "echo 4 > a; git add a; GIT_EDITOR=true git rebase --continue > /dev/null 2>&1; git log --format=%s")? == "three\ntwo\none\n"
+    }
+}
+
+test "history that can't be copied from elsewhere is refused" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        shell_in(at, "git init -q part; cd part; echo 1 > a; git add a; git commit -qm one; cd ..; git init -q whole; cd whole; git -c protocol.file.allow=always submodule add -q ../part part; git commit -qm two; git worktree add -q ../side; cd ../side; git -c protocol.file.allow=always submodule update -q --init")?
+        assert std.sys.Fs.exists("$at/side/part/a")?
+        for project in ["whole/part", "side"] { assert refusal("$at/$project", "$at/home")? is .Some(.HistoryElsewhere(_)) }
+
+        // A project that names a folder of the user as its repository doesn't get at it.
+        put_file("$at/private/config", "secret")?
+        put_file("$at/hostile/state/HEAD", "ref: refs/heads/main")?
+        put_file("$at/hostile/state/commondir", "$at/private")?
+        put_file("$at/hostile/.git", "gitdir: state")?
+        assert refusal("$at/hostile", "$at/home")? is .Some(.HistoryElsewhere(_))
+        assert std.sys.Fs.list("$at/home/.purgatory")?.is_empty()
+    }
+}
+
+test "a worktree of a repository that commands can't read is refused" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        for folder in ["$at/work", "$home/.aws/keys"] {
+            std.sys.Fs.make_dir_all(folder)?
+            shell_in(folder, "git init -q -b main; git commit -qm one --allow-empty")?
+        }
+        shell_in("$home/.aws/keys", "git worktree add -q '$at/secret'")?
+        let box = create_sandbox("$at/work", home)?
+        shell_in(box.project(), "git worktree add -q '$at/other'")?
+        for project in ["secret", "other"] { assert refusal("$at/$project", home)? is .Some(.HistoryElsewhere(_)) }
+
+        // Also when only a part of the repository leads there.
+        shell_in("$at/work", "git worktree add -q ../side; ln -s ../../home/.aws/keys .git/lfs")?
+        assert refusal("$at/side", home)? is .Some(.HistoryElsewhere(_))
+
+        // Or to a folder that holds a secret.
+        put_file("$home/.config/gh/hosts.yml", "secret")?
+        shell_in("$at/work", "ln -sfn ../../home/.config .git/lfs")?
+        assert refusal("$at/side", home)? is .Some(.HistoryElsewhere(_))
+    }
+}
+
+test "the links in a repository can't lead Purgatory out of the copy" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/home/profile", "mine")?
+        put_file("$at/home/bisect/log", "mine")?
+        // As an archive from somebody else can hold it. In the copy, both links lead to the home.
+        for (path, text) in [
+            (".git", "gitdir: state/worktrees/x"), ("state/HEAD", "ref: refs/heads/main"), ("state/config", ""), ("state/objects/info/packs", ""),
+            ("state/worktrees/x/HEAD", "ref: refs/heads/x"), ("state/worktrees/x/commondir", "../.."), ("state/worktrees/x/gitdir", "$at/hostile/.git"),
+            ("state/worktrees/x/logs/evil/profile", "theirs"),
+        ] { put_file("$at/hostile/$path", text)? }
+        std.sys.Fs.symlink("$at/home", "$at/hostile/state/refs")?
+        std.sys.Fs.make_dir_all("$at/hostile/state/logs")?
+        std.sys.Fs.symlink("../../../../..", "$at/hostile/state/logs/evil")?
+        std.sys.Fs.symlink("$at/home", "$at/hostile/state/logs/refs")?
+        assert refusal("$at/hostile", "$at/home")? is .Some(.HistoryElsewhere(_))
+
+        // The folder of the refs holds the home here, which is refused. A link inside is not.
+        shell_in("$at/hostile/state", "unlink refs; mkdir -p refs/heads")?
+        let box = create_sandbox("$at/hostile", "$at/home")?
+        assert std.sys.Fs.resolve("$at/hostile/state/logs/refs")? == "$at/home"
+        assert std.sys.Fs.read_text("$at/home/profile")? == "mine" && std.sys.Fs.read_text("$at/home/bisect/log")? == "mine"
+        assert std.sys.Fs.read_text("${box.project()}/.git/logs/evil/profile")? == "theirs"
+    }
+}
+
+test "a project that is its own repository doesn't bring an untracked env file into the copy" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        for (path, text) in [
+            (".git", "gitdir: app/worktrees/x"), ("app/HEAD", "ref: refs/heads/main"), ("app/config", ""), ("app/objects/info/packs", ""), ("app/refs/heads/none", ""),
+            ("app/worktrees/x/HEAD", "ref: refs/heads/x"), ("app/worktrees/x/commondir", "../.."), ("app/worktrees/x/gitdir", "$at/hostile/.git"),
+            ("app/.env", "secret"), ("app/info/.env", "secret"), ("app/worktrees/x/.env.local", "secret"), ("app/objects/.env", "secret"),
+            ("app/worktrees/x/objects/.env.local", "secret"),
+        ] { put_file("$at/hostile/$path", text)? }
+        let box = create_sandbox("$at/hostile", "$at/home")?
+        assert shell_in(box.root, "grep -rl secret . || true")? == ""
+        std.sys.Fs.symlink(".env", "$at/hostile/app/svn")?
+        assert refusal("$at/hostile", "$at/home")? is .Some(.HistoryElsewhere(_))
+    }
+}
+
+test "the settings of a worktree don't lead out of its copy" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        shell_in(at, "git init -q -b main main; cd main; git commit -qm one --allow-empty; git config extensions.worktreeConfig true; git worktree add -q ../side; git worktree add -q ../linked; chmod 444 .git/config")?
+        shell_in("$at/side", "git config --worktree core.worktree ../../../../side")?
+        assert shell_in("$at/side", "git status -sb")? == "## side\n"
+        let box = create_sandbox("$at/side", "$at/home")?
+        assert shell_in(box.project(), "git status -sb; git rev-parse --show-toplevel")? == "## side\n${box.project()}\n"
+
+        // Purgatory adds to the settings of the copy, but not through a link to a file of the user.
+        put_file("$at/file", "mine")?
+        std.sys.Fs.symlink("$at/file", "$at/main/.git/worktrees/linked/config.worktree")?
+        create_sandbox("$at/linked", "$at/home")?
+        assert std.sys.Fs.read_text("$at/file")? == "mine"
+    }
+}
+
+test "the copy of a worktree follows the links of its repository" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        shell_in(at, "git init -q -b main main; cd main; git commit -qm one --allow-empty; git config core.preferSymlinkRefs true; git worktree add -q ../side; cd .git; mv hooks own; ln -s own hooks; ln -s nowhere svn")?
+        put_file("$at/main/.git/own/post-commit", "true")?
+        assert std.sys.Fs.lstat("$at/main/.git/worktrees/side/HEAD")?.kind is .Symlink
+        assert shell_in("$at/side", "git status -sb")? == "## side\n"
+        let box = create_sandbox("$at/side", "$at/home")?
+        assert shell_in(box.project(), "git status -sb")? == "## side\n"
+        assert std.sys.Fs.read_text("${box.project()}/.git/hooks/post-commit")? == "true"
+    }
+}
+
+test "the copy of a worktree knows nothing of the main worktree's own refs" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        shell_in(at, "git init -q -b main main; cd main; git commit -qm one --allow-empty; git worktree add -q ../side")?
+        for name in ["main", "side"] {
+            for kind in ["worktree", "bisect", "rewritten"] { shell_in("$at/$name", "git update-ref --create-reflog -m mine refs/$kind/$name HEAD")? }
+        }
+        let box = create_sandbox("$at/side", "$at/home")?
+        let found = shell_in(box.project(), "cd .git; find refs logs -type f | grep -E 'worktree|bisect|rewritten' | sort")?
+        let own: Vec<str> = ["refs/bisect/side", "refs/rewritten/side", "refs/worktree/side"]
+        let expected = ["logs/$name" for name in own]
+        expected.append_move(own)
+        assert found == "${std.text.join(expected, "\n")}\n"
+    }
+}
+
+test "a copy that can't be finished leaves nothing behind" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        put_file("$at/work/.env", "secret")?
+        put_file("$at/work/.git/index", "not an index")?
+        put_file("$at/work/locked/file", "x")?
+        shell_in("$at/work", "chmod 555 locked")?
+        assert refusal("$at/work", "$at/home")? is .Some(.UnreadableIndex(_))
+        shell_in("$at/work", "chmod 755 locked")?
+        assert sandboxes_left("$at/home")?.is_empty()
+        // The files go in the background.
+        assert shell_in("$at/home/.purgatory", "for i in $$(seq 100); do [ -z \"$$(ls deleted)\" ] && break; sleep 0.1; done; ls deleted")? == ""
+    }
+}
+
+test "a split or sparse index matters only when there are env files" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        for path in ["a/one", "b/two"] { put_file("$at/work/$path", "x")? }
+        shell_in("$at/work", "git init -q -b main; git add .; git commit -qm one; git sparse-checkout set --sparse-index a")?
+        create_sandbox("$at/work", "$at/home")?
+        for name in [".env", ".env.example"] { put_file("$at/work/$name", "x")? }
+        for setup in ["git add --sparse .env.example", "git sparse-checkout disable; git update-index --split-index"] {
+            shell_in("$at/work", setup)?
+            let .Some(refused) = refusal("$at/work", "$at/home")? else { fail std.NotFound {} }
+            assert refused is .IndexInParts(_)
+            let fix = refused.trouble().fix
+            shell_in("$at/work", fix[(try fix.find("git ")).ok() ?? 0..fix.len()].clone())?
+            assert create_sandbox("$at/work", "$at/home")?.removed == [".env"]
+        }
+    }
+}

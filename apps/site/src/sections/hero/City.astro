@@ -1,0 +1,122 @@
+---
+import { CITY, drawn, roofs } from "../../city.ts";
+import type { FileId } from "../../webshop.ts";
+import { files, project } from "../../webshop.ts";
+import { SIZES } from "./sizes.ts";
+
+import "./city.css";
+
+const names: Record<FileId, { side: "left" | "right"; x: number; y: number }> =
+  {
+    cart: { side: "left", x: 74.6, y: 70 },
+    legacy: { side: "right", x: 65.5, y: 74 },
+    logo: { side: "right", x: 74.5, y: 47 },
+    server: { side: "left", x: 55, y: 94 },
+    test: { side: "right", x: 0, y: 58 },
+  };
+
+const share = (part: number, whole: number) => `${(part / whole) * 100}%`;
+
+const city = await drawn("city", 2000);
+const mirror = await drawn("mirror", 2000);
+
+const changes = await Promise.all(
+  files.map(async ({ id, kind, path }, order) => {
+    const { height, width, x, y } = roofs[id];
+    const { side, x: nameX, y: nameY } = names[id];
+
+    const place = {
+      height: share(height, CITY.height),
+      left: share(x, CITY.width),
+      width: share(width, CITY.width),
+    };
+
+    return {
+      kind,
+      path,
+      above: {
+        ...place,
+        "--depth": String((CITY.height - y - height) / CITY.height),
+        "--height": String(height / CITY.height),
+        top: share(y, CITY.height),
+      },
+      below: {
+        ...place,
+        "--order": String(order),
+        top: share(CITY.height - y - height, CITY.height),
+      },
+      name: {
+        "--order": String(order),
+        "--y": `${nameY}%`,
+        [side]: `${nameX}%`,
+      },
+      risen: await drawn(`city-${id}`, width),
+      sunken: await drawn(`mirror-${id}`, width),
+    };
+  })
+);
+---
+
+<div class="city">
+  <div class="half above">
+    <img
+      src={city.src}
+      srcset={city.srcset}
+      sizes={SIZES}
+      width={city.width}
+      height={city.height}
+      alt="A white engraved city. It stands for your project."
+      draggable="false"
+      fetchpriority="high"
+    />
+    {changes.map(({ above, risen }) => (
+      <img
+        class="roof"
+        style={above}
+        src={risen.src}
+        alt=""
+        draggable="false"
+      />
+    ))}
+    <p class="owner">
+      <strong>Your project</strong>
+      <span class="path">{project}</span>
+    </p>
+  </div>
+  <div class="half below">
+    <div class="mirror">
+      <img
+        src={mirror.src}
+        srcset={mirror.srcset}
+        sizes={SIZES}
+        width={mirror.width}
+        height={mirror.height}
+        alt="Its red reflection in black stone. It stands for the copy."
+        draggable="false"
+      />
+      {changes.map(({ below, sunken }) => (
+        <img
+          class="roof"
+          style={below}
+          src={sunken.src}
+          alt=""
+          draggable="false"
+        />
+      ))}
+    </div>
+    <canvas aria-hidden="true"></canvas>
+    <p class="owner">
+      <strong>Agent's copy</strong>
+      <span class="stays">in the sandbox</span>
+      <span class="goes">gone</span>
+    </p>
+  </div>
+  <ul class="names">
+    {changes.map(({ kind, name, path }) => (
+      <li style={name}>
+        <span class={`kind ${kind}`}>{kind}</span>
+        <span>{path}</span>
+      </li>
+    ))}
+  </ul>
+</div>

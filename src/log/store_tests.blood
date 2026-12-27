@@ -1,0 +1,291 @@
+namespace purgatory
+
+/// The events in the log of this sandbox, without their times.
+priv fn logged_events(home: str, id: str) -> Vec<LogEvent> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tail = follow_log("$home/.purgatory", id)
+    [entry.event.clone() for entry in tail.read()?]
+}
+
+test "a log tells what a command was and how it ended" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        let launch = Launch { command: ["/bin/sh", "-c", "exit 3"], env: ["TOKEN=secret"], allow: [.Host("a.b")] }
+        assert exec_in_sandbox(box, home, launch)?.log_problem == .None
+        assert log_event(box, .Discarded) == .None
+
+        let events = logged_events(home, box.id)?
+        assert events.len() == 3 && events[2] == .Discarded
+        assert events[0] == .Started { command: ["/bin/sh", "-c", "exit 3"], cwd: ".", allow: ["a.b"], listen: [], env: ["TOKEN"] }
+        assert events[1] is .Ended { status: 3, .. }
+
+        let silent = create_sandbox("$home/work", home, LogSettings { is_on: false, output: true })?
+        exec_in_sandbox(silent, home, Launch { command: ["/usr/bin/true"] })?
+        assert logged_sandboxes("$home/.purgatory")? == [box.id.clone()]
+    }
+}
+
+test "a log names the end of a command that never started" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        for command in ["no-such-program", "./file"] {
+            let ran: Option<Outcome> = try exec_in_sandbox(box, home, Launch { command: [command.clone()] })
+            assert ran.is_none()
+        }
+        let events = logged_events(home, box.id)?
+        assert events.len() == 4 && events[1] is .Ended { status: NO_PROGRAM, .. } && events[3] is .Ended { status: PURGATORY_FAILED, .. }
+    }
+}
+
+test "whoever sees the end of a command in the log can accept at once" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        let log = log_file("$home/.purgatory", box.id)
+        for (command, lines) in [("no-such-program", 2u64), ("/usr/bin/true", 4), ("no-such-program", 6), ("/usr/bin/true", 8)] {
+            let state = scope {
+                let following = fork {
+                    let text = ""
+                    while text.split("\n").len() <= lines { text = (try std.sys.Fs.read_text(log)).ok() ?? "" }
+                    try {
+                        std.sys.Fs.close_quiet(hold_sandbox(box, .ExclusiveNonBlocking)?)
+                        "free"
+                    } catch {
+                        std.sys.IoError { kind, .. } => kind.message()
+                        problem => problem.trouble().problem
+                    }
+                }
+                let _: Option<Outcome> = try exec_in_sandbox(box, home, Launch { command: [command.clone()], ssh: .Some(.Fetch) })
+                std.tasks.Task.join_ok(move following)
+            }
+            assert state == "free"
+        }
+    }
+}
+
+test "a log keeps which hosts no option can allow" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.create_dir_mode("$home/.purgatory", PRIVATE)?
+        let box = Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work" }
+        let recorder = Recorder.new(box, Launch { command: ["ls"] })?
+        recorder.end(1, [.NotAllowed("a.b"), .NotPublic("c.d"), .NotAName("1.1.1.1")])
+        assert logged_events(home, "a")?[1] is .Ended { blocked, not_public, .. } && blocked == ["a.b", "c.d", "1.1.1.1"] && not_public == ["c.d"]
+    }
+}
+
+test "a command logs on when its log is deleted, or when another one writes to it" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.create_dir_mode("$home/.purgatory", PRIVATE)?
+        let box = Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work", log: LogSettings { output: true } }
+        let path = log_file("$home/.purgatory", "a")
+        let recorder = Recorder.new(box, Launch { command: ["ls"] })?
+        // Another Purgatory was killed while it wrote.
+        put_file(path, "${std.sys.Fs.read_text(path)?}{\"time\"")?
+        recorder.take(.Stdout, "one")
+        recorder.take(.Stderr, "two")
+        assert log_event(box, .Discarded) == .None
+        recorder.take(.Stdout, "three")
+        assert logged_events(home, "a")? == [LogEvent.Started { command: ["ls"], cwd: ".", allow: [], listen: [], env: [] }, .Output { stream: .Stdout, text: "one" }, .Discarded, .Output { stream: .Stderr, text: "two" }]
+        std.sys.Fs.remove(path)?
+        recorder.end(0, [])
+        let events = logged_events(home, "a")?
+        assert events.len() == 2 && events[0] == .Output { stream: .Stdout, text: "three" } && events[1] is .Ended { left_out: .None, .. }
+    }
+}
+
+test "a log that is too long takes no more output, and says how much is missing" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.create_dir_mode("$home/.purgatory", PRIVATE)?
+        let box = Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work", log: LogSettings { output: true } }
+        let recorder = Recorder.new(box, Launch { command: ["yes"] })?
+        recorder.log.end = LONGEST_LOG
+        for _ in 0..3 { recorder.take(.Stdout, std.text.repeat("y", LOGGED_AT_ONCE)) }
+        recorder.end(0, [])
+        let events = logged_events(home, "a")?
+        assert events.len() == 2 && events[1] is .Ended { left_out: .Some(bytes), .. } && bytes == 3 * LOGGED_AT_ONCE
+        // Nor what a command can ask for again and again. But what the user does is always in there.
+        let path = log_file("$home/.purgatory", "a")
+        run_program(["/bin/dd", "if=/dev/zero", "of=$path", "bs=1", "count=0", "seek=$LONGEST_LOG"])?
+        assert log_event(box, .Ssh { call: "x", refused: true }) == .None && log_event(box, .Blocked { host: "x" }) == .None
+        assert std.sys.Fs.lstat(path)?.len == LONGEST_LOG
+        assert log_event(box, .Discarded) == .None && std.sys.Fs.lstat(path)?.len > LONGEST_LOG
+    }
+}
+
+test "commands that log at once don't lose or mix their entries" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.create_dir_mode("$home/.purgatory", PRIVATE)?
+        let box = Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work" }
+        let writers: Vec<u64> = [i for i in 0..8]
+        let problems = std.tasks.par_map_dynamic(writers, 8) { writer =>
+            let count: u64 = 0
+            for i in 0..20 { if log_event(box, .Accepted { changes: writer * 100 + i }).is_some() { count += 1 } }
+            count
+        }
+        assert problems.all() { count => count == 0 }
+        let seen: Set<u64> = Set.new()
+        for event in logged_events(home, box.id)? { if event is .Accepted { changes, .. } { seen.insert(changes) } }
+        assert seen.len() == 160
+    }
+}
+
+test "a line that a crash cut off doesn't spoil the next one" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/.purgatory/logs/a.jsonl", "{\"time\":\"2026")?
+        assert log_event(Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work" }, .Discarded) == .None
+        assert logged_events(home, "a")? == [LogEvent.Discarded]
+    }
+}
+
+test "only logs in which nothing happened for long are deleted" {
+    provide { Machine } {
+        let (temp, purgatory) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["old", "new"] { put_file("$purgatory/logs/$name.jsonl", "{}\n")? }
+        run_program(["/usr/bin/touch", "-t", "202001010000", "$purgatory/logs/old.jsonl"])?
+        delete_old_logs(purgatory, 0)?
+        assert logged_sandboxes(purgatory)?.len() == 2
+        delete_old_logs(purgatory, 30)?
+        assert logged_sandboxes(purgatory)? == ["new"]
+        // Another Purgatory was faster.
+        delete_if_older("$purgatory/logs/old.jsonl", 0)?
+    }
+}
+
+test "the command line wins over the settings" {
+    let config = Config { log: false, log_output: true }
+    assert config.log_settings(LogWish {}) == LogSettings { is_on: false, output: true }
+    assert config.log_settings(LogWish { is_on: .Some(true), output: .Some(false) }) == LogSettings { is_on: true, output: false }
+    assert Config { log: false }.log_settings(LogWish { output: .Some(true) }) == LogSettings { is_on: true, output: true }
+}
+
+test "a log that is followed gives each entry once, also when a write was cut in two" {
+    provide { Machine } {
+        let (temp, purgatory) = temp_folder()?
+        defer temp.close_quiet()
+        let path = log_file(purgatory, "a")
+        let lines = [entry(.Accepted { changes: i }).line() for i in 0..3000u64]
+        put_file(path, std.text.join(lines.slice(0, 2999), "\n"))?
+        let tail = follow_log(purgatory, "a")
+        assert tail.read()?.len() == 2998 && tail.read()?.is_empty()
+        put_file(path, "${std.text.join(lines, "\n")}\n")?
+        assert [entry.event.clone() for entry in tail.read()?] == [LogEvent.Accepted { changes: 2998 }, .Accepted { changes: 2999 }]
+
+        // The end alone begins with a whole entry.
+        let newest = follow_log(purgatory, "a", .Some(lines[0].len() * 2))
+        let end = newest.read()?
+        assert !end.is_empty() && end.len() < 3 && end[end.len() - 1].event == .Accepted { changes: 2999 }
+    }
+}
+
+test "a log that is deleted and begun again is read from its beginning" {
+    provide { Machine } {
+        let (temp, purgatory) = temp_folder()?
+        defer temp.close_quiet()
+        let path = log_file(purgatory, "a")
+        let tail = follow_log(purgatory, "a")
+        for (day, count) in [("01", 3u64), ("02", 1), ("03", 9)] {
+            let line = entry(.Discarded).line().replace("2026-12-24", "2027-01-$day")
+            put_file(path, std.text.repeat("$line\n", count))?
+            assert tail.read()?.len() == count && tail.read()?.is_empty()
+            std.sys.Fs.remove(path)?
+            assert tail.read()?.is_empty()
+        }
+    }
+}
+
+test "a long log is read and printed in pieces" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let purgatory = "$home/.purgatory"
+        let text = std.text.repeat("x", LOGGED_AT_ONCE)
+        let count: u64 = 200
+        let lines: Vec<str> = [entry(.Created { project: "$home/work" }).line()]
+        for _ in 0..count { lines.push(entry(.Output { stream: .Stdout, text: text.clone() }).line()) }
+        lines.append_move([entry(.Started { command: ["ls"], cwd: ".", allow: [], listen: [], env: [] }).line(), entry(.Discarded).line(), ""])
+        put_file(log_file(purgatory, "ab12"), std.text.join(lines, "\n"))?
+
+        let tail = follow_log(purgatory, "ab12")
+        let seen: u64 = 0
+        loop {
+            let entries = tail.read()?
+            if entries.is_empty() { break }
+            assert entries.len() * LOGGED_AT_ONCE <= LOG_BATCH + LOG_READ_AT_ONCE
+            seen += entries.len()
+        }
+        assert seen == count + 3
+
+        // Whoever only shows the end leaves out what came too fast.
+        let live = follow_log(purgatory, "ab12", .Some(LOG_READ_AT_ONCE))
+        assert live.read()?.len() < 10
+        put_file(log_file(purgatory, "ab12"), "${std.text.join(lines, "\n")}${std.text.join(lines, "\n")}")?
+        assert live.read()?.len() < 10 && live.read()?.is_empty()
+
+        // Both end, and know the end of the log.
+        provide { std.sys.Stdio.Capture } {
+            print_logs(home, .Some("ab"), .Json, false)?
+            assert std.sys.Stdio.Capture.stdout_text()?.lines().len() == 2 * (count + 3)
+            print_logs(home, .Some("ab"), .Json, true)?
+            std.sys.Stdio.Capture.clear_stdout()
+            print_logs(home, .None, .Text, false)?
+            let list = std.sys.Stdio.Capture.stdout_text()?
+            assert list.contains("discarded") && list.contains("2 commands") && list.contains("~/work")
+        }
+    }
+}
+
+test "a log can hold the output, whole letters and both streams" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/file", "x")?
+        let box = create_sandbox("$home/work", home, LogSettings { output: true })?
+        // The letter ü comes in two halves, with a longer break between them than output waits.
+        // Something from the other stream comes between them, too.
+        let script = "printf 'gr\\303'; sleep 0.8; echo wrong >&2; sleep 0.2; printf '\\274n\\n'; exit 4"
+        assert exec_in_sandbox(box, home, Launch { command: ["/bin/sh", "-c", script] })?.status == 4
+        let (out, errors) = ("", "")
+        for event in logged_events(home, box.id)? {
+            if event is .Output { stream, text } { if stream is .Stdout { out.push(text) } else { errors.push(text) } }
+        }
+        assert out == "grün\n" && errors == "wrong\n"
+    }
+}
+
+test "a letter that is cut at the end waits for its rest" {
+    let ends: Vec<(str, u64, u64)> = [("ab", 2, 0), ("ü", 2, 0), ("ü", 1, 1), ("日", 2, 2), ("日", 3, 0), ("😀", 3, 3), ("", 0, 0)]
+    for (text, length, cut) in ends { assert cut_letter(std.bytes.of_str(text)[0..length]) == cut }
+}
+
+test "text comes out whole, wherever the pieces were cut" {
+    verify.property(seed: 20_262, trials: 300) { mut t =>
+        let letters = ["a", "ü", "日", "😀", "\n"]
+        let text = std.text.join([letters[t.pick(5)].clone() for _ in t.vec(20, { mut t => t.draw<u8>() })], "")
+        let waiting = std.bytes.Bytes.new()
+        let logged = ""
+        for i in 0..text.len() {
+            waiting.push_bytes([text.byte(i)])
+            if t.pick(3) > 0 { continue }
+            let count = waiting.len() - cut_letter(waiting)
+            logged.push(std.text.from_utf8_lossy(waiting.view_of()[0..count]))
+            waiting.consume(count)
+        }
+        logged.push(std.text.from_utf8_lossy(waiting))
+        logged == text
+    }
+}

@@ -1,0 +1,36 @@
+namespace purgatory
+
+/// How each kind of Linux installs bubblewrap, by the program that does it.
+const INSTALLERS: [(str, str); 5] = [
+    ("/usr/bin/apt-get", "sudo apt-get update && sudo apt-get install -y bubblewrap"),
+    ("/usr/bin/dnf", "sudo dnf install -y bubblewrap"),
+    ("/usr/bin/pacman", "sudo pacman -S --noconfirm bubblewrap"),
+    ("/usr/bin/zypper", "sudo zypper install -y bubblewrap"),
+    ("/sbin/apk", "sudo apk add bubblewrap"),
+]
+
+/// Files that Docker and Podman put into their containers.
+const CONTAINER_MARKS: [str; 2] = ["/.dockerenv", "/run/.containerenv"]
+const CONTAINER_OPTIONS: str = "--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined"
+
+/// Ubuntu's own rules for bubblewrap. They aren't installed with it.
+const APPARMOR_RULES: str = "sudo apt-get install -y apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
+
+/// Without bubblewrap, a sandbox on Linux is only a copy.
+priv fn need_bubblewrap() needs { std.sys.Fs } fails { Error } {
+    if !is_linux() || is_there(BUBBLEWRAP) { return }
+    for (program, install) in INSTALLERS { if is_there(program) { fail .NoBubblewrap(install.clone()) } }
+    fail .NoBubblewrap("Install the package bubblewrap, so that $BUBBLEWRAP is there.")
+}
+
+/// What lets bubblewrap start, when the system forbids it. It only names the call that failed.
+priv fn bubblewrap_fix() -> str needs { std.sys.Fs } {
+    if (CONTAINER_MARKS.any() { mark => is_there(mark) }) { return "Start this container with: $CONTAINER_OPTIONS" }
+    if kernel_setting("kernel/apparmor_restrict_unprivileged_userns") == "1" { return "Let bubblewrap make sandboxes: $APPARMOR_RULES" }
+    if kernel_setting("kernel/unprivileged_userns_clone") == "0" { return "Let programs make sandboxes: sudo sysctl -w kernel.unprivileged_userns_clone=1" }
+    if kernel_setting("user/max_user_namespaces") == "0" { return "Let programs make sandboxes: sudo sysctl -w user.max_user_namespaces=15000" }
+    "Try again. If it stays like this, see whether this works: $BUBBLEWRAP --ro-bind / / true"
+}
+
+/// Empty when this kernel doesn't have it.
+priv fn kernel_setting(name: str) -> str needs { std.sys.Fs } { text_at("/proc/sys/$name").trim().clone() }

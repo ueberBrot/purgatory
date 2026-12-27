@@ -1,0 +1,72 @@
+name: Website
+
+on:
+  # By hand, and by CI after a release.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      goes-online: ${{ steps.ready.outputs.goes-online }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-typescript
+      - run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check and build the website
+        working-directory: apps/site
+        env:
+          OWNER: ${{ github.repository_owner }}
+          NAME: ${{ github.event.repository.name }}
+        run: |
+          vp install --frozen-lockfile
+          vp run check
+          vp run build --site "https://${OWNER,,}.github.io" --base "/$NAME"
+      - name: See whether it can go online
+        id: ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_PAGES: ${{ github.event.repository.has_pages }}
+        run: |
+          if [ "$HAS_PAGES" != true ]; then
+            echo "::notice::The website was built, but not deployed, because GitHub Pages is off for this repository."
+          elif ! gh release view --repo "$GITHUB_REPOSITORY" --json tagName; then
+            echo "::notice::The website was built, but not deployed, because it tells how to install a release, and there is none."
+          else
+            echo "goes-online=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ready.outputs.goes-online
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: apps/site/dist
+
+  deploy:
+    name: Deploy
+    if: needs.build.outputs.goes-online
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # Two deployments at once would fail.
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

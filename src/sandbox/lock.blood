@@ -1,0 +1,37 @@
+namespace purgatory
+
+/// Holds the sandbox until the answer is closed. Commands share it, so several can run at once. Accepting and
+/// discarding need it alone.
+priv fn hold_sandbox(box: Sandbox, how: std.os.FlockMode) -> std.os.Fd
+    needs { std.sys.Fs } fails { Error, std.sys.IoError }
+{
+    let fd = std.sys.Fs.open(box.lock_file(), .ReadWriteCreateNoFollow) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .UnknownSandbox(box.id.clone()),
+        _ => ?,
+    }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    try { std.sys.Fs.lock(fd, how)? } catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => fail .StillRunning(box.id.clone()),
+        _ => ?,
+    }
+    // Meanwhile, an accept or a discard can have ended.
+    if !std.sys.Fs.exists(box.root)? { fail .UnknownSandbox(box.id.clone()) }
+    fd
+}
+
+/// Whether a command holds the sandbox. Asking takes no lock, so it is in nobody's way.
+priv fn is_running(box: Sandbox) -> bool needs { std.sys.Fs } {
+    // The first command makes the file. Without it, or without the sandbox, nothing runs.
+    let lock = std.sys.Fs.open(box.lock_file(), .ReadNonBlockNoFollow) catch {
+        std.sys.IoError { .. } => return false
+    }
+    defer std.sys.Fs.close_quiet(move lock)
+    if is_linux() {
+        // Here, one kind of lock knows nothing of the other, so this is the kernel's list.
+        let .Some(entry) = (try std.sys.Fs.stat_fd(lock)).ok() else { return false }
+        return text_at("/proc/locks").lines().any() { line => line.contains(" FLOCK ") && line.contains(":${entry.inode} ") }
+    }
+    try { std.sys.Fs.lock(lock, .RangeTestExclusive { start: 0, len: 1 })?; false } catch {
+        std.sys.IoError { kind, .. } => kind is .WouldBlock
+    }
+}

@@ -1,0 +1,31 @@
+---
+import { home } from "../links.ts";
+
+interface Props {
+  lastOfFirstScreen: string;
+  likelyNextPage?: string;
+}
+
+const { lastOfFirstScreen, likelyNextPage } = Astro.props;
+
+const rules = JSON.stringify({
+  prerender: [
+    ...(likelyNextPage
+      ? [{ eagerness: "immediate", urls: [likelyNextPage] }]
+      : []),
+    {
+      eagerness: "moderate",
+      where: {
+        and: [
+          { href_matches: `${home}*` },
+          { not: { selector_matches: "[href^='#']" } },
+        ],
+      },
+    },
+  ],
+});
+---
+
+<!-- the old page stays until the first screen of this one is complete -->
+<link rel="expect" href={`#${lastOfFirstScreen}`} blocking="render" />
+<script is:inline type="speculationrules" set:html={rules} />

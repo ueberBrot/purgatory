@@ -1,0 +1,56 @@
+.measures,
+.measures caption,
+.measures tbody {
+  display: block;
+}
+.measures caption {
+  padding-bottom: var(--s3);
+  text-align: left;
+  font: 700 var(--size-caption) / 1.1 var(--face-name);
+}
+.measures tbody tr {
+  display: grid;
+  grid-template-columns: 19rem 5rem minmax(0, 1fr);
+  align-items: center;
+  min-height: var(--tap);
+  border-top: var(--rule);
+}
+.measures :is(th, td) {
+  padding: 0;
+  text-align: left;
+  font-weight: 400;
+}
+.measures th {
+  color: var(--bone-dim);
+}
+.measures .time {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.measures .us :is(th, .time) {
+  color: var(--red-text);
+  font-weight: 600;
+}
+.measures .track {
+  padding-left: var(--s5);
+}
+.measures .track span {
+  display: block;
+  width: max(3px, calc(var(--share) * 100%));
+  height: 0.9rem;
+  border-radius: 0.2rem;
+  background: var(--bone-faint);
+}
+.measures .us .track span {
+  background: var(--stamp);
+}
+@media (width < 48rem) {
+  .measures tbody tr {
+    grid-template-columns: 1fr auto;
+    padding: 0.5rem 0 0.7rem;
+  }
+  .measures .track {
+    grid-column: 1 / -1;
+    padding: 0.3rem 0 0;
+  }
+}

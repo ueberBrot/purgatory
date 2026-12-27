@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/@changesets/config/schema.json",
+  "access": "public",
+  "baseBranch": "main",
+  "changelog": [
+    "@changesets/changelog-github",
+    { "disableThanks": true, "repo": "ueberBrot/purgatory" }
+  ],
+  "commit": false,
+  "privatePackages": { "tag": false, "version": true }
+}

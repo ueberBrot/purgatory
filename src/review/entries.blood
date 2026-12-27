@@ -1,0 +1,158 @@
+namespace purgatory
+
+/// On macOS, tells the names and details of everything in a folder with a few calls. One call per entry takes more than
+/// twice as long, and that is most of the time of a review. It also changes the flags of a file, see `unlock_file`.
+pub shareable extern service FolderReading {
+    @target(os: "macos")
+    fn read_entries(folder: i32, wanted: WantedDetails, mut into: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk";
+    @target(os: "macos")
+    fn read_entry(entry: i32, wanted: WantedDetails, mut into: [u8], options: u64) -> i32 fails { std.os.Errno } = "fgetattrlist";
+    @target(os: "macos")
+    fn set_flags(file: i32, flags: u32) -> i32 fails { std.os.Errno } = "fchflags";
+    @target(os: "linux")
+    fn read_names(folder: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "getdents64";
+}
+
+/// `struct attrlist`
+@derive(Copy)
+@repr(C)
+pub struct WantedDetails {
+    groups: u16 = 5
+    reserved: u16 = 0
+    /// Which details came back, the name, the kind, the times of the last write and of the last change, the mode, the
+    /// inode, and the error if there was one.
+    common: u32 = 0xA202_0C09
+    volume: u32 = 0
+    folder: u32 = 0
+    /// The length.
+    file: u32 = 0x200
+    fork: u32 = 0
+}
+
+const HAS_ERROR: u32 = 0x2000_0000
+const DETAILS_AT_ONCE: u64 = 65_536
+
+/// What `folder` holds, by name.
+priv fn entries_of(folder: str) -> Map<str, std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    // Written out, so that the compiler leaves out what only macOS has.
+    if std.os.target() is .Linux { return listed_entries(folder)? }
+    let fd = std.sys.Fs.open(without_links(folder), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let entries = Map.new()
+    let details = std.bytes.Bytes.zeroed(DETAILS_AT_ONCE)
+    loop {
+        let count = FolderReading.read_entries(fd.borrow().raw_fd(), WantedDetails {}, mut details.slice_mut(0, DETAILS_AT_ONCE), 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, folder) }
+        if count == 0 { break entries }
+        let at: u64 = 0
+        for _ in 0..count {
+            let next = std.bytes.Reader.new(details.view_range(at, DETAILS_AT_ONCE))
+            let length = next.u32_le() ?? 0
+            let (name, entry) = read_entry(details.view_range(at, at + length.to_u64())) ?? fail std.sys.IoError { kind: .Invalid, path: folder.clone() }
+            entries.insert(name, entry)
+            at += length.to_u64()
+        }
+    }
+}
+
+/// The same with a call per entry, since Linux has no other.
+priv fn listed_entries(folder: str) -> Map<str, std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let held = folder_by_steps(folder)?
+    defer held.close_quiet()
+    let found = names_in("${path_of_open(held)}/.") catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: folder.clone() } }
+    let entries = Map.new()
+    for name in found {
+        let details = std.sys.stat_meta(held.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            // Its name isn't UTF-8, so Purgatory can't reach it, but the user has to hear of it. Any other is gone by now.
+            std.os.Errno { code } if code == std.os.ENOENT => {
+                if name.contains(NO_LETTER) { entries.insert(name.clone(), std.sys.Stat { kind: .Other, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }) }
+                continue
+            }
+            // The folder lets nobody look at what is in it. Without this, all of it would count as deleted.
+            std.os.Errno { code } => fail std.sys.io_of(code, "$folder/$name")
+        })
+        entries.insert(name.clone(), details)
+    }
+    entries
+}
+
+/// The names in a folder on Linux. Blood's own list leaves out those that aren't UTF-8, without a word.
+priv fn names_in(folder: str) -> Vec<str> needs { FolderReading, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    // Written out, so that the compiler leaves out what only Linux has.
+    if std.os.target() is .Linux {
+        let fd = std.os.open(folder, std.os.o_directory() | std.os.O_CLOEXEC, 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, folder) }
+        defer std.sys.Fs.close_quiet(move fd)
+        let packed = std.bytes.Bytes.zeroed(NAMES_AT_ONCE)
+        loop {
+            let length = FolderReading.read_names(fd.borrow().raw_fd(), mut packed.slice_mut(0, NAMES_AT_ONCE)) catch { std.os.Errno { code } => fail std.sys.io_of(code, folder) }
+            if length <= 0 { break }
+            // Each entry is `struct linux_dirent64`: 16 bytes for others, its length, one byte for its kind, and its name with a
+            // zero byte and what fills it up.
+            let at: u64 = 0
+            while at < length.to_u64() {
+                let size = packed.view_of()[at + 16].to_u64() + packed.view_of()[at + 17].to_u64() * 256
+                let name = packed.view_range(at + 19, at + size)
+                let text = std.text.from_utf8_lossy(name[0..std.bytes.find(name, 0, name.len(), "\0")])
+                if text != "." && text != ".." { names.push(text) }
+                at += size
+            }
+        }
+    }
+    names
+}
+
+const NAMES_AT_ONCE: u64 = 8192
+
+/// What stands for bytes that are no UTF-8.
+const NO_LETTER: str = "\u{fffd}"
+
+/// The name of the entry that `path` leads to, as its folder spells it. On Linux, there is only one spelling.
+priv fn real_name(path: str) -> str needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if std.os.target() is .Linux { return std.path.file_name(path) ?? "" }
+    let fd = std.os.open(path, LINK_ITSELF | std.os.O_NONBLOCK | std.os.O_CLOEXEC, 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let name = std.bytes.Bytes.zeroed(NAME_AT + LONGEST_NAME)
+    FolderReading.read_entry(fd.borrow().raw_fd(), WantedDetails { common: 1, file: 0 }, mut name.slice_mut(0, NAME_AT + LONGEST_NAME), 0) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    let details = std.bytes.Reader.new(name.view_range(8, NAME_AT))
+    let length = details.u32_le() ?? 1
+    std.text.from_utf8_lossy(name.view_range(NAME_AT, NAME_AT + length.to_u64() - 1))
+}
+
+/// `O_SYMLINK`
+const LINK_ITSELF: i32 = 0x20_0000
+
+/// Before it come the length of everything, where the name begins, and how long it is.
+const NAME_AT: u64 = 12
+/// With its zero byte.
+const LONGEST_NAME: u64 = 1024
+
+/// One entry as the kernel packs it: every detail that was asked for, in the order of its bit.
+priv fn read_entry(packed: [u8]) -> Option<(str, std.sys.Stat)> {
+    let details = std.bytes.Reader.new(packed)
+    details.skip(4)?
+    let common = details.u32_le()?
+    details.skip(8)?
+    // A folder has no length.
+    let has_length = details.u32_le()? != 0
+    details.skip(4)?
+    if common & HAS_ERROR != 0 { return .None }
+    let name_at = details.pos() + details.u32_le()?.to_u64()
+    let name_length = details.u32_le()?.to_u64()
+    let kind = details.u32_le()?
+    let modified = read_time(mut details)?
+    let changed = read_time(mut details)?
+    let mode = details.u32_le()?
+    let inode = details.u64_le()?
+    let len = if has_length { details.u64_le()? } else { 0 }
+    // The name ends in a zero byte.
+    .Some((std.text.from_utf8_lossy(packed[name_at..name_at + name_length - 1]), std.sys.Stat {
+        kind: match kind { 1 => .File, 2 => .Dir, 5 => .Symlink, _ => .Other },
+        len, modified, changed, inode, mode: mode.to_u16(),
+    }))
+}
+
+priv fn read_time(mut details: std.bytes.Reader) -> Option<std.time.Timestamp> {
+    let seconds = details.u64_le()?
+    let nanoseconds = details.u64_le()?
+    .Some(std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000 + nanoseconds.to_i64() })
+}

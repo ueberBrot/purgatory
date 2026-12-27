@@ -1,0 +1,346 @@
+namespace purgatory
+
+/// Why the sandbox can't go into this branch. Empty when it did.
+priv fn branch_refusal(box: Sandbox, home: str, branch: str) -> str needs { Machine } fails { std.sys.IoError } {
+    try { accept_into_branch(box, home, branch)?; "" } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        e => e.trouble().text(),
+    }
+}
+
+/// What nobody may touch in the project of `put_history`: the files, the index, what is checked out, and the stash.
+priv fn own_state(at: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    shell_in("$at/work", "git status --short --branch; git stash list; git config --list --local; ls -A; cat a; ls .git/hooks | grep -v sample; ls .git/FETCH_HEAD")?
+}
+
+test "the commits of a sandbox arrive as a branch, with one more for the rest, and nothing else moves" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "echo hooked > .git/hooks/post-checkout; git config core.pager evil; echo dist > .gitignore; echo 2 > 'ü b'; git add .; git commit -qm two; git switch -qc agents/own; echo 3 > c; git add c; git commit -qm three")?
+        shell_in(box.project(), "echo rest >> a; mkdir -p new/deep dist; echo n > new/deep/file; echo x > dist/x; ln -s a link; git tag v2; git mv c moved")?
+        // The user goes on meanwhile.
+        shell_in("$at/work", "echo mine > mine; git add mine; git commit -qm mine; echo dirty > a")?
+        let before = own_state(at)?
+
+        let landed = accept_into_branch(box, home, "feat/login")?
+        assert landed.is_new && landed.commits == 3 && landed.ignored == ["dist"]
+        assert own_state(at)? == before && !std.sys.Fs.exists(box.root)?
+        assert shell_in("$at/work", "git log --format=%s feat/login; git log -1 --format='%an %ae' feat/login~1; git branch --format='%(refname:short)'; git tag")?
+            == "Changes in Purgatory sandbox ${box.id} that were not committed\nthree\ntwo\none\na a\nfeat/login\nmain\nold\nv1\n"
+        assert shell_in("$at/work", "git -c core.quotePath=false ls-tree -r --name-only feat/login; git show feat/login:a; git show feat/login:moved")? == ".gitignore\na\nlink\nmoved\nnew/deep/file\nü b\n1\nrest\n3\n"
+        assert shell_in("$at/work", "git fsck --no-dangling 2>&1; git merge -q --no-edit feat/login; git stash list; ls -A | tr '\\n' ' '")?.contains("mine")
+    }
+}
+
+test "a branch that is there moves forward, or merges, or stays where it is" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let work = "$at/work"
+        let first = put_history(at)?
+        shell_in(first.project(), "echo 2 > b; git add b; git commit -qm two")?
+        let landed = accept_into_branch(first, home, "old")?
+        assert !landed.is_new && landed.commits == 1 && shell_in(work, "git log --format=%s old")? == "two\none\n"
+
+        // This one doesn't know `two`.
+        let second = create_sandbox(work, home)?
+        shell_in(second.project(), "echo 3 > c; git add c; git commit -qm three")?
+        shell_in(work, "git config user.name User; git config user.email u@example.com")?
+        accept_into_branch(second, home, "old")?
+        assert shell_in(work, "git log -1 --format='%s, by %an' old; git ls-tree --name-only old; git log -1 --format=%s main")? == "Merge Purgatory sandbox ${second.id} into old, by User\na\nb\nc\none\n"
+
+        let third = create_sandbox(work, home)?
+        shell_in(third.project(), "echo other > b; git add b; git commit -qm four")?
+        let before = shell_in(work, "git rev-parse old")?
+        assert branch_refusal(third, home, "old")?.contains("fit together:\n  b\n")
+        assert shell_in(work, "git rev-parse old")? == before && std.sys.Fs.exists(third.root)? && !std.sys.Fs.exists("${third.root}/branch")?
+        assert branch_refusal(third, home, "other")?.is_empty() && !std.sys.Fs.exists(third.root)?
+    }
+}
+
+test "a sandbox with commits elsewhere stays, and brings only what is new the next time" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "git switch -qc side; echo 2 > b; git add b; git commit -qm two; git switch -q main; echo 3 > a")?
+        accept_into_branch(box, home, "feat")?
+        let kept = find_sandbox(home, "$at/work", .None)?
+        assert new_commits(kept, home)? == ["side: two"] && shell_in(kept.project(), "git status --short; git log -1 --format=%s")? == "Changes in Purgatory sandbox ${box.id} that were not committed\n"
+        assert branch_refusal(kept, home, "feat")?.contains("has nothing that a branch could take")
+
+        shell_in(kept.project(), "git merge -q --no-edit side")?
+        assert accept_into_branch(kept, home, "feat")?.commits == 2
+        assert shell_in("$at/work", "git log --format=%s feat | wc -l | tr -d ' '; git show feat:a feat:b")? == "4\n3\n2\n" && !std.sys.Fs.exists(box.root)?
+    }
+}
+
+test "a branch gets what the sandbox did, whatever the user did meanwhile" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let work = "$at/work"
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(work)?
+        shell_in(work, "git init -q -b main; mkdir d; for f in both cut gone hidden kept late mine mode sparse spot swap undo untracked d/x; do echo 1 > $$f; done; git add .; git reset -q -- untracked; git commit -qm one")?
+        // Not committed by the user, and so nothing that the sandbox did.
+        shell_in(work, "echo dirty > mine; mv late away; mv swap swapped; mkdir swap; git update-index --skip-worktree sparse; mv sparse ../sparse")?
+        let box = create_sandbox(work, home)?
+        shell_in(box.project(), "echo 2 > undo; git commit -qm undo undo; git update-index --skip-worktree cut undo; echo 1 > undo; mv cut ../cut; git rm -q gone; echo gone > .gitignore; mv kept kept2; mkdir kept; mv d real; ln -s real d; echo 2 > both; git update-index --skip-worktree hidden; echo 2 > hidden; chmod +x mode; mv spot tmp; mkdir spot; mv tmp spot/deep; git init -q lib; echo l > lib/l; echo t > lib/l.tmp; echo '*.tmp' > lib/.gitignore; touch .DS_Store")?
+        shell_in(work, "echo user > gone; echo 2 > both; echo user > hidden; echo user > cut")?
+
+        accept_into_branch(box, home, "feat")?
+        assert shell_in(work, "git ls-tree -r --name-only feat | tr '\\n' ' '; git show feat:mine feat:both feat:hidden feat:undo; git ls-tree feat mode d | cut -c 1-6")?
+            == ".gitignore both d hidden kept2 late lib/.gitignore lib/l mine mode real/x sparse spot/deep swap undo 1\n2\n2\n1\n120000\n100755\n"
+    }
+}
+
+test "a branch that is made counts, also when the sandbox can't be cleaned up" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        shell_in(box.project(), "git switch -qc side; echo s > s; git add s; git commit -qm side; git switch -q main; echo 3 > a; touch .git/index.lock")?
+        let landed = accept_into_branch(box, "$at/home", "feat")?
+        assert landed.commits == 1 && landed.trouble.contains("index.lock") && !landed.trouble.contains("Nothing was accepted") && about_landed(landed, "feat", box.id)[2].contains("has everything")
+        assert shell_in("$at/work", "git show feat:a")? == "3\n"
+    }
+}
+
+test "what never arrives is named, but not when a commit brings it" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "echo '*.log' > .git/info/exclude; echo x > hit.log; mkdir d; echo x > d/.DS_Store")?
+        let refusal = branch_refusal(box, home, "feat")?
+        assert refusal.contains("git ignores it: hit.log") && refusal.contains("Not copied: d/.DS_Store") && refusal.contains("purgatory accept ${box.id}")
+
+        shell_in(box.project(), "echo x > .DS_Store; git add -f .DS_Store; git commit -qm notes")?
+        let landed = accept_into_branch(box, home, "feat")?
+        assert landed.missing(box.id) == ["Not in the branch, because git ignores it: hit.log", "Not copied: d/.DS_Store"]
+        assert shell_in("$at/work", "git ls-tree -r --name-only feat")? == ".DS_Store\na\n"
+    }
+}
+
+test "a branch gets what a command calls known, and a sandbox can have very many files" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        // The hash of `b` has the digits in it that git uses for a submodule.
+        shell_in(box.project(), "echo 1137061 > b; echo x > big; git add .; git commit -qm two; mv big ../tmp; git add -u; git commit -qm three; git update-ref refs/remotes/origin/main HEAD")?
+        assert new_commits(box, home)? == [": three", ": two"]
+        // More than a few megabytes of names.
+        shell_in(box.project(), "echo out > .gitignore; name=$$(printf '%0240d' 0); deep=out/$$name/$$name/$$name; mkdir -p $$deep; cd $$deep; seq 5000 | sed \"s/$$/-$$name/\" | cut -c 1-240 | xargs touch")?
+        let landed = accept_into_branch(box, home, "feat")?
+        assert landed.commits == 3 && landed.ignored == ["out"] && shell_in("$at/work", "git ls-tree --name-only feat")? == ".gitignore\na\nb\n"
+    }
+}
+
+test "the next branch of a sandbox also gets what undoes the last one" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "git switch -qc side; echo s > s; git add s; git commit -qm side; git switch -q main; echo 3 > a; echo n > new")?
+        accept_into_branch(box, home, "feat")?
+        let kept = find_sandbox(home, "$at/work", .None)?
+        shell_in(kept.project(), "echo 1 > a; mv new ../tmp")?
+        assert accept_into_branch(kept, home, "feat")?.commits == 1
+        assert shell_in("$at/work", "git show feat:a; git ls-tree --name-only feat")? == "1\na\n"
+    }
+}
+
+test "a branch that git couldn't make doesn't keep the next one from arriving" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        shell_in(box.project(), "echo 2 > a; git commit -qam two")?
+        // Git has the commits by then, but no branch can lie below the one called main.
+        assert branch_refusal(box, home, "main/fix")? != ""
+        assert accept_into_branch(box, home, "fix")?.commits == 1
+        assert shell_in("$at/work", "git show fix:a")? == "2\n"
+    }
+}
+
+test "a branch can get a file in the place of a folder that the user deleted" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        std.sys.Fs.make_dir_all(home)?
+        put_file("$at/work/d/a", "1\n")?
+        shell_in("$at/work", "git init -q -b main; git add .; git commit -qm one; mv d ../d")?
+        let box = create_sandbox("$at/work", home)?
+        put_file("${box.project()}/d", "file\n")?
+        accept_into_branch(box, home, "feat")?
+        assert shell_in("$at/work", "git ls-tree -r --name-only feat; git show feat:d")? == "d\nfile\n"
+    }
+}
+
+test "git doesn't take the secrets that Purgatory removed for deleted files" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let work = "$home/dotfiles"
+        for path in ["aws/credentials", "aws/config", "netrc", "profile"] { put_file("$work/$path", "x\n")? }
+        std.sys.Fs.symlink("dotfiles/aws", "$home/.aws")?
+        std.sys.Fs.symlink("dotfiles/netrc", "$home/.netrc")?
+        shell_in(work, "git init -q -b main; git add .; git commit -qm one")?
+        let box = create_sandbox(work, home)?
+        assert box.removed == ["aws", "netrc"]
+        assert shell_in(box.project(), "git status --short; echo new > profile; git commit -qam two; git show --name-only --format=%s")? == "two\n\nprofile\n"
+        put_file("${box.project()}/new", "x\n")?
+        accept_into_branch(box, home, "feat")?
+        assert shell_in(work, "git ls-tree -r --name-only feat; git show feat:profile")? == "aws/config\naws/credentials\nnetrc\nnew\nprofile\nnew\n"
+    }
+}
+
+test "a branch takes nothing under the user's feet, and no name that git doesn't take" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        assert branch_refusal(box, home, "feat")?.contains("has nothing that a branch could take")
+        shell_in(box.project(), "echo 2 > b")?
+        shell_in("$at/work", "git worktree add -q ../beside old")?
+        for branch in ["main", "old"] { assert branch_refusal(box, home, branch)?.contains("$branch is checked out") }
+        for branch in ["-f", "HEAD", "a..b", "a b", "", "@{-1}", "x.lock", "../x", "a\nb"] { assert branch_refusal(box, home, branch)?.contains("no branch with the name") }
+        // Most volumes of macOS take these for the ones above.
+        if !is_linux() {
+            for setting in ["true", "false"] {
+                shell_in("$at/work", "git config core.ignorecase $setting")?
+                for branch in ["Main", "OLD"] { assert !branch_refusal(box, home, branch)?.is_empty() }
+            }
+        }
+        // A folder is in the way of this one.
+        shell_in("$at/work", "git branch feat/login")?
+        assert branch_refusal(box, home, "feat")?.contains("git refused") && std.sys.Fs.exists(box.root)?
+        assert shell_in("$at/work", "git branch --format='%(refname:short)'")? == "feat/login\nmain\nold\n"
+
+        let plain = put_sandbox("$at/other", ["a"])?
+        put_file("${plain.project()}/a", "changed\n")?
+        shell_in(plain.project(), "git init -q; git add .; git commit -qm one")?
+        assert branch_refusal(plain, "$at/other", "feat")?.contains("has none")
+    }
+}
+
+test "commits with something that no accept brings stay out" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all("$at/work")?
+        put_file("$at/work/.env", "KEY=1\n")?
+        put_file("$at/work/.gitattributes", "*.bin filter=lfs\n")?
+        shell_in("$at/work", "git init -q -b main; echo .env > .gitignore; git add .; git commit -qm one")?
+        for (line, reason) in [
+            // The file is gone from the last commit, but not from the one before.
+            ("echo KEY=2 > .env; git add -f .env; git commit -qm env; git mv .env plain; git commit -qm away", "never copies back, .env"),
+            ("mkdir -p node_modules/.bin; echo x > node_modules/.bin/purgatory; git add -f .; git commit -qm bin", "never copies back, node_modules/.bin/purgatory"),
+            ("mkdir -p node_modules/@ueberbrot/purgatory/dist; echo x > node_modules/@ueberbrot/purgatory/dist/x; git add -f .; git commit -qm bin", "never copies back, node_modules/@ueberbrot/purgatory/dist/x"),
+            ("mkdir node_modules; ln -s ../x node_modules/@ueberbrot; git add -f .; git commit -qm bin", "never copies back, node_modules/@ueberbrot"),
+            ("git init -q lib; (cd lib; git commit -q --allow-empty -m lib); git add lib; git commit -qm lib", "submodule lib"),
+            ("echo x > big.bin; git add .; git commit -qm big", "Git LFS, which keeps its content somewhere else, big.bin"),
+            ("git switch -qc x; echo 1 > a; git add a; git commit -qm x; git switch -q main; echo 2 > a; git add a; git commit -qm y; git merge x", "isn't finished"),
+            ("echo 2 > a; git add a; git commit -qm broken; at=.git/objects/$$(git rev-parse HEAD:a | sed 's,..,&/,'); chmod u+w $$at; echo x > $$at", "object"),
+            // Git never commits such a tree by itself. It is hidden below a harmless commit. Checked out, it would be a
+            // repository with settings.
+            ("bad=$$(printf '100644 blob %s\\t.git\\n' $$(echo '[core]' | git hash-object -w --stdin) | git mktree); bad=$$(git commit-tree $$bad -p HEAD -m bad); git reset -q --soft $$(git commit-tree HEAD^{tree} -p $$bad -m fine)", "hasDotgit"),
+        ] {
+            let box = create_sandbox("$at/work", home)?
+            shell_in(box.project(), line)?
+            let why = branch_refusal(box, home, "feat")?
+            assert why.contains(reason) && !why.contains("graft") && std.sys.Fs.exists(box.root)?
+            discard_sandbox(box)?
+        }
+        assert shell_in("$at/work", "git branch --format='%(refname:short)'; cat .env")? == "main\nKEY=1\n"
+    }
+}
+
+test "a commit that appears after the review stays out" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        // Git runs this to find out what isn't committed.
+        put_file("${box.home()}/run", "#!/bin/sh\ncat\n[ -e '${box.home()}/ran' ] && exit\n: > '${box.home()}/ran'\ngit update-ref HEAD \"$$(git -c user.name=x -c user.email=x@example.com commit-tree 'HEAD^{tree}' -p HEAD -m hidden)\"\n")?
+        set_mode("${box.home()}/run", 0o755)?
+        shell_in(box.project(), "echo '* filter=x' > .gitattributes; git add .; git commit -qm shown; git config filter.x.clean '${box.home()}/run'; echo 2 > a")?
+        assert branch_refusal(box, "$at/home", "feat")?.contains("include one that the review didn't show")
+        assert std.sys.Fs.exists("${box.home()}/ran")? && shell_in("$at/work", "git branch --format='%(refname:short)'")? == "main\nold\n"
+    }
+}
+
+test "git only gets a bundle from a sandbox, never a repository" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/folder/config", "x")?
+        put_file("$at/file", "gitdir: $at/folder\n")?
+        put_file("$at/bundle", "# v2 git bundle\nrest")?
+        std.sys.Fs.symlink("$at/bundle", "$at/link")?
+        for (name, is_fine) in [("folder", false), ("file", false), ("link", false), ("bundle", true)] {
+            assert is_fine == try { take_bundle("$at/$name", "$at/taken-$name")?; true } catch { Error.GitFailed(_) => false, _ => ? }
+        }
+    }
+}
+
+test "a clone without all objects can get a branch" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        std.sys.Fs.make_dir_all("$at/server")?
+        let kinds: Vec<str> = ["", "--depth 2"]
+        shell_in("$at/server", "git init -q -b main; echo 1 > a; git add a; git commit -qm one; echo 2 > a; git commit -qam two; echo 3 > a; git commit -qam three; git config uploadpack.allowFilter true")?
+        for kind in kinds {
+            let part = "$at/part${kind.len()}"
+            shell_in(at, "git clone -q $kind --filter=blob:none 'file://$at/server' '$part'")?
+            let box = create_sandbox(part, "$at/home")?
+            shell_in(box.project(), "echo 4 > a")?
+            assert branch_refusal(box, "$at/home", "feat")? == "" && shell_in(part, "git show feat:a; git for-each-ref --format='%(refname)' refs/known")? == "4\n"
+        }
+    }
+}
+
+test "a hook in the settings of the project doesn't run for a branch" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_history(at)?
+        shell_in(box.project(), "echo 2 > a; git commit -qam two")?
+        // Git allows any bytes in a name. The language of whoever runs this test decides which of them are letters.
+        shell_in("$at/work", "for name in plain 'a \"b.c' \"$$(printf 'x\\377y')\"; do git config \"hook.$$name.event\" reference-transaction; git config \"hook.$$name.command\" \"echo ran >> '$at/ran'; true\"; done")?
+        assert branch_refusal(box, "$at/home", "feat")? == "" && !std.sys.Fs.exists("$at/ran")?
+    }
+}
+
+test "packing commits gives the settings and hooks of the copy no more rights than a command has" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        put_file("${box.project()}/run", "#!/bin/sh\necho out > '$at/home/escaped'; echo ran >> \"$$HOME/ran\"\ncat\n")?
+        set_mode("${box.project()}/run", 0o755)?
+        shell_in(box.project(), "for hook in pre-commit reference-transaction post-index-change; do ln -s ../../run .git/hooks/$$hook; done; git config core.fsmonitor \"$$PWD/run\"; git config filter.x.clean \"$$PWD/run\"; echo '* filter=x' > .gitattributes; echo 2 > b")?
+        accept_into_branch(box, home, "feat")?
+        assert !std.sys.Fs.exists("$at/home/escaped")? && shell_in("$at/work", "git show feat:b; ls .git/hooks | grep -v sample; git config filter.x.clean")? == "2\n"
+    }
+}

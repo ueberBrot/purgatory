@@ -1,0 +1,104 @@
+namespace purgatory
+
+/// A word or a sign in a settings file. The text is empty at the end of the file.
+@derive(Eq)
+priv struct Token { text: str, line: u64 }
+
+/// Reads the settings from a file in the form of `package.blood`: `Config { log: true, log_days: 30 }`. It holds data and
+/// no code, so reading it runs nothing and needs no compiler.
+priv fn blood_settings(text: str) -> Vec<Setting> fails { Mistake } {
+    let tokens = tokens_in(text)
+    let at: u64 = 0
+    expect(tokens, mut at, "Config")?
+    expect(tokens, mut at, "{")?
+    let settings: Vec<Setting> = []
+    while tokens[at].text != "}" {
+        let Token { text: name, line } = tokens[at].clone()
+        if settings.get_view(settings.len().saturating_sub(1)) is .Some(last) && last.line == line && tokens[at - 1].text != "," && !name.is_empty() {
+            fail Mistake { line, problem: "Two settings stand in one line.", fix: "Put '$name' on a line of its own, or a comma in front of it." }
+        }
+        if !is_name(name) { fail unexpected(tokens[at], "a setting such as log: true, or the last }") }
+        at += 1
+        expect(tokens, mut at, ":")?
+        let value = tokens[at].text.clone()
+        if value.is_empty() || value == "}" || value == "," || value == ":" || value == "{" { fail unexpected(tokens[at], "a value for $name") }
+        at += 1
+        settings.push(Setting { name, value, line })
+        if tokens[at].text == "," { at += 1 }
+    }
+    at += 1
+    if !tokens[at].text.is_empty() { fail unexpected(tokens[at], "nothing more") }
+    settings
+}
+
+priv fn expect(tokens: Vec<Token>, mut at: u64, wanted: str) fails { Mistake } {
+    if tokens[at].text != wanted { fail unexpected(tokens[at], if wanted == "Config" { "Config {" } else { "'$wanted'" }) }
+    at += 1
+}
+
+priv fn unexpected(token: Token, wanted: str) -> Mistake {
+    let found = if token.text.is_empty() { "The file ends too early." } else { "'${token.text}' doesn't belong here." }
+    Mistake { line: token.line, problem: found, fix: "Purgatory expects $wanted here." }
+}
+
+/// Without spaces and `//` comments. The last one is always the end of the file.
+priv fn tokens_in(text: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let line: u64 = 1
+    let at: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        let from = at
+        at += 1
+        if byte == '\n' {
+            line += 1
+        } else if begins_comment(text, from) {
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+        } else if byte == '"' {
+            while at < text.len() && text.byte(at) != '"' && text.byte(at) != '\n' { at += 1 }
+            if at < text.len() && text.byte(at) == '"' { at += 1 }
+            tokens.push(Token { text: text[from..at].clone(), line })
+        } else if is_sign(byte) {
+            tokens.push(Token { text: text[from..at].clone(), line })
+        } else if byte > ' ' {
+            while at < text.len() && text.byte(at) > ' ' && !is_sign(text.byte(at)) && text.byte(at) != '"' && !begins_comment(text, at) { at += 1 }
+            tokens.push(Token { text: text[from..at].clone(), line })
+        }
+    }
+    tokens.push(Token { text: "", line })
+    tokens
+}
+
+priv fn begins_comment(text: str, at: u64) -> bool { at + 1 < text.len() && text.byte(at) == '/' && text.byte(at + 1) == '/' }
+
+priv fn is_sign(byte: u8) -> bool { byte == '{' || byte == '}' || byte == ':' || byte == ',' }
+
+priv fn is_name(text: str) -> bool {
+    if text.is_empty() || (text.byte(0) >= '0' && text.byte(0) <= '9') { return false }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if !(byte == '_' || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')) { return false }
+    }
+    true
+}
+
+/// Reads the settings from a JSON object.
+priv fn json_settings(text: str) -> Vec<Setting> fails { Mistake } {
+    let read: std.json.Value = std.json.decode(text) catch {
+        wrong => fail Mistake { line: line_at(text, wrong.at), problem: "This isn't valid JSON.", fix: "Look for a comma, a quote or a bracket that is missing or too much, here or in the line above." }
+    }
+    let .Object { keys, values } = read else { fail Mistake { line: 1, problem: "This is no JSON object.", fix: "Put the settings in braces, such as { \"log\": true }." } }
+    let settings: Vec<Setting> = []
+    for i in 0..keys.len() {
+        // This one is for the user's editor.
+        if keys[i] == "$$schema" { continue }
+        settings.push(Setting { name: keys[i].clone(), value: std.json.encode(values[i]), line: line_at(text, text.find(std.json.encode(keys[i])) ?? 0) })
+    }
+    settings
+}
+
+priv fn line_at(text: str, at: u64) -> u64 {
+    let line: u64 = 1
+    for i in 0..std.num.min(at, text.len()) { if text.byte(i) == '\n' { line += 1 } }
+    line
+}

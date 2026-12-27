@@ -1,0 +1,264 @@
+namespace purgatory
+
+/// A project below `home` with these files, or one of each fate, and a sandbox of it.
+priv fn put_sandbox(home: str, names: Vec<str> = ["same", "edited", "gone", "old/gone", "old/deep/gone", ".git/config", ".env"]) -> Sandbox
+    needs { Machine } fails { std.sys.IoError, std.NotFound, Error }
+{
+    for name in names { put_file("$home/work/$name", "original\n")? }
+    create_sandbox("$home/work", home)?
+}
+
+/// One line per change, such as `A new/file`.
+priv fn listed(changes: Vec<Change>) -> Vec<str> { ["${change.letter()} ${change.path}" for change in changes] }
+
+test "a review tells added, modified and deleted entries apart, also when one becomes another kind" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["same", "edited", "gone", "old/gone", "old/deep/gone", "file", "link", "folder/deep/x"])?
+        assert review_sandbox(box)?.changes.is_empty()
+        run_script(box, home, "echo x > edited; rm -r gone old; mkdir -p new/empty; echo x > new/file; ln -s /etc new/link; touch same", [])?
+        run_script(box, home, "rm -r file link folder; mkdir file; echo x > file/new; ln -s same link; ln -s /etc folder", [])?
+        let review = review_sandbox(box)?
+        assert listed(review.changes) == [
+            "M edited", "M file", "A file/new", "M folder", "D folder/deep", "D folder/deep/x", "D gone", "M link", "A new", "A new/empty",
+            "A new/file", "A new/link", "D old", "D old/deep", "D old/deep/gone", "D old/gone",
+        ]
+        assert review.conflicts.is_empty() && review.left_out.is_empty()
+    }
+}
+
+test "a review finds changes that a command tries to hide" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/.gitignore", "ignored/\n")?
+        for (name, text) in [("one/file", "111"), ("two/file", "222")] { put_file("$home/work/$name", text)? }
+        run_program(["/usr/bin/touch", "-r", "$home/work/one/file", "$home/work/two/file"])?
+        let box = put_sandbox(home, ["mapped", "forged", "mode", "ignored/hook"])?
+        // The same size and times as before, and a write through a memory map.
+        let hide = """
+            touch -r forged "$$TMPDIR/times"
+            printf 'disguise\\n' > forged
+            touch -r "$$TMPDIR/times" forged
+            /usr/bin/perl -e 'open(my $$f, "+<:mmap", "mapped"); print $$f "disguise\\n"'
+            chmod +x mode
+            printf 'disguise\\n' > ignored/hook
+            mv one x; mv two one; mv x two
+            """
+        run_script(box, home, hide, [])?
+        assert std.sys.Fs.lstat("${box.project()}/forged")?.modified.ns / 1_000_000_000
+            == std.sys.Fs.lstat("$home/work/forged")?.modified.ns / 1_000_000_000
+        assert listed(review_sandbox(box)?.changes) == ["M forged", "M ignored/hook", "M mapped", "M mode", "M one/file", "M two/file"]
+    }
+}
+
+test "a review follows folders that were moved as a whole" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["src/a", "src/deep/b", "one/deep/file", "two/deep/more", "mine/deep/file", "new/deep/more"] {
+            put_file("$home/work/$name", "original\n")?
+        }
+        put_file("$home/work/two/deep/file", "replaced\n")?
+        // Unpacked files often have the same time, in whole seconds.
+        for name in ["one/deep/file", "two/deep/file"] { run_program(["/usr/bin/touch", "-t", "198510260815.00", "$home/work/$name"])? }
+        let box = create_sandbox("$home/work", home)?
+        run_script(box, home, "mv src lib; rm -r one; mv two one", [])?
+        let review = review_sandbox(box)?
+        assert listed(review.changes) == [
+            "A lib", "A lib/a", "A lib/deep", "A lib/deep/b", "M one/deep/file", "A one/deep/more", "D src", "D src/a", "D src/deep",
+            "D src/deep/b", "D two", "D two/deep", "D two/deep/file", "D two/deep/more",
+        ]
+        assert review.conflicts.is_empty()
+
+        // The user does the same, and must not lose what only the new folder holds.
+        run_script(box, home, "echo x > mine/deep/added; echo x > mine/deep/file", [])?
+        run_program(["/bin/rm", "-r", "$home/work/mine"])?
+        std.sys.Fs.rename("$home/work/new", "$home/work/mine")?
+        let both = review_sandbox(box)?
+        assert both.conflicts == ["mine/deep/file", "mine/deep/more", "new"]
+    }
+}
+
+test "another project in place of the original is a conflict" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/backup/only-there", "original\n")?
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo x > new", [])?
+        std.sys.Fs.rename("$home/work", "$home/elsewhere")?
+        std.sys.Fs.rename("$home/backup", "$home/work")?
+        assert review_sandbox(box)?.conflicts.contains("only-there")
+    }
+}
+
+test "git's data, env files and sockets are left out" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["one", "two"] { put_file("$home/work/$name/.git/config", name)? }
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo x > .git/config; echo x > .git/new; echo x > .ENV; mkdir -p sub/.GIT; echo x > sub/.GIT/config; mkfifo pipe", [])?
+        run_script(box, home, "mv one x; mv two one; mv x two", [])?
+        let review = review_sandbox(box)?
+        assert listed(review.changes) == ["A sub"]
+        assert review.left_out == [".ENV", ".git", "one/.git", "pipe", "sub/.GIT", "two/.git"]
+        assert review.conflicts.is_empty()
+    }
+}
+
+test "a review never loses what it can't look at" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/work/listed/file", "original\n")?
+        // Whatever the umask of the user is.
+        set_mode("$home/work/listed", 0o755)?
+        let box = put_sandbox(home, ["open/file"])?
+        run_script(box, home, "chmod 400 listed; mkdir new; echo made > new/file; chmod 644 new", [])?
+        let found: Vec<str> = try { listed(review_sandbox(box)?.changes) } catch { std.sys.IoError { path, .. } => [path] }
+        assert found.len() == 1 && found[0].starts_with("${box.project()}/")
+        run_script(box, home, "chmod 755 listed new", [])?
+        assert listed(review_sandbox(box)?.changes) == ["A new", "A new/file"]
+        // Only Linux allows a name that isn't UTF-8.
+        if !is_linux() { return }
+        run_script(box, home, "echo x > \"open/$$(printf 'a\\377')\"", [])?
+        assert review_sandbox(box)?.left_out == ["open/a\u{fffd}"]
+    }
+}
+
+test "what comes and goes in the original is no conflict" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        run_script(box, home, "echo command > edited; echo command > old/new; echo command > new; rm gone; mv old/deep deep", [])?
+        // Finder's notes, a temporary file, and editors that write the same content again.
+        let meanwhile = """
+            cd "$$1"; touch .DS_Store old/.DS_Store temporary old/temporary; rm temporary old/temporary
+            cp edited copy; mv copy edited; cp gone copy; mv copy gone; cp -R old copy; rm -r old; mv copy old
+            """
+        assert run_program(["/bin/sh", "-c", meanwhile, "sh", "$home/work"])?.status == .Code(0)
+        let review = review_sandbox(box)?
+        assert review.conflicts.is_empty()
+        assert listed(review.changes) == [
+            "A deep", "A deep/gone", "M edited", "D gone", "A new", "D old/deep", "D old/deep/gone", "A old/new",
+        ]
+        accept_sandbox(box, home)?
+        assert std.sys.Fs.read_text("$home/work/old/new")? == "command\n"
+    }
+}
+
+test "a folder that the user replaced isn't deleted with what it holds now" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/elsewhere/gone", "older\n")?
+        let box = put_sandbox(home)?
+        run_script(box, home, "rm -r old", [])?
+        std.sys.Fs.remove_tree("$home/work/old")?
+        std.sys.Fs.rename("$home/elsewhere", "$home/work/old")?
+        assert review_sandbox(box)?.conflicts == ["old/gone"]
+    }
+}
+
+test "changes in the original are conflicts, not the command's changes" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        for name in ["edited", "removed", "both", "shared/file", "deleted/file"] {
+            put_file("$home/work/$name", "original\n")?
+        }
+        put_file("$home/elsewhere/old/file", "original\n")?
+        let box = create_sandbox("$home/work", home)?
+        run_script(box, home, "echo command > both; echo command > shared/added; rm -r deleted", [])?
+        put_file("$home/work/edited", "user\n")?
+        put_file("$home/work/both", "user\n")?
+        put_file("$home/work/new", "user\n")?
+        put_file("$home/work/shared/new", "user\n")?
+        run_program(["/bin/sh", "-c", "echo user > \"$$1\"", "sh", "$home/work/deleted/file"])?
+        std.sys.Fs.remove("$home/work/removed")?
+        std.sys.Fs.rename("$home/elsewhere/old", "$home/work/moved")?
+        let review = review_sandbox(box)?
+        assert review.conflicts == ["both", "deleted/file", "edited", "moved", "new", "removed", "shared/new"]
+        assert listed(review.changes) == ["M both", "D deleted", "A shared/added"]
+    }
+}
+
+test "work in a folder that the user took away is no secret" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["moved", "file", "node_modules/lib", "quiet"] { put_file("$work/$name/deep/a", "original\n")?; put_file("$work/$name/b", "original\n")? }
+        put_file("$work/quiet/nested/.git/config", "original\n")?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "for name in moved file node_modules/lib; do echo command > $$name/deep/a; echo command > $$name/deep/new; done", [])?
+        shell_in(work, "mv moved file quiet node_modules/lib ..; echo mine > file")?
+        let review = review_sandbox(box)?
+        assert listed(review.changes) == [
+            "A file/deep", "A file/deep/a", "A file/deep/new", "A moved/deep", "A moved/deep/a", "A moved/deep/new",
+            "A node_modules/lib/deep", "A node_modules/lib/deep/a", "A node_modules/lib/deep/new",
+        ]
+        // Of what no command touched, only the folder itself is one.
+        for path in ["file", "moved", "node_modules/lib", "quiet"] { assert review.conflicts.contains(path) && !review.conflicts.contains("$path/b") }
+        assert review.left_out.is_empty() && review.clashes.contains("moved/deep/new") && !review.clashes.contains("quiet")
+        // One file of it alone has no folder to go to.
+        for path in ["moved/deep/new", "file/deep/new"] { assert is_refused(box, home, [path.clone()])? }
+    }
+}
+
+test "a folder that a command deleted stays when the user gave it another mode" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["private/a", "busy/a", "same/a"])?
+        run_script(box, home, "rm -r private busy same", [])?
+        shell_in("$home/work", "chmod 700 private; echo x > busy/temporary; rm busy/temporary; chmod 700 same; chmod 755 same")?
+        assert review_sandbox(box)?.conflicts == ["private"]
+    }
+}
+
+test "a folder above dependencies keeps its mode" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$home/work"
+        for name in ["mine/node_modules/x", "theirs/node_modules/x"] { put_file("$work/$name", "original\n")? }
+        run_program(["/bin/chmod", "755", "$work/mine", "$work/theirs"])?
+        let box = create_sandbox(work, home)?
+        run_script(box, home, "chmod 700 theirs", [])?
+        run_program(["/bin/chmod", "700", "$work/mine"])?
+        let review = review_sandbox(box)?
+        assert listed(review.changes) == ["M theirs"] && review.conflicts.is_empty()
+    }
+}
+
+test "a folder read at once tells the same as one call per entry" {
+    provide { Machine } {
+        let (temp, folder) = temp_folder()?
+        defer temp.close_quiet()
+        assert entries_of(folder)?.is_empty()
+        for name in ["empty", "grün 😀", "deep/inside"] { put_file("$folder/$name", if name == "empty" { "" } else { "text" })? }
+        run_program(["/bin/sh", "-c", "cd \"$$1\"; ln -s nowhere link; mkfifo pipe; chmod 640 empty; touch -t 196001010000.01 empty", "sh", folder.clone()])?
+        // More than one call answers.
+        for i in 0..1500 { std.sys.write_text("$folder/a file with a rather long name $i", "x")? }
+
+        let entries = entries_of(folder)?
+        assert entries.len() == std.sys.Fs.list(folder)?.len()
+        for entry in std.sys.Fs.list(folder)? {
+            let one = std.sys.Fs.lstat("$folder/${entry.name}")?
+            let same = entries.get_cloned(entry.name) ?? fail std.NotFound {}
+            assert same.kind == one.kind && same.inode == one.inode && same.mode & 4095 == one.mode & 4095
+            assert same.modified == one.modified && same.changed == one.changed
+            assert !(one.kind is .File) || same.len == one.len
+        }
+    }
+}
+
+test "a path in an error is the one that the user knows" {
+    assert system_trouble(.Denied, "/.nofollow/work/.nofollow/new").problem.starts_with("/work/.nofollow/new: ")
+    assert system_trouble(.NotPermitted, "/.nofollow/my work").fix.ends_with("'/my work'")
+}

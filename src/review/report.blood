@@ -1,0 +1,182 @@
+namespace purgatory
+
+/// The list of everything that `accept` would copy, followed by what it wouldn't.
+priv fn summary(box: Sandbox, review: Review, ink: Ink = Ink {}) -> str {
+    let has_files = !(review.changes.is_empty() && review.conflicts.is_empty() && review.in_the_way.is_empty() && review.left_out.is_empty())
+    let text = if has_files { "${ink.paint(STRONG, "Changes in sandbox ${box.id}:")}\n" } else { "No ${if review.history.is_empty() { "changes" } else { "changed files" }} in sandbox ${box.id}.\n" }
+    for change in review.changes { text.push("  ${ink.paint(change.ansi_color(), change.letter())} ${named(change.path)}${ink.paint(QUIET, detail(change))}\n") }
+    push_paths(mut text, ink, "Never copied back:", review.left_out)
+    push_paths(mut text, ink, "Changed on both sides in ways that don't fit together, so accept will refuse:", review.clashes)
+    push_paths(mut text, ink, "Changed in the original since the copy, so accept needs --merge:", review.needs_merge())
+    push_paths(mut text, ink, "Only in the original, where the copy has no folder for them any more, so accept will refuse:", review.in_the_way)
+    push_commits(mut text, ink, "Commits whose changes accept brings, but not the commits:", review.history.taken(), review.shown_paths())
+    push_commits(mut text, ink, "Commits that accept leaves in the sandbox:", review.history.left_behind(), Set.new())
+    if review.history.is_unknown { text.push("The git history can't be read, so there may be commits that accept leaves in the sandbox.\n") }
+    text
+}
+
+/// `git log` in the sandbox has all of them. Those with hidden files are always listed.
+const MOST_LISTED_COMMITS: u64 = 20
+
+/// With the files of the commits that aren't among the `shown` ones. Nobody would see them otherwise.
+priv fn push_commits(mut text: str, ink: Ink, title: str, commits: Vec<Commit>, shown: Set<str>) {
+    if commits.is_empty() { return }
+    text.push("${ink.paint(STRONG, title)}\n")
+    let more: u64 = 0
+    for i in 0..commits.len() {
+        let hidden = commits[i].hidden_files(shown)
+        if i >= MOST_LISTED_COMMITS && hidden.is_empty() {
+            more += 1
+            continue
+        }
+        let Commit { hash, place, subject, .. } = commits[i]
+        text.push("  ${ink.paint(QUIET, hash[0..std.num.min(hash.len(), 9)].clone())} ${if place.is_empty() { "" } else { "${shown_path(place)}: " }}${shown_path(subject)}\n")
+        if !hidden.is_empty() { text.push("    also holds ${std.text.join([named(path) for path in hidden], ", ")}, which the changes above don't show\n") }
+    }
+    if more > 0 { text.push("  and $more more\n") }
+}
+
+/// The conflicts that `accept --merge` can take.
+priv fn Review.needs_merge(review: Review) -> Vec<str> { [path.clone() for path in review.conflicts if !review.clashes.contains(path)] }
+
+/// The review for other programs, as `purgatory diff --json` prints it. They need the paths as they are, and not `named`.
+@derive(std.Json)
+priv struct ReviewReport {
+    sandbox: str
+    /// For `purgatory accept --digest`.
+    digest: str
+    changes: Vec<ChangeReport>
+    needs_merge: Vec<str>
+    /// What `accept` refuses, also with `--merge`.
+    refused: Vec<str>
+    left_out: Vec<str>
+    /// Only in the sandbox.
+    commits: Vec<CommitReport>
+    /// Only there when there may be others.
+    @std.Json(omit_empty)
+    history_unknown: Option<bool> = .None
+    /// Only there when a process outlived its command, and can still change the copy.
+    @std.Json(omit_empty)
+    leftovers: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct CommitReport {
+    hash: str
+    subject: str
+    files: Vec<str>
+    /// The branch, tag or stash where accept leaves it. Without one, accept brings its changes.
+    @std.Json(omit_empty)
+    left_in: str
+}
+
+@derive(std.Json)
+priv struct ChangeReport {
+    path: str
+    change: str
+    kind: str
+    @std.Json(omit_empty)
+    note: str
+    @std.Json(omit_empty)
+    patch: str = ""
+    /// Only there when a patch can't hold the change, or when it no longer fits in the report.
+    @std.Json(omit_empty)
+    not_shown: Option<bool> = .None
+}
+
+/// How long all patches of a report are together. Whoever reads it holds it in memory, and commands choose how much
+/// there is.
+const LONGEST_PATCHES: u64 = 16_777_216
+
+priv fn review_report(box: Sandbox, review: Review, with_patches: bool, was_running: bool = false) -> ReviewReport needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let refused = review.clashes.clone()
+    refused.append_cloned(review.in_the_way)
+    let changes: Vec<ChangeReport> = []
+    let room = LONGEST_PATCHES
+    for change in review.changes {
+        let report = ChangeReport { path: change.path.clone(), change: change.word(), kind: change.kind(), note: note_of(change) }
+        if with_patches {
+            let bytes = patch_of(box, change)?
+            // As text it can be longer: a byte that isn't UTF-8 becomes three.
+            let patch = if bytes.len() > room { "" } else { std.text.from_utf8_lossy(bytes) }
+            if bytes.view_of().starts_with(NOT_IN_PATCH) || bytes.len() > room || patch.len() > room {
+                report.not_shown = .Some(true)
+                let target = box.new_target(change)?
+                if !target.is_empty() { report.note = "${report.note}, to ${named(target)}" }
+            } else {
+                room -= patch.len()
+                report.patch = patch
+            }
+        }
+        changes.push(report)
+    }
+    ReviewReport {
+        sandbox: box.id.clone(), digest: box.digest_now(review, was_running), changes, needs_merge: review.needs_merge(), refused, left_out: review.left_out.clone(),
+        commits: [CommitReport { hash: commit.hash.clone(), subject: commit.subject.clone(), files: commit.files.clone(), left_in: commit.place.clone() } for commit in review.history.commits],
+        history_unknown: if review.history.is_unknown { .Some(true) } else { .None },
+    }
+}
+
+priv fn Change.ansi_color(change: Change) -> str { match change.letter() { "A" => GOOD, "D" => BAD, _ => ACCENT } }
+
+priv fn Change.word(change: Change) -> str { match change.letter() { "A" => "added", "D" => "deleted", _ => "changed" } }
+
+/// What it is now, or what it was before it was deleted.
+priv fn Change.kind(change: Change) -> str {
+    let entry = change.after ?? change.before ?? return "file"
+    match entry.kind { .Dir => "folder", .Symlink => "link", _ => "file" }
+}
+
+priv fn push_paths(mut text: str, ink: Ink, title: str, paths: Vec<str>) {
+    if paths.is_empty() { return }
+    text.push("${ink.paint(WARNING, title)}\n")
+    for path in paths { text.push("  ${named(path)}\n") }
+}
+
+priv fn detail(change: Change) -> str {
+    let note = note_of(change)
+    if note.is_empty() { "" } else { " ($note)" }
+}
+
+const OTHERS_WRITE: u16 = 2
+
+/// What the letter doesn't tell. The patch may not hold the content, and the dashboard shows no modes.
+priv fn note_of(change: Change) -> str {
+    match (change.before, change.after) {
+        (.Some(before), .Some(after)) if before.kind is .File && after.kind is .File && !has_same_mode(before, after) =>
+            "mode ${permissions(before)} to ${permissions(after)}",
+        (.Some(before), .Some(after)) if before.kind is .Dir && after.kind is .Dir => "folder, mode ${permissions(before)} to ${permissions(after)}",
+        (.Some(before), .Some(after)) if before.kind is .File && after.kind is .File => "",
+        (before, .Some(after)) => {
+            let parts: Vec<str> = []
+            if before is .Some(was) && was.kind != after.kind { parts.push("was a ${kind_name(was)}, now a ${kind_name(after)}") } else if !(after.kind is .File) { parts.push(kind_name(after)) }
+            if !(after.kind is .Symlink) && (after.mode & OTHERS_WRITE != 0 || is_program(after)) { parts.push("mode ${permissions(after)}") }
+            std.text.join(parts, ", ")
+        }
+        (.Some(before), .None) if !(before.kind is .File) => kind_name(before),
+        _ => "",
+    }
+}
+
+/// Whether anybody can start this file.
+priv fn is_program(entry: std.sys.Stat) -> bool { entry.kind is .File && entry.mode & 0o111 != 0 }
+
+priv fn permissions(entry: std.sys.Stat) -> str {
+    "${entry.mode / 64 % 8}${entry.mode / 8 % 8}${entry.mode % 8}"
+}
+
+/// A patch in the colors that git uses. It has to be `visible` already.
+priv fn colored(patch: str, ink: Ink) -> str {
+    if !ink.is_on { return patch.clone() }
+    let text = ""
+    // Only above the first lines of a file, `---` and `+++` are its names.
+    let is_above = true
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") { is_above = true } else if line.starts_with("@@") { is_above = false }
+        let color = if line.starts_with("diff --git ") || (is_above && (line.starts_with("--- ") || line.starts_with("+++ "))) { STRONG } else if line.starts_with("@@") { ACCENT } else if line.starts_with("+") {
+            GOOD
+        } else if line.starts_with("-") { BAD } else { "" }
+        text.push("${ink.paint(color, line)}\n")
+    }
+    text
+}

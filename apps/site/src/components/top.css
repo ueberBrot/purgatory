@@ -1,0 +1,45 @@
+.top {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s5);
+  min-height: var(--top);
+  padding: var(--s4) var(--gutter);
+}
+.top nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s5);
+  margin-left: var(--s5);
+  font-size: var(--size-code);
+}
+@media (width < 48rem) {
+  .top {
+    column-gap: var(--s3);
+  }
+  .top nav {
+    column-gap: var(--s4);
+    margin-left: auto;
+    font-size: var(--size-small);
+  }
+  .top .wide {
+    display: none;
+  }
+  .top .brand {
+    gap: 0.45rem;
+  }
+  .top .mark {
+    width: 1.9rem;
+    height: 1.9rem;
+  }
+  .top .name {
+    height: 1.2rem;
+  }
+}
+@media (width < 24.375rem) {
+  .top nav a:last-child {
+    display: none;
+  }
+}

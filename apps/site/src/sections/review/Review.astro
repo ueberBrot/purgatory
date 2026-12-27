@@ -1,0 +1,101 @@
+---
+import { docs } from "../../links.ts";
+import { diffs, files } from "../../webshop.ts";
+import Copy from "./Copy.astro";
+import Diff from "./Diff.astro";
+import { first } from "./spots.ts";
+
+import "./review.css";
+---
+
+<section class="part" id="review">
+  <h2>Pick the changes to keep</h2>
+  <p>
+    Each roof here is a changed file. Click a file to see what changed in it,
+    and clear its box to leave it out. The command under the list always matches
+    your choice.
+  </p>
+  <div class="view">
+    <Copy />
+  </div>
+  <div class="bench">
+    <div class="pick">
+      <table class="changes">
+        <caption class="sr">Changed files</caption>
+        <thead>
+          <tr>
+            <th scope="col">Keep</th>
+            <th scope="col">File</th>
+            <th scope="col">Added</th>
+            <th scope="col">Removed</th>
+          </tr>
+        </thead>
+        <tbody>
+          {files.map(({ added, id, kind, path, removed }) => (
+            <tr class="choice">
+              <td>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked
+                    data-keep={path}
+                    data-roof-of={id}
+                  />
+                  <span class="sr">Keep {path}</span>
+                </label>
+              </td>
+              <th scope="row">
+                <button
+                  type="button"
+                  data-file-button={id}
+                  aria-current={id === first ? "true" : "false"}
+                >
+                  <span class={`kind ${kind}`}>{kind}</span>
+                  <span>{path}</span>
+                </button>
+              </th>
+              <td class="added">{added > 0 && <span>{added}</span>}</td>
+              <td class="removed">
+                {removed > 0 && <span>{removed}</span>}
+                {id === "logo" && <span class="binary">binary</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div class="command">
+        <code aria-live="polite">purgatory accept</code>
+        <small>Accepts all changes and deletes the copy.</small>
+      </div>
+    </div>
+    <div class="diffs turns">
+      {files.map(({ id, path }) => (
+        <div
+          class="diff"
+          data-about={id}
+          hidden={id !== first}
+          tabindex="0"
+          role="region"
+          aria-label={`Changes in ${path}`}
+        >
+          <Diff text={diffs[id]} />
+        </div>
+      ))}
+    </div>
+  </div>
+  <p class="more">
+    Git works in the sandbox, so an agent can commit as it goes.{" "}
+    <code>purgatory accept --branch NAME</code> puts those commits on a branch
+    and leaves your files as they are.
+  </p>
+  <p>
+    If you edited the same files in the meantime,{" "}
+    <code>purgatory accept --merge</code> merges both sides line by line. If
+    both changed the same line, it copies nothing. <code>purgatory ui</code>{" "}
+    shows all sandboxes in your terminal, with their changes and logs.{" "}
+    <a href={`${docs("review")}#dashboard`}>See the dashboard</a>
+  </p>
+</section>
+<script>
+  import "./review.ts";
+</script>

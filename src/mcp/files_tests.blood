@@ -1,0 +1,118 @@
+namespace purgatory
+
+/// What the client's model reads after this work on a file.
+priv fn file_answer(box: Sandbox, home: str, path: str, work: FileWork) -> str needs { Machine } fails { Error, std.sys.IoError } {
+    work_on_file(box, home, path, work) catch {
+        Unfulfilled { reason } => reason,
+        _ => ?,
+    }
+}
+
+const ALL: FileWork = FileWork.Read { first: 1, most: .None }
+
+test "a client reads, writes and edits files in the copy, and never the user's own" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a", "run.sh"])?
+        shell_in(box.project(), "chmod +x run.sh; ln -s a near; printf 'a\\377b' > bytes; mkfifo pipe; mkdir folder")?
+
+        assert file_answer(box, home, "a", ALL)? == "original\n"
+        assert file_answer(box, home, "deep/er/new 'file'", .Write("one\ntwo\n"))?.starts_with("Wrote")
+        assert file_answer(box, home, "deep/er/new 'file'", ALL)? == "one\ntwo\n"
+        assert file_answer(box, home, "run.sh", .Edit { old: "original", new: "echo $$HOME" })?.starts_with("Edited")
+        assert shell_in(box.project(), "cat run.sh; test -x run.sh && echo runs")? == "echo $$HOME\nruns\n"
+        // A model often knows a file by its place in the real project.
+        assert file_answer(box, home, "$home/work/a", .Write("changed\n"))? == "Wrote a in the sandbox."
+        assert file_answer(box, home, "near", ALL)? == "changed\n" && std.sys.Fs.read_text("$home/work/a")? == "original\n"
+        assert file_answer(box, home, "empty", .Write(""))?.starts_with("Wrote") && file_answer(box, home, "empty", ALL)?.contains("is empty")
+
+        for (path, reason) in [("none", "There is no file none"), ("folder", "is a folder"), ("pipe", "no ordinary file"), ("bytes", "isn't text")] {
+            assert file_answer(box, home, path, ALL)?.contains(reason)
+        }
+        for path in ["folder", "pipe", "a/below"] { assert file_answer(box, home, path, .Write("x"))?.contains("couldn't write") }
+    }
+}
+
+test "a name that ends in a line break stands for its own file" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a", "a\n", "dir\n/b", "dir/b"])?
+        for path in ["a\n", "dir\n/b"] { put_file("${box.project()}/$path", "odd\n")? }
+        std.sys.Fs.symlink("a\n", "${box.project()}/link")?
+        for path in ["a\n", "dir\n/b", "link"] { assert file_answer(box, home, path, ALL)? == "odd\n" }
+        assert file_answer(box, home, "a", ALL)? == "original\n" && file_answer(box, home, "none\n", ALL)?.contains("There is no file")
+        assert file_answer(box, home, "new\n/file", .Write("x"))?.starts_with("Wrote") && std.sys.Fs.exists("${box.project()}/new\n/file")?
+    }
+}
+
+test "no file outside of the copy is read or written, not even through a link" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$home/own/secret", "secret\n")?
+        let box = put_sandbox(home, ["a"])?
+        shell_in(box.project(), "ln -s \"$home/own/secret\" file; ln -s \"$home/own\" folder; ln -s \"$home/work/a\" original; ln -s ../home/login login")?
+        put_file("${box.home()}/login", "token\n")?
+
+        for path in ["file", "folder/secret", "original", "login"] {
+            assert file_answer(box, home, path, ALL)?.contains("leads out of the project") || file_answer(box, home, path, ALL)?.contains("There is no file")
+            assert file_answer(box, home, path, .Edit { old: "secret", new: "gone" })?.contains(path)
+        }
+        for path in ["file", "folder/secret", "folder/new", "original"] { assert file_answer(box, home, path, .Write("gone"))?.contains("couldn't write") }
+        for path in ["../home/login", "/etc/hosts", "$home/own/secret", "..", ".", ""] {
+            assert file_answer(box, home, path, ALL)?.contains("no file in the project") && file_answer(box, home, path, .Write("gone"))?.contains("no file in the project")
+        }
+        assert std.sys.Fs.read_text("$home/own/secret")? == "secret\n" && std.sys.Fs.read_text("$home/work/a")? == "original\n"
+        assert !std.sys.Fs.exists("$home/own/new")? && std.sys.Fs.read_text("${box.home()}/login")? == "token\n"
+    }
+}
+
+/// The text after an edit, or why there was none.
+priv fn after_edit(text: str, old: str, new: str) -> str { edited(text, Replacement { place: "a", old: old.clone(), new: new.clone() }) catch { Unfulfilled { reason } => reason } }
+
+test "an edit needs exactly one place" {
+    assert after_edit("one two three", "two", "2") == "one 2 three"
+    assert after_edit("one two", " two", "") == "one"
+    assert after_edit("ü", "ü", "ue") == "ue"
+    assert after_edit("one", "two", "2").contains("isn't in a")
+    assert after_edit("one one", "one", "1").contains("more than once")
+    assert after_edit("aaa", "aa", "b").contains("more than once")
+    assert after_edit("one", "", "1").contains("is empty") && after_edit("one", "one", "one").contains("are the same")
+}
+
+test "a long file comes in portions that say how to read on" {
+    assert portion("1\n2\n3\n4", 2, .Some(2)) == "2\n3\n[Lines 2 to 3 of 4. To read on, set from_line to 4.]"
+    assert portion("1\n2\n3\n4", 4, .None) == "4" && portion("1\n", 0, .Some(0)) == "1\n"
+    assert portion("1\n", 2, .None).contains("only 1 line")
+    let wide = "${std.text.repeat("x", LONGEST_OUTPUT + 1)}\nshort"
+    assert portion(wide, 1, .None).contains("[Line 1 of 2 goes on") && portion(wide, 2, .None) == "short"
+}
+
+/// With one copy of the file for each of its lines, this would end the test.
+@budget(max_heap_allocs: 100)
+priv fn cheap_portion(text: str, first: u64) -> str { portion(text, first, .None) }
+
+test "a file of many short lines is read without a copy for each of them" {
+    let lines = std.text.repeat("\n", 50_000)
+    assert cheap_portion(lines, 50_000) == "\n"
+    assert cheap_portion(lines, 1).ends_with("[Lines 1 to $LONGEST_OUTPUT of 50000. To read on, set from_line to ${LONGEST_OUTPUT + 1}.]")
+}
+
+test "the portions of a file are the whole file" {
+    verify.property(seed: 20_276, trials: 300) { mut t =>
+        let pieces = ["\n", "a", "ü", "\r\n", "[Lines"]
+        let text = std.text.join([pieces[t.pick(5)].clone() for _ in t.vec(30, { mut t => t.draw<u8>() })], "")
+        let most = t.pick(4) + 1
+        let read = ""
+        let from: u64 = 1
+        while from <= line_count(text) && !text.is_empty() {
+            let part = portion(text, from, .Some(most))
+            let more = "[Lines $from to ${from + most - 1} of ${line_count(text)}. To read on, set from_line to ${from + most}.]"
+            read.push(if part.ends_with(more) { part[0..part.len() - more.len()].clone() } else { part.clone() })
+            from += most
+        }
+        read == text
+    }
+}

@@ -1,0 +1,45 @@
+#network {
+  display: grid;
+  grid-template-columns: minmax(0, 30rem) minmax(0, 34rem);
+  justify-content: space-between;
+  gap: var(--gap-columns);
+  align-items: center;
+}
+#network p code {
+  white-space: nowrap;
+}
+#network .code {
+  margin-top: var(--s5);
+}
+.pull {
+  position: relative;
+}
+.lift {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+  margin-top: var(--s4);
+}
+.lift .stone {
+  min-width: 10.5rem;
+}
+.lift p {
+  font-size: var(--size-code);
+}
+.part .lift .state {
+  color: var(--red-text);
+}
+.part .lift .state.open {
+  color: var(--add);
+}
+@media (width < 60rem) {
+  #network {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pull {
+    max-width: 34rem;
+  }
+}

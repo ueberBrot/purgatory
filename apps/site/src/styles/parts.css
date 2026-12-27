@@ -1,0 +1,34 @@
+/* a link in a row of links: the line under it shows on hover, and under the chosen one */
+.ruled {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  color: var(--bone-dim);
+  text-decoration: underline 1px transparent;
+  text-underline-offset: 0.45em;
+  transition:
+    color var(--fast) ease,
+    text-decoration-color var(--fast) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ruled:hover {
+    color: var(--bone);
+    text-decoration-color: var(--stamp);
+  }
+}
+
+.brand {
+  text-decoration: none;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: var(--tap);
+}
+.brand .mark {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.brand .name {
+  height: 1.5rem;
+  width: auto;
+}

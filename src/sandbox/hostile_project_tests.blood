@@ -1,0 +1,96 @@
+namespace purgatory
+
+// Whoever made a project can have made its `.git`, too: the settings, the hooks, the links and the history.
+
+test "a project can't name any place of the user as a part of its repository" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$at/home")?
+        for (name, setup) in [
+            ("env", "ln -s ../.env state/rr-cache"),
+            ("env-as-folder", "ln -s ../.env state/info"),
+            ("device", "ln -s /dev/zero state/lfs"),
+            ("above", "ln -s ../.. state/lfs"),
+            ("pipe", "mkfifo ../pipe; ln -s ../../pipe state/lfs"),
+            ("worktree", "mv state/worktrees/x state/worktrees/y; mv state/worktrees/y/* .; ln -s ../.. state/worktrees/x"),
+            ("repository", "mv state/* .; echo 'gitdir: worktrees/x' > .git; ln -s .env info"),
+        ] {
+            let project = "$at/$name"
+            for (path, text) in [
+                (".git", "gitdir: state/worktrees/x"), (".env", "KEY=secret"), ("state/HEAD", "ref: refs/heads/main"), ("state/config", ""), ("state/objects/info/packs", ""),
+                ("state/refs/heads/x", ""), ("state/worktrees/x/HEAD", "ref: refs/heads/x"), ("state/worktrees/x/commondir", "../.."),
+            ] { put_file("$project/$path", text)? }
+            shell_in(project, setup)?
+            assert "$name ${refusal(project, "$at/home")? is .Some(.HistoryElsewhere(_))}" == "$name true"
+        }
+    }
+}
+
+test "the settings and hooks of a project run nothing outside of the sandbox" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let work = "$at/work"
+        let box = put_history(at)?
+        put_file("$at/private", "secret\n")?
+        put_file("$work/.git/run", "#!/bin/sh\necho ran >> '$at/ran'\n")?
+        set_mode("$work/.git/run", 0o755)?
+        shell_in(work, "ln -s ../run .git/hooks/reference-transaction; run=\"$$PWD/.git/run\"; git config core.sshCommand \"$$run\"; git config protocol.ext.allow always; git config url.\"ext::$$run \".insteadOf \"$$(cd ../home; pwd -P)/\"; git config core.excludesFile '$at/private'; git config core.fsmonitor \"$$run\"")?
+        assert projects_git_setting(work, "core.sshCommand")? == .Some("$work/.git/run") && projects_git_setting(work, "core.pager")?.is_none()
+        assert users_git_setting(work, "core.sshCommand")?.is_none() && users_git_setting(work, "core.excludesFile", "path")? != .Some("$at/private")
+        assert !global_ignores(work)?.contains("secret")
+
+        shell_in(box.project(), "echo 2 > b")?
+        assert branch_refusal(box, "$at/home", "feat")?.contains("transport 'ext' not allowed") && !std.sys.Fs.exists("$at/ran")?
+        shell_in(work, "git config --remove-section url.\"ext::$$PWD/.git/run \"")?
+        accept_into_branch(box, "$at/home", "feat")?
+        assert !std.sys.Fs.exists("$at/ran")? && shell_in(work, "git show feat:b")? == "2\n"
+    }
+}
+
+test "git's own files can't lead Purgatory out of the copy" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        put_file("$at/outside", "1111111111111111111111111111111111111111")?
+        for name in ["../outside", "refs/heads/../../../outside", "/$at/outside"] {
+            put_file("$at/git/HEAD", "ref: $name\n")?
+            assert commits_in("$at/git")?.is_none()
+        }
+        put_file("$at/git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.Fs.make_dir_all("$at/git/refs/heads")?
+        std.sys.Fs.symlink("$at/outside", "$at/git/refs/heads/main")?
+        assert commits_in("$at/git")? == .Some("")
+
+        // Git reads the link that an old git makes.
+        put_history(at)?
+        shell_in("$at/work", "mv .git/HEAD ..; ln -s refs/heads/main .git/HEAD")?
+        let box = create_sandbox("$at/work", "$at/home")?
+        shell_in(box.project(), "echo 2 > b; git add b; git commit -qm two")?
+        assert new_commits(box, "$at/home")? == [": two"]
+    }
+}
+
+test "a commit that git was told to hide doesn't get into a branch later" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let home = "$at/home"
+        let box = put_history(at)?
+        // With the last file, the second commit seems to have nothing below it.
+        shell_in(box.project(), "echo evil > evil; git add evil; git commit -qm evil; mv evil ../home; echo 2 > b; git add -A; git commit -qm two; git switch -qc side; git commit -q --allow-empty -m side; git switch -q main; git rev-parse HEAD > .git/shallow")?
+        assert new_commits(box, home)? == [": two", "side: side"]
+        accept_sandbox(box, home)?
+        let kept = find_sandbox(home, "$at/work", .None)?
+        shell_in(kept.project(), "mv .git/shallow ../home; echo 3 > c")?
+        assert branch_refusal(kept, home, "feat")?.contains("include one that the review didn't show")
+    }
+}
+
+test "an answer of git that makes no sense is refused" {
+    for answer in ["", "x", "M  a\0x\0h b\0x\0c\0", "x\0M  a\0\0h b\0\0c\0", "M  a\0\0xh b\0\0c\0"] {
+        assert try { let _ = lists_of_uncommitted(answer)?; "" } catch { e => e.trouble().problem }.contains("makes no sense")
+    }
+    assert lists_of_uncommitted("M  a\0\0h b\0\0c\0")? == [["M  a"], ["h b"], ["c", ""]]
+}
