@@ -1,6 +1,6 @@
 {
   "name": "@ueberbrot/purgatory",
-  "version": "0.0.1",
+  "version": "0.0.0",
   "private": true,
   "description": "Runs commands and coding agents in a sandbox, on a copy of your project.",
   "homepage": "https://github.com/ueberBrot/purgatory#readme",
@@ -54,9 +54,9 @@
     }
   },
   "optionalDependencies": {
-    "@ueberbrot/purgatory-darwin-arm64": "0.0.1",
-    "@ueberbrot/purgatory-linux-arm64": "0.0.1",
-    "@ueberbrot/purgatory-linux-x64": "0.0.1"
+    "@ueberbrot/purgatory-darwin-arm64": "0.0.0",
+    "@ueberbrot/purgatory-linux-arm64": "0.0.0",
+    "@ueberbrot/purgatory-linux-x64": "0.0.0"
   },
   "engines": {
     "node": ">=22"

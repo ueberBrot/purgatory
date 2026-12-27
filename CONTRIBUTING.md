@@ -54,9 +54,9 @@ Docs live in `apps/site/src/content/docs`, and screenshots in `apps/site/src/ass
 
 `vp run pack ARCHIVES TO` builds the npm packages from release archives. The folders in `packages/` are private, because only packed packages contain the program.
 
-For user-facing changes, run `vp exec changeset`. Changesets sets every version, so do not change one by hand. To prepare a release, run `GITHUB_TOKEN=$(gh auth token) vp run version`. It writes `CHANGELOG.md` and updates the version everywhere. Commit and push the result.
+For user-facing changes, run `vp exec changeset`, and commit the file that it writes. Do not change a version or `CHANGELOG.md` by hand.
 
-Pushing a tag such as `v0.0.1` starts a release. Each step needs the one before it:
+When changesets are on `main`, CI opens the pull request "Release the next version", and updates it with each new changeset. It has the new version and the changelog. Merge it to start the release. Each step needs the one before it:
 
 1. CI builds and tests Purgatory for all systems.
 2. CI publishes the packages to npm.

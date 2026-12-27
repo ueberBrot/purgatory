@@ -1,6 +1,6 @@
 {
   "name": "purgatory",
-  "version": "0.0.1",
+  "version": "0.0.0",
   "private": true,
   "description": "The npm packages and the end-to-end tests of Purgatory.",
   "license": "ISC",

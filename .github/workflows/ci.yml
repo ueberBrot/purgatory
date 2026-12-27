@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths-ignore: ["*.md"]
   pull_request:
   workflow_dispatch:
@@ -79,11 +78,9 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood build purgatory.main --release -o ./purgatory
-      - name: Check that the tag names this version, and that the changelog has it
-        if: github.ref_type == 'tag'
+      - name: Check that the program has the version of the packages
         run: |
-          test "$(./purgatory --version)" = "purgatory ${GITHUB_REF_NAME#v}"
-          grep -qxF "## ${GITHUB_REF_NAME#v}" CHANGELOG.md
+          test "$(./purgatory --version)" = "purgatory $(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json)"
       - name: Pack it, and note its checksum for the release
         id: pack
         env:
@@ -203,12 +200,65 @@ jobs:
           test "$(grep -c '^success ' jobs.txt)" = "$JOBS"
           test "$(wc -l < jobs.txt)" -eq "$JOBS"
 
+  # With changesets on main, a pull request proposes the next version. Merging it leaves none, and that starts a release.
+  plan:
+    name: See what is next
+    if: github.ref == 'refs/heads/main'
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      next: ${{ steps.plan.outputs.next }}
+      version: ${{ steps.plan.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          version=$(jq -r .version package.json)
+          releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if [ -n "$(find .changeset -name '*.md' ! -name README.md)" ]; then
+            next=version
+          elif grep -qxF "v$version" <<< "$releases"; then
+            next=nothing
+          else
+            next=release
+            grep -qxF "## $version" CHANGELOG.md
+          fi
+          echo "$next for $version"
+          printf 'next=%s\nversion=%s\n' "$next" "$version" >> "$GITHUB_OUTPUT"
+
+  version:
+    name: Propose the next version
+    if: needs.plan.outputs.next == 'version'
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-typescript
+      - run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      - uses: changesets/action/version@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          script: vp run version
+          commit-message: Release the next version
+          pr-title: Release the next version
+
   # The order of a release: npm first. Only when all packages are there, the release on GitHub becomes visible, which the
   # install script reads, and then the website. If a step fails, run the failed jobs again.
   npm:
     name: Publish to npm
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [gate, packages]
+    if: needs.plan.outputs.next == 'release'
+    needs: [plan, packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: npm
@@ -216,6 +266,7 @@ jobs:
       id-token: write
     env:
       SUMS: ${{ needs.packages.outputs.sums }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -233,18 +284,17 @@ jobs:
       - name: Publish the programs, and then the package that needs them
         working-directory: packed
         run: |
-          version=${GITHUB_REF_NAME#v}
           for name in purgatory-darwin-arm64 purgatory-linux-arm64 purgatory-linux-x64 purgatory; do
-            if [ "$(npm view "@ueberbrot/$name@$version" version 2>/dev/null)" = "$version" ]; then
-              echo "@ueberbrot/$name@$version is already on npm."
+            if [ "$(npm view "@ueberbrot/$name@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+              echo "@ueberbrot/$name@$VERSION is already on npm."
             else
-              npm publish "./ueberbrot-$name-$version.tgz" --access public
+              npm publish "./ueberbrot-$name-$VERSION.tgz" --access public
             fi
           done
 
   release:
     name: Release on GitHub
-    needs: [build, npm]
+    needs: [plan, build, npm]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -252,6 +302,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
       MACOS_ARM64: ${{ needs.build.outputs.macos-arm64 }}
       LINUX_ARM64: ${{ needs.build.outputs.linux-arm64 }}
       LINUX_X86_64: ${{ needs.build.outputs.linux-x86_64 }}
@@ -279,10 +330,10 @@ jobs:
       - name: Take the text for this version from the changelog
         run: |
           gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/CHANGELOG.md?ref=$GITHUB_SHA" |
-            awk -v version="## ${GITHUB_REF_NAME#v}" '/^## / { on = $0 == version; next } on' > notes.md
+            awk -v version="## $VERSION" '/^## / { on = $0 == version; next } on' > notes.md
           test -s notes.md
       - working-directory: release
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file ../notes.md purgatory-macos-arm64.tar.gz purgatory-linux-arm64.tar.gz purgatory-linux-x86_64.tar.gz SHA256SUMS.txt
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file ../notes.md purgatory-macos-arm64.tar.gz purgatory-linux-arm64.tar.gz purgatory-linux-x86_64.tar.gz SHA256SUMS.txt
 
   website:
     name: Deploy the website
