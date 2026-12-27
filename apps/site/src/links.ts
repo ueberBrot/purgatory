@@ -8,4 +8,6 @@ export const github = "https://github.com/ueberBrot/purgatory";
 
 export const blood = "https://blood-lang.org";
 
-export const installScript = "https://ueberbrot.github.io/purgatory/install.sh";
+export const website = "https://ueberbrot.github.io/purgatory";
+
+export const installScript = `${website}/install.sh`;

@@ -4,6 +4,7 @@ import { drawn } from "../city.ts";
 import { docs, home } from "../links.ts";
 import { SIZES } from "../sections/hero/sizes.ts";
 import Arrival from "./Arrival.astro";
+import Card from "./Card.astro";
 import Fonts from "./Fonts.astro";
 
 const city = await drawn("city", 2000);
@@ -25,6 +26,8 @@ const description =
     <meta property="og:type" content="website" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <Card />
     <meta name="theme-color" content="#040407" />
     <link rel="icon" href={`${home}favicon.svg`} type="image/svg+xml" />
     <Fonts />
