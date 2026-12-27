@@ -222,7 +222,7 @@ jobs:
       - name: Check that these are the packages that were packed
         working-directory: packed
         run: printf '%s\n' "$SUMS" | sha256sum --check --strict
-      # `bun publish` can't prove where a package comes from, and needs a token for each release.
+      # npm trusts this workflow, so there is no token. `bun publish` can't do that.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -230,16 +230,13 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Publish the programs, and then the package that needs them
         working-directory: packed
-        env:
-          # Only for the first release: npm trusts this workflow only for packages that exist.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version=${GITHUB_REF_NAME#v}
           for name in purgatory-darwin-arm64 purgatory-linux-arm64 purgatory-linux-x64 purgatory; do
             if [ "$(npm view "@ueberbrot/$name@$version" version 2>/dev/null)" = "$version" ]; then
               echo "@ueberbrot/$name@$version is already on npm."
             else
-              npm publish "./ueberbrot-$name-$version.tgz" --access public --provenance
+              npm publish "./ueberbrot-$name-$version.tgz" --access public
             fi
           done
 

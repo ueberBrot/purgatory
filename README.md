@@ -24,8 +24,6 @@ Purgatory runs commands and coding agents in a sandbox, on a copy of your projec
 
 ## Install
 
-There is no release yet. Until then, [build Purgatory from source](apps/site/src/content/docs/install.md#build-from-source).
-
 Purgatory needs macOS 15 or later on Apple silicon, or Linux with [bubblewrap](https://github.com/containers/bubblewrap).
 
 ```sh

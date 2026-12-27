@@ -65,10 +65,8 @@ Pushing a tag such as `v0.1.0` starts a release. Each step needs the one before 
 
 If a step fails, run the failed jobs again. CI skips packages that are already on npm.
 
-For the first release, the secret `NPM_TOKEN` in the environment `npm` must hold an npm token that can publish without a second factor. After it, let npm trust the workflow, and delete the token:
+There is no npm token, because npm trusts the workflow. npm needs this once for each package, and only for packages that exist. For a new package, run `npm stage publish --access public` in a folder with a placeholder first. Then run:
 
 ```sh
-for name in purgatory purgatory-darwin-arm64 purgatory-linux-arm64 purgatory-linux-x64; do
-  npm trust github "@ueberbrot/$name" --repo ueberBrot/purgatory --file ci.yml --env npm --allow-publish
-done
+npm trust github @ueberbrot/NAME --repo ueberBrot/purgatory --file ci.yml --env npm --allow-publish
 ```
