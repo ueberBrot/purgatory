@@ -26,12 +26,12 @@ Two variables change what the script does:
 | Variable | Meaning |
 | --- | --- |
 | `PURGATORY_INSTALL_DIR` | The folder for `purgatory` |
-| `PURGATORY_VERSION` | The release to install, such as `0.1.0` |
+| `PURGATORY_VERSION` | The release to install, such as `0.0.1` |
 
 Set them for `sh`, not for `curl`:
 
 ```sh
-curl -fsSL https://ueberbrot.github.io/purgatory/install.sh | PURGATORY_VERSION=0.1.0 sh
+curl -fsSL https://ueberbrot.github.io/purgatory/install.sh | PURGATORY_VERSION=0.0.1 sh
 ```
 
 ## Install with npm

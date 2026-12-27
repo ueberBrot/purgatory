@@ -56,7 +56,7 @@ Docs live in `apps/site/src/content/docs`, and screenshots in `apps/site/src/ass
 
 For user-facing changes, run `vp exec changeset`. `GITHUB_TOKEN=$(gh auth token) vp run version` writes `CHANGELOG.md` and updates versions everywhere.
 
-Pushing a tag such as `v0.1.0` starts a release. Each step needs the one before it:
+Pushing a tag such as `v0.0.1` starts a release. Each step needs the one before it:
 
 1. CI builds and tests Purgatory for all systems.
 2. CI publishes the packages to npm.

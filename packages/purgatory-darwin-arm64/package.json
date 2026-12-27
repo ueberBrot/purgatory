@@ -1,6 +1,6 @@
 {
   "name": "@ueberbrot/purgatory-darwin-arm64",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "The program of @ueberbrot/purgatory for macOS on Apple silicon.",
   "homepage": "https://github.com/ueberBrot/purgatory#readme",

@@ -4,7 +4,7 @@
 #   curl -fsSL https://ueberbrot.github.io/purgatory/install.sh | sh
 #
 # PURGATORY_INSTALL_DIR names another folder than ~/.local/bin.
-# PURGATORY_VERSION names another release than the latest, such as 0.1.0.
+# PURGATORY_VERSION names another release than the latest, such as 0.0.1.
 
 set -eu
 

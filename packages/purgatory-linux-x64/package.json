@@ -1,6 +1,6 @@
 {
   "name": "@ueberbrot/purgatory-linux-x64",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "The program of @ueberbrot/purgatory for Linux on x86.",
   "homepage": "https://github.com/ueberBrot/purgatory#readme",
