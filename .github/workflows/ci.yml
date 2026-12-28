@@ -260,7 +260,7 @@ jobs:
     if: needs.plan.outputs.next == 'release'
     needs: [plan, packages]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 60
     environment: npm
     permissions:
       id-token: write
@@ -281,16 +281,41 @@ jobs:
           node-version: 24
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
+      # npm shows a package only some minutes after it took it, and not in order. An install that finds the package but not
+      # its program goes through without it, because the programs are optional. So the package waits for them, and the
+      # release on GitHub waits for the package.
       - name: Publish the programs, and then the package that needs them
         working-directory: packed
         run: |
-          for name in purgatory-darwin-arm64 purgatory-linux-arm64 purgatory-linux-x64 purgatory; do
-            if [ "$(npm view "@ueberbrot/$name@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
-              echo "@ueberbrot/$name@$VERSION is already on npm."
+          is_there() {
+            test "$(npm view "@ueberbrot/$1@$VERSION" version --prefer-online 2>/dev/null)" = "$VERSION"
+          }
+
+          publish() {
+            if is_there "$1"; then
+              echo "@ueberbrot/$1@$VERSION is already on npm."
             else
-              npm publish "./ueberbrot-$name-$VERSION.tgz" --access public
+              npm publish "./ueberbrot-$1-$VERSION.tgz" --access public
             fi
-          done
+          }
+
+          wait_for() {
+            for _ in {1..90}; do
+              if is_there "$1"; then
+                echo "npm shows @ueberbrot/$1@$VERSION."
+                return
+              fi
+              sleep 10
+            done
+            echo "::error::npm still does not show @ueberbrot/$1@$VERSION. Run this job again later."
+            return 1
+          }
+
+          programs=(purgatory-darwin-arm64 purgatory-linux-arm64 purgatory-linux-x64)
+          for name in "${programs[@]}"; do publish "$name"; done
+          for name in "${programs[@]}"; do wait_for "$name"; done
+          publish purgatory
+          wait_for purgatory
 
   release:
     name: Release on GitHub

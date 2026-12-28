@@ -59,7 +59,7 @@ For user-facing changes, run `vp exec changeset`, and commit the file that it wr
 When changesets are on `main`, CI opens the pull request "Release the next version", and updates it with each new changeset. It has the new version and the changelog. Merge it to start the release. Each step needs the one before it:
 
 1. CI builds and tests Purgatory for all systems.
-2. CI publishes the packages to npm.
+2. CI publishes the packages to npm: first the programs, and the main package when npm shows all of them. This can take some minutes.
 3. The release on GitHub appears with the text from `CHANGELOG.md`, and with `purgatory-macos-arm64.tar.gz` (macOS 15), `purgatory-linux-arm64.tar.gz` (glibc 2.34), and `purgatory-linux-x86_64.tar.gz` (glibc 2.34 with AVX2). From now on, `install.sh` installs this version.
 4. The website goes online.
 
