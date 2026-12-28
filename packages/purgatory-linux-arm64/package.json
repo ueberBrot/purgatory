@@ -1,6 +1,6 @@
 {
   "name": "@ueberbrot/purgatory-linux-arm64",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "The program of @ueberbrot/purgatory for Linux on ARM.",
   "homepage": "https://github.com/ueberBrot/purgatory#readme",
