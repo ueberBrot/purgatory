@@ -20,10 +20,11 @@ test("a single file can be watched, but nothing that isn't there", async ({
 }) => {
   const heard: string[] = [];
 
-  const stop = watchTree(notes, (_, name) => {
+  const { listens, stop } = watchTree(notes, (_, name) => {
     heard.push(name);
   });
 
+  await listens;
   await appendFile(notes, "more\n");
 
   await expect.poll(() => heard).toContain("");
@@ -58,10 +59,11 @@ test.skipIf(platform !== "linux")(
     await writeFile(path.join(at, "inside/file"), "");
     const heard = new Set<string>();
 
-    const stop = watchTree(project, (_, name) => {
+    const { listens, stop } = watchTree(project, (_, name) => {
       heard.add(name);
     });
 
+    await listens;
     let marks = 0;
 
     const heardBy = async (act: () => Promise<void>) => {
@@ -122,10 +124,11 @@ test.skipIf(platform !== "linux")(
     await mkdir(path.join(outside, "home/user/secret"), { recursive: true });
     const heard = new Set<string>();
 
-    const stop = watchTree(project, (_, name) => {
+    const { listens, stop } = watchTree(project, (_, name) => {
       heard.add(name);
     });
 
+    await listens;
     mkdirSync(path.join(at, "home/user"));
     renameSync(at, path.join(project, "x"));
     symlinkSync(outside, at);

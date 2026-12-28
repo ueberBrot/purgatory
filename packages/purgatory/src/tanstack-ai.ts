@@ -262,7 +262,7 @@ const filesOf = (
         }
       };
 
-      const close = watchTree(locate(at), (type, name) => {
+      const { listens, stop: close } = watchTree(locate(at), (type, name) => {
         if (changed.size === 0) {
           setTimeout(tell, EVENTS_TOGETHER_MS);
         }
@@ -271,7 +271,7 @@ const filesOf = (
       });
 
       watchers.add(close);
-      await Promise.resolve();
+      await listens;
 
       return {
         stop: async () => {

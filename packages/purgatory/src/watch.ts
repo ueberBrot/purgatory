@@ -3,15 +3,19 @@ import {
   constants,
   existsSync,
   fstatSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   statSync,
   watch,
+  writeFileSync,
 } from "node:fs";
 import type { Dirent, FSWatcher } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { emitWarning, platform } from "node:process";
 
@@ -211,13 +215,51 @@ const watchOnce = (root: string, recursive: boolean, onChange: OnChange) => {
   };
 };
 
-/** Tells the names below `root` that change. If `root` is a file, its name there is empty. */
+const GIVES_UP_AFTER_MS = 5000;
+const ASKS_EACH_MS = 10;
+
+// WARNING: macOS listens only some time after `watch` returned, says nothing about it, and forgets what changed before. All watchers of an app share one stream, so a folder of our own tells when it listens. To close its watcher starts the stream again, so it stays as long as the other one.
+const watchAndTell = (root: string, recursive: boolean, onChange: OnChange) => {
+  const stopRoot = watchOnce(root, recursive, onChange);
+
+  if (platform !== "darwin") {
+    return { listens: Promise.resolve(), stop: stopRoot };
+  }
+
+  const own = realpathSync(mkdtempSync(path.join(tmpdir(), "purgatory-")));
+  const { promise: listens, resolve } = Promise.withResolvers<unknown>();
+
+  const asks = setInterval(() => {
+    writeFileSync(path.join(own, "asks"), "");
+  }, ASKS_EACH_MS);
+
+  const done = () => {
+    clearInterval(asks);
+    clearTimeout(givesUp);
+    rmSync(own, { force: true, recursive: true });
+    resolve(null);
+  };
+
+  const givesUp = setTimeout(done, GIVES_UP_AFTER_MS);
+  const stopOwn = watchOnce(own, false, done);
+
+  return {
+    listens,
+    stop: () => {
+      done();
+      stopOwn();
+      stopRoot();
+    },
+  };
+};
+
+/** Tells the names below `root` that change, all of them once `listens` is done. If `root` is a file, its name there is empty. */
 export const watchTree = (root: string, onChange: OnChange) => {
   if (!statSync(root).isDirectory()) {
     const file = realpathSync(root);
 
     // WARNING: Editors put a new file in the place of the old one, and a watcher of the file itself stays with the old one.
-    return watchOnce(path.dirname(file), false, (type, name) => {
+    return watchAndTell(path.dirname(file), false, (type, name) => {
       if (name === path.basename(file)) {
         onChange(type, "");
       }
@@ -226,6 +268,6 @@ export const watchTree = (root: string, onChange: OnChange) => {
 
   // WARNING: On Linux, `recursive` throws where nobody can catch it, such as when a command makes an unreadable folder.
   return platform === "darwin"
-    ? watchOnce(root, true, onChange)
-    : watchEachFolder(root, onChange);
+    ? watchAndTell(root, true, onChange)
+    : { listens: Promise.resolve(), stop: watchEachFolder(root, onChange) };
 };
