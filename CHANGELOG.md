@@ -1,5 +1,11 @@
 # purgatory
 
+## 0.0.2
+
+### Patch Changes
+
+- [`c3c42e5`](https://github.com/ueberBrot/purgatory/commit/c3c42e5ff6fdd3d1d50c301c26004755b7490c44) - On macOS, `watch` of the TanStack AI adapter no longer misses a file that changes right after it starts.
+
 ## 0.0.1
 
 ### Patch Changes
