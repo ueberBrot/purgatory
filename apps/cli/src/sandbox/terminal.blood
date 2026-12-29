@@ -20,14 +20,12 @@ pub struct UserTerminal {
 
 /// Runs the sandboxed command in a new terminal and connects that to the user's, until the command ends. The command never
 /// holds the user's own terminal, so it can't type there or leave it in a strange mode. Answers its exit status.
-priv fn run_in_terminal(sandboxed: std.sys.Command, user: UserTerminal, mut recorder: Recorder) -> u8
+priv fn run_in_terminal(sandboxed: std.sys.Command, user: UserTerminal, signals: std.sys.SignalWatcher, mut recorder: Recorder) -> u8
     needs { pty.PtySys, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.ProcSys, std.sys.Signals, std.sys.Tty }
     fails { std.sys.IoError }
 {
     let input = std.os.from_raw(user.input)
     defer { let _ = std.os.into_raw(move input) }
-    let signals = watch_stops()?
-    defer signals.close()?
     let mode = std.sys.Tty.raw_mode(input)?
     defer { let _ = try std.sys.Tty.restore(input, mode) }
 

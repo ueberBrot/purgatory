@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import {
   appendFile,
   mkdir,
@@ -575,6 +575,40 @@ test("a run that is stopped before its command starts accepts nothing", async ({
 
   expect(child.exitCode).toBe(143);
   expect(readdirSync(project)).toStrictEqual(["notes.txt"]);
+});
+
+test("a command that is stopped before it starts never runs", async ({
+  world: { env, logs, project, purgatory },
+}) => {
+  const { stdout } = await purgatory("create");
+  const [name = ""] = readdirSync(logs);
+  const log = path.join(logs, name);
+  const before = statSync(log).size;
+  let size = before;
+
+  const folders = Array.from({ length: 10_000 }, (_, index) => `/no/${index}`);
+  const slow = `PATH=${folders.join(":")}:/usr/bin:/bin`;
+
+  const child = spawn(
+    PURGATORY,
+    ["exec", stdout.trim(), "--env", slow, "true"],
+    { env, cwd: project, stdio: "ignore" }
+  );
+
+  const ended = once(child, "exit");
+  const latest = performance.now() + 20_000;
+
+  // WARNING: Nothing may wait here, or the command starts first. So neither the end of the child nor the test's own limit shows.
+  while (size === before && performance.now() < latest) {
+    ({ size } = statSync(log));
+  }
+
+  expect(size).toBeGreaterThan(before);
+
+  child.kill("SIGTERM");
+  await ended;
+
+  expect(child.exitCode).toBe(143);
 });
 
 test("an accept that is stopped can go on later", async ({
