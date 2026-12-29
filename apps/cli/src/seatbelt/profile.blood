@@ -88,6 +88,7 @@ priv fn seatbelt_profile(rules: SandboxRules) -> str {
         // Programs look up the folders above their own to find out where they are.
         profile.push(rule("allow file-read-metadata", folders_above(rules.writable)))
         profile.push(rule("allow file-read*", writable))
+        profile.push(rule("allow file-read*", [filter("subpath", path) for path in rules.readable]))
     }
     profile.push(rule("allow file-write*", writable))
     // One call clones a folder with everything in it, and Seatbelt only judges the folder itself. So a clone of the folder

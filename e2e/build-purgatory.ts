@@ -15,8 +15,7 @@ export default function buildPurgatory() {
   }
 
   mkdirSync(path.dirname(PURGATORY), { recursive: true });
-  execFileSync("blood", ["build", "purgatory.main", "-o", PURGATORY], {
-    cwd: root,
+  execFileSync(path.join(root, "scripts/build.sh"), [PURGATORY], {
     stdio: ["ignore", "ignore", "inherit"],
   });
 }

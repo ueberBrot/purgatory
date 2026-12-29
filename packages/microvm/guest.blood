@@ -1,0 +1,173 @@
+namespace microvm
+
+/// The ways between the machine's own localhost and the host. Each one is a socket on the host, which the machine reaches by a
+/// channel. `out:PORT:CHANNEL` brings what programs send to the port out there. `in:PORT:LINES:SERVERS` brings callers from the
+/// host to a server on the port, as `answer_calls` and `tell_of_servers` in the package `gateway` do elsewhere. Perl is in every
+/// Debian, and only modules that belong to it are needed.
+const RELAY: str = """
+    use strict;
+    use Socket qw(:DEFAULT AF_INET6 inet_pton pack_sockaddr_in pack_sockaddr_in6);
+    $$SIG{CHLD} = $$SIG{PIPE} = "IGNORE";
+    sub connected {
+        my ($$family, $$address) = @_;
+        my $$socket;
+        socket($$socket, $$family, SOCK_STREAM, 0) && connect($$socket, $$address) ? $$socket : undef;
+    }
+    sub outside { connected(40, pack("S S L L C x3", 40, 0, $$_[0], 2, 0)) }
+    sub copy {
+        my ($$from, $$to) = @_;
+        while (my $$length = sysread($$from, my $$bytes, 65536)) {
+            for (my $$at = 0; $$at < $$length;) { $$at += syswrite($$to, $$bytes, $$length - $$at, $$at) // return }
+        }
+        shutdown($$to, 1);
+    }
+    sub join_up {
+        my ($$one, $$other) = @_;
+        if (fork) { copy($$one, $$other) } else { copy($$other, $$one) }
+        exit;
+    }
+    sub has_server {
+        my $$wanted = sprintf("%04X", $$_[0]);
+        for my $$list ("/proc/net/tcp", "/proc/net/tcp6") {
+            open(my $$lines, "<", $$list) or next;
+            /^ *[0-9]+: [0-9A-F]+:$$wanted [^ ]+ 0A / && return 1 while <$$lines>;
+        }
+        0;
+    }
+    sub rest { select(undef, undef, undef, 0.05) }
+
+    my @doors;
+    for (@ARGV) {
+        my ($$way, $$port, $$channel, $$servers) = split /:/;
+        if ($$way eq "out") {
+            socket(my $$door, PF_INET, SOCK_STREAM, 0) or die "socket: $$!\n";
+            setsockopt($$door, SOL_SOCKET, SO_REUSEADDR, 1);
+            bind($$door, pack_sockaddr_in($$port, INADDR_LOOPBACK)) && listen($$door, 128) or die "port $$port: $$!\n";
+            push @doors, [$$door, $$channel];
+            next;
+        }
+        if (!fork) {
+            my $$there;
+            while (1) {
+                if (!has_server($$port)) { undef $$there } else { $$there //= outside($$servers) }
+                rest();
+            }
+        }
+        if (!fork) {
+            while (1) {
+                my $$line = outside($$channel);
+                if (!$$line || !sysread($$line, my $$call, 1)) { rest(); next }
+                next if fork;
+                my $$server = connected(PF_INET, pack_sockaddr_in($$port, INADDR_LOOPBACK)) // connected(AF_INET6, pack_sockaddr_in6($$port, inet_pton(AF_INET6, "::1"))) // exit;
+                join_up($$line, $$server);
+            }
+        }
+    }
+    open(my $$ready, ">", "/run/purgatory-ready");
+    close $$ready;
+    for (@doors) {
+        my ($$door, $$channel) = @$$_;
+        next if fork;
+        while (1) {
+            accept(my $$program, $$door) or next;
+            next if fork;
+            join_up($$program, outside($$channel) // exit);
+        }
+    }
+    """
+
+/// The first program of a machine. The others come by the control socket. Ending it ends the machine, with everything on its
+/// disk. It gets the relay, how many folders there are, where each one belongs, and what the relay needs.
+const MAIN: str = """
+    umask 022
+    trap 'sync; mount -o remount,ro / 2>/dev/null; exit 0' TERM
+    mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /run
+    ln -s /proc/self/fd/0 /dev/stdin; ln -s /proc/self/fd/1 /dev/stdout; ln -s /proc/self/fd/2 /dev/stderr
+    printf %s "$$1" > /run/purgatory-relay
+    count=$$2 at=0
+    shift 2
+    while [ $$at -lt $$count ]; do
+      mkdir -p "$$1" && mount -t virtiofs -o nosuid,nodev "folder$$at" "$$1" || exit 1
+      at=$$((at + 1))
+      shift
+    done
+    perl /run/purgatory-relay "$$@" || exit 1
+    while :; do sleep 1000 & wait $$!; done
+    """
+
+/// Starts the program in its folder, once the folders and the ways to the host are there. With a channel, it brings the
+/// program's input, output and errors over three connections of its own, because the control socket moves one byte at a time.
+/// Pipes are in between, because no program can open a socket as `/dev/stdout`. What still runs when the program has ended
+/// doesn't hold up the end.
+const START: str = """
+    use strict;
+    use Socket;
+    my ($$channel, $$folder, @program) = @ARGV;
+    select(undef, undef, undef, 0.005) until -e "/run/purgatory-ready";
+    chdir $$folder or die "$$folder: $$!\n";
+    sub become { exec { $$program[0] } @program or do { print STDERR "$$program[0]: $$!\n"; exit($$!{ENOENT} ? 127 : 126) } }
+    become() unless $$channel;
+
+    $$SIG{PIPE} = "IGNORE";
+    my @host = map {
+        my $$line;
+        socket($$line, 40, SOCK_STREAM, 0) && connect($$line, pack("S S L L C x3", 40, 0, $$channel, 2, 0)) or die "channel: $$!\n";
+        $$line;
+    } 0 .. 2;
+    pipe(my $$input, my $$to_input) && pipe(my $$output, my $$to_output) && pipe(my $$errors, my $$to_errors) or die "pipe: $$!\n";
+    my $$program = fork // die "fork: $$!\n";
+    if (!$$program) {
+        open(STDIN, "<&", $$input) && open(STDOUT, ">&", $$to_output) && open(STDERR, ">&", $$to_errors) or exit 126;
+        $$SIG{PIPE} = "DEFAULT";
+        become();
+    }
+    close $$_ for $$input, $$to_output, $$to_errors;
+    if (!fork) {
+        close $$_ for $$output, $$errors, @host[1, 2];
+        while (sysread($$host[0], my $$bytes, 65536)) {
+            for (my $$at = 0; $$at < length $$bytes;) { $$at += syswrite($$to_input, $$bytes, length($$bytes) - $$at, $$at) // exit }
+        }
+        exit;
+    }
+    close $$_ for $$to_input, $$host[0];
+
+    # The host never says anything on these. It hangs up when nobody listens to the program any more.
+    fcntl($$_, 4, 2048) for @host[1, 2];
+    my %from = (1 => $$output, 2 => $$errors);
+    my %held = (1 => "", 2 => "");
+    my ($$has_ended, $$status);
+    while (%from) {
+        my ($$readable, $$writable) = ("", "");
+        for (keys %from) {
+            vec($$readable, fileno $$host[$$_], 1) = 1;
+            if (length $$held{$$_}) { vec($$writable, fileno $$host[$$_], 1) = 1 } else { vec($$readable, fileno $$from{$$_}, 1) = 1 }
+        }
+        my $$is_full = length "$$held{1}$$held{2}";
+        my $$count = select($$readable, $$writable, undef, $$has_ended && !$$is_full ? 0 : 0.05);
+        last if $$has_ended && !$$is_full && $$count < 1;
+        ($$has_ended, $$status) = (1, $$?) if !$$has_ended && waitpid($$program, 1) == $$program;
+        next if $$count < 1;
+        for (keys %from) {
+            my $$is_done = vec($$readable, fileno $$host[$$_], 1);
+            if ($$is_done) { $$held{$$_} = "" }
+            elsif (length $$held{$$_}) { substr($$held{$$_}, 0, syswrite($$host[$$_], $$held{$$_}) // 0) = "" if vec($$writable, fileno $$host[$$_], 1) }
+            elsif (vec($$readable, fileno $$from{$$_}, 1)) { $$is_done = !sysread($$from{$$_}, $$held{$$_}, 65536) }
+            close delete $$from{$$_} if $$is_done;
+        }
+    }
+    if (!$$has_ended) { waitpid($$program, 0); $$status = $$? }
+    for (1, 2) {
+        shutdown($$host[$$_], 1);
+        vec(my $$gone = "", fileno $$host[$$_], 1) = 1;
+        select($$gone, undef, undef, undef);
+    }
+    exit($$status & 127 ? 128 + ($$status & 127) : $$status >> 8);
+    """
+
+priv fn main_program(machine: Machine) -> Vec<str> {
+    let words: Vec<str> = ["/bin/sh", "-c", MAIN, "sh", RELAY, "${machine.folders.len()}"]
+    for folder in machine.folders { words.push(folder.at.clone()) }
+    for i in 0..machine.outward.len() { words.push("out:${machine.outward[i].port}:${channel_out(i)}") }
+    for i in 0..machine.served.len() { words.push("in:${machine.served[i].port}:${channel_in(i)}:${channel_in(i) + 1}") }
+    words
+}

@@ -154,6 +154,12 @@ test "only a new run can accept by itself" {
     assert complaint(["mcp", "--accept"]) != "" && complaint(["mcp", "add", "claude", "--accept"]) != ""
 }
 
+test "only a new sandbox can have a machine" {
+    assert parse_request(["run", "--vm", "ls", "--vm"])? == .Run { launch: Launch { command: ["ls", "--vm"] }, accept: false, log: LogWish {}, isolation: .Vm }
+    assert parse_request(["create", "--vm", "--json"])? == .Create { json: true, log: LogWish {}, isolation: .Vm }
+    assert complaint(["exec", "ab12", "--vm", "ls"]).contains("only for a new sandbox") && complaint(["mcp", "--vm"]) != ""
+}
+
 test "lending a login allows its hosts" {
     let launch = Launch { command: ["codex"], codex_login: true, allow: gateway.parse_network_rules("codex") ?? [] }
     assert parse_request(["run", "--auth", "codex", "--", "codex"])? == .Run { launch, accept: false, log: LogWish {} }

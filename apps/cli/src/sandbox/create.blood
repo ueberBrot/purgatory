@@ -22,6 +22,7 @@ pub struct Sandbox {
     /// What an accept of single paths left behind, by path. The project itself is the empty one.
     pub settled: Map<str, Settled> = Map.new()
     pub log: LogSettings = LogSettings {}
+    pub isolation: Isolation = .Native
 }
 
 /// When an entry changed last on both sides, once an accept made them the same. 0 where only later changes were anyone's.
@@ -69,7 +70,7 @@ pub fn Sandbox.described(box: Sandbox) -> Description {
 }
 
 /// Copies `project` into a new sandbox under `home`, without the env files that git does not track.
-priv fn create_sandbox(project: str, home: str, log: LogSettings = LogSettings {}) -> Sandbox
+priv fn create_sandbox(project: str, home: str, log: LogSettings = LogSettings {}, isolation: Isolation = .Native) -> Sandbox
     needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     need_bubblewrap()?
@@ -88,7 +89,7 @@ priv fn create_sandbox(project: str, home: str, log: LogSettings = LogSettings {
 
     let id = random_id()?
     let root = "$purgatory/$id"
-    let empty = Sandbox { id, root: root.clone(), original: original.clone(), log }
+    let empty = Sandbox { id, root: root.clone(), original: original.clone(), log, isolation }
     std.sys.Fs.create_dir_mode(root, PRIVATE)?
     errdefer { let _ = try delete_sandbox(empty) }
 

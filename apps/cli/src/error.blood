@@ -21,6 +21,10 @@ pub enum Error {
     /// On Linux. `fix` is what installs it, or what lets it work.
     NoBubblewrap { fix: str }
     BubblewrapFailed { reason: str, fix: str }
+    /// These are about sandboxes with a virtual machine.
+    MachineMissing
+    MachineBusy { id: str }
+    NotInMachine { option: str }
     NoSandbox { project: str }
     SeveralSandboxes { ids: Vec<str> }
     UnknownSandbox { id: str }
@@ -99,6 +103,7 @@ pub enum Code {
     UnknownSandbox
     UnreviewedCommits
     UpgradeFailed
+    VmNotReady
 }
 
 pub fn Code.word(code: Code) -> str { std.json.encode(code).replace("\"", "") }
@@ -110,6 +115,9 @@ pub fn Error.code(e: Error) -> Code {
         .NoFolderInCopy(_) | .OutsideOfCopy(_) => .NoFolder,
         .NoProgram(_) | .WindowsProgram(_) | .NotAProgram(_) => .NoProgram,
         .NoBubblewrap(_) | .BubblewrapFailed { .. } => .SandboxUnavailable,
+        .MachineMissing => .VmNotReady,
+        .MachineBusy(_) => .StillRunning,
+        .NotInMachine(_) => .Misuse,
         .NoSandbox(_) | .UnknownSandbox(_) => .UnknownSandbox,
         .SeveralSandboxes(_) | .AmbiguousId { .. } | .IdOrPath { .. } => .AmbiguousSandbox,
         .StillRunning(_) => .StillRunning,
@@ -165,6 +173,9 @@ pub fn Error.trouble(e: Error) -> plain_text.Trouble {
         ),
         .NoBubblewrap(fix) => plain_text.trouble_of("Purgatory needs bubblewrap for its sandboxes, and there is no $BUBBLEWRAP.", fix),
         .BubblewrapFailed { reason, fix } => plain_text.trouble_of("Bubblewrap couldn't make the sandbox, so the command didn't run: $reason", fix),
+        .MachineMissing => plain_text.trouble_of("Virtual machines aren't set up on this computer.", "Run 'purgatory vm setup'. It first shows what it would download."),
+        .MachineBusy(id) => plain_text.trouble_of("The virtual machine of sandbox $id is busy. It runs one command at a time.", "Wait until the command ends, or stop it where you started it."),
+        .NotInMachine(option) => plain_text.trouble_of("$option doesn't work in a virtual machine.", "Leave it out, or make a sandbox without --vm."),
         .NoSandbox(project) => plain_text.trouble_of("$project has no sandbox.", "Make one with 'purgatory run COMMAND'. 'purgatory list' shows those of other folders."),
         .SeveralSandboxes(ids) => plain_text.trouble_of("This folder has several sandboxes: ${std.text.join(ids, ", ")}", "Add the ID of the one you mean, such as ${ids[0]}."),
         .AmbiguousId { id, ids } => plain_text.trouble_of("Several sandboxes begin with $id: ${std.text.join(ids, ", ")}", "Type more of the ID."),

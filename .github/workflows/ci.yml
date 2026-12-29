@@ -125,7 +125,7 @@ jobs:
           .github/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
-      - run: blood build purgatory.main --release -o ./purgatory
+      - run: scripts/build.sh ./purgatory --release
       - name: Check that the program has the version of the packages
         run: |
           test "$(./purgatory --version)" = "purgatory $(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json)"

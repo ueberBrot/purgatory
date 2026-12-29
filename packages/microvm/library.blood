@@ -1,0 +1,68 @@
+namespace microvm
+
+/// Loads libkrun while Purgatory runs, so that Purgatory starts without it, and native sandboxes never touch it.
+pub shareable extern service Loader {
+    fn open_library(@ptr path: [u8], mode: i32) -> u64 = "dlopen"
+    fn find_symbol(library: u64, @ptr name: [u8]) -> u64 = "dlsym"
+    fn parent() -> i32 = "getppid"
+    fn new_pipe(@ptr mut ends: [i32]) -> i32 fails { std.os.Errno } = "pipe"
+    fn shut_down(connection: i32, ways: i32) -> i32 fails { std.os.Errno } = "shutdown"
+}
+
+/// The functions of libkrun 2 that Purgatory uses, as in its `libkrun.h` and `libkrun_init.h`. The first argument is where
+/// the function is. Every object is a number here.
+pub shareable extern service Krun {
+    @indirect fn make(fp: u64) -> u64
+    @indirect fn make_or_fail(fp: u64, @ptr mut error: [u64]) -> u64
+    @indirect fn turn_into(fp: u64, from: u64) -> u64
+    @indirect fn turn_into_or_fail(fp: u64, from: u64, @ptr mut error: [u64]) -> u64
+    @indirect fn give(fp: u64, to: u64, what: u64)
+    @indirect fn give_text(fp: u64, to: u64, text: [u8])
+    @indirect fn give_number(fp: u64, to: u64, number: u32)
+    @indirect fn give_two(fp: u64, to: u64, first: u32, second: u32, @ptr mut error: [u64]) -> u64
+    @indirect fn give_three_texts(fp: u64, to: u64, first: [u8], second: [u8], third: [u8])
+    @indirect fn set_count(fp: u64, to: u64, count: u8, @ptr mut error: [u64]) -> u64
+    @indirect fn set_number(fp: u64, to: u64, number: u32, @ptr mut error: [u64]) -> u64
+    @indirect fn load_kernel(fp: u64, path: [u8], format: u32, initrd: u64, initrd_length: u64, options: [u8], @ptr mut error: [u64]) -> u64
+    @indirect fn apply(fp: u64, config: u64, overlay: u64, payload: u64, channels: u64, @ptr mut error: [u64]) -> u64
+    @indirect fn add_console(fp: u64, builder: u64, input: i32, output: i32, errors: i32, @ptr mut error: [u64]) -> u64
+    @indirect fn share_folder(fp: u64, tag: [u8], path: [u8], @ptr mut error: [u64]) -> u64
+    @indirect fn make_channels(fp: u64, address: u64, flags: u32, @ptr mut error: [u64]) -> u64
+    @indirect fn add_channel(fp: u64, channels: u64, port: u32, socket: [u8], listens: bool)
+    @indirect fn open_disk(fp: u64, name: [u8], path: [u8], format: u32, @ptr mut error: [u64]) -> u64
+    @indirect fn code_of(fp: u64, error: u64) -> u32
+    @indirect fn reach(fp: u64, socket: [u8], wait_ms: u32, @ptr mut error: [u64]) -> u64
+    @indirect fn describe_program(fp: u64, path: [u8]) -> u64
+    @indirect fn signal(fp: u64, controller: u64, number: i32, @ptr mut error: [u64]) -> u64
+    @indirect fn start(fp: u64, controller: u64, request: u64, input: i32, output: i32, errors: i32, @ptr mut error: [u64]) -> u64
+    @indirect fn start_in_terminal(fp: u64, controller: u64, request: u64, terminal: i32, @ptr mut error: [u64]) -> u64
+    @indirect fn wait(fp: u64, process: u64, signals: i32, mut status: i32, @ptr mut error: [u64]) -> u64
+}
+
+/// What doesn't work, for somebody who looks for the reason.
+@derive(Eq)
+pub struct Broken { pub what: str }
+
+/// `RTLD_NOW`
+const AT_ONCE: i32 = 2
+
+/// One of the two files of libkrun.
+pub struct Library { priv handle: u64, priv path: str }
+
+priv fn load(path: str) -> Library needs { Loader } fails { Broken } {
+    let handle = Loader.open_library(std.bytes.of_str("$path\0"), AT_ONCE)
+    if handle == 0 { fail Broken { what: "$path can't be loaded" } }
+    Library { handle, path: path.clone() }
+}
+
+pub fn Library.at(library: Library, name: str) -> u64 needs { Loader } fails { Broken } {
+    let place = Loader.find_symbol(library.handle, std.bytes.of_str("$name\0"))
+    if place == 0 { fail Broken { what: "${library.path} has no $name" } }
+    place
+}
+
+/// Fails when the call before left an error.
+pub fn Library.check(library: Library, what: str, error: [u64; 1]) needs { Krun, Loader } fails { Broken } {
+    if error[0] == 0 { return }
+    fail Broken { what: "$what failed with code ${Krun.code_of(library.at("krun_error_code") ?? library.at("krun_init_error_code")?, error[0])}" }
+}

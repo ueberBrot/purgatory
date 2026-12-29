@@ -8,9 +8,9 @@ priv enum Request {
     Guide
     Version
     /// With `accept`, nobody reviews what the command changed, if it succeeds.
-    Run { launch: Launch, accept: bool, log: LogWish }
+    Run { launch: Launch, accept: bool, log: LogWish, isolation: Isolation = .Native }
     Exec { id: str, launch: Launch }
-    Create { json: bool, log: LogWish }
+    Create { json: bool, log: LogWish, isolation: Isolation = .Native }
     List { json: bool }
     /// Shows the settings, or makes a file for them.
     Config
@@ -76,17 +76,18 @@ priv fn parse_request(args: Vec<str>) -> Request fails { Misuse } {
         "upgrade" => { expect_nothing(command, rest)?; .Upgrade }
         "uninstall" => .Uninstall { purge: parse_flag(command, "--purge", rest)? },
         "run" => {
-            let (launch, accept, log) = parse_launch(rest, "purgatory run")?
-            .Run { launch, accept, log }
+            let (launch, accept, log, isolation) = parse_launch(rest, "purgatory run")?
+            .Run { launch, accept, log, isolation }
         }
         "exec" => {
             let id = rest.get_cloned(0) ?? ""
             if id.is_empty() || id.starts_with("-") { fail misuse("'purgatory exec' needs the ID of a sandbox before the command.", "Type it like this: purgatory exec ID npm test. 'purgatory list' shows the IDs.") }
-            let (launch, accept, log) = parse_launch(rest.slice(1, rest.len()), "purgatory exec $id")?
+            let (launch, accept, log, isolation) = parse_launch(rest.slice(1, rest.len()), "purgatory exec $id")?
             // One command can keep its output out of the log, but not begin another kind of log.
             if log == (LogWish { output: .Some(false) }) { launch.logs_output = false } else if log != (LogWish {}) {
                 fail misuse("A sandbox keeps the log that it began with.", "Use the option with 'purgatory run' or 'purgatory create'. Only --no-log-output also works here.")
             }
+            if isolation is .Vm { fail misuse("--vm is only for a new sandbox.", "Leave it out. The sandbox keeps the virtual machine that it began with.") }
             if accept { fail misuse("--accept is only for 'purgatory run'.", "Accept after the command: purgatory accept $id") }
             .Exec { id, launch }
         }
@@ -137,15 +138,19 @@ priv fn takes_value(option: str) -> bool {
     option == "--project" || (option != "--macos-certificates" && LAUNCH_OPTIONS.any({ known => known == option }))
 }
 
-/// `[OPTION...] [--] COMMAND [ARGUMENT...]`, with whether `--accept` was one of the options, and those about the log.
-priv fn parse_launch(args: Vec<str>, usage: str) -> (Launch, bool, LogWish) fails { Misuse } {
+/// `[OPTION...] [--] COMMAND [ARGUMENT...]`, with whether `--accept` was one of the options, and those about a new sandbox.
+priv fn parse_launch(args: Vec<str>, usage: str) -> (Launch, bool, LogWish, Isolation) fails { Misuse } {
     let launch = Launch { command: [] }
     let accept = false
     let log = LogWish {}
+    let isolation = Isolation.Native
     let at: u64 = 0
     while at < args.len() && args[at].starts_with("-") && args[at] != "--" {
         if args[at] == "--accept" {
             accept = true
+            at += 1
+        } else if args[at] == "--vm" {
+            isolation = .Vm
             at += 1
         } else {
             at = if parse_log_option(mut log, args[at]) { at + 1 } else { parse_option(mut launch, args, at)? }
@@ -154,7 +159,7 @@ priv fn parse_launch(args: Vec<str>, usage: str) -> (Launch, bool, LogWish) fail
     if at < args.len() && args[at] == "--" { at += 1 }
     launch.command = args.slice(at, args.len())
     if launch.command.is_empty() { fail misuse("There is no command to run.", "Put it at the end: $usage npm test") }
-    (launch, accept, log)
+    (launch, accept, log, isolation)
 }
 
 /// Reads the option at `at`, and answers the place of the next one.
@@ -225,10 +230,14 @@ priv fn parse_config_request(args: Vec<str>) -> Request fails { Misuse } {
 priv fn parse_create(args: Vec<str>) -> Request fails { Misuse } {
     let json = false
     let log = LogWish {}
+    let isolation = Isolation.Native
     let at: u64 = 0
     while at < args.len() {
         if args[at] == "--json" {
             json = true
+            at += 1
+        } else if args[at] == "--vm" {
+            isolation = .Vm
             at += 1
         } else {
             let known: Vec<str> = ["--json"]
@@ -237,7 +246,7 @@ priv fn parse_create(args: Vec<str>) -> Request fails { Misuse } {
             at += 1
         }
     }
-    .Create { json, log }
+    .Create { json, log, isolation }
 }
 
 /// `[ID] [--json | --otel] [--follow]`

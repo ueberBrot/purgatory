@@ -1,0 +1,31 @@
+namespace purgatory
+
+/// The first word when Purgatory starts itself to be a virtual machine, and to run a command in one. The folder with these
+/// files comes next.
+const AS_MACHINE: str = "__machine"
+const IN_MACHINE: str = "__in-machine"
+/// A `microvm.Machine` and a `microvm.Job`.
+const MACHINE_FILE: str = "machine.json"
+const JOB_FILE: str = "job.json"
+
+priv fn run_machine_mode(args: Vec<str>) -> u8 needs { Machine, microvm.Krun, microvm.Loader } fails { std.sys.IoError } {
+    let folder = args.get_cloned(1) ?? ""
+    let machine: microvm.Machine = std.json.decode(platform.text_at("$folder/$MACHINE_FILE")) catch { _ => fail std.sys.io(.Invalid, "$folder/$MACHINE_FILE") }
+    try {
+        if args[0] == AS_MACHINE {
+            machine.run()?
+            return 0
+        }
+        let job: microvm.Job = std.json.decode(platform.text_at("$folder/$JOB_FILE")) catch { _ => fail std.sys.io(.Invalid, "$folder/$JOB_FILE") }
+        // The environment in it can hold tokens, and a killed Purgatory would leave it behind.
+        std.sys.Fs.remove("$folder/$JOB_FILE")?
+        job.run(machine, std.sys.Command { args: [AS_MACHINE, folder], ..std.sys.command(platform.own_path()?) })?
+    } catch {
+        microvm.Broken { what } => {
+            std.sys.Stdio.eprintln("purgatory: $what")
+            PURGATORY_FAILED
+        }
+        std.os.Errno { code } => fail std.sys.io_of(code, "machine")
+        _ => ?
+    }
+}

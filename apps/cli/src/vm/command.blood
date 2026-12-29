@@ -1,0 +1,37 @@
+namespace purgatory
+
+/// The number of the user in the machine. Claude Code doesn't work by itself when it runs as root.
+const MACHINE_USER: u32 = 1000
+const MACHINE_PATH: str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+/// The call that starts the command in a machine of its own. The machine runs under the rules of the sandbox itself, so
+/// whoever broke out of it would be in there.
+priv fn machine_command(box: Sandbox, home: str, launch: Launch, gates: Gates, proxy: gateway.ProxyAddress, cwd: str, run: str) -> std.sys.Command
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError }
+{
+    check_for_machine(launch)?
+    let purgatory = purgatory_folder(home)?
+    let files = files_for_machines(purgatory) ?? fail .MachineMissing
+    if !std.sys.Fs.exists(box.disk())? { clone_entry(first_disk(purgatory), box.disk())? }
+    // Seatbelt compares paths without links, and `/tmp` is one.
+    let own = std.sys.Fs.resolve(gates.folder)?
+    let (connect, listen) = launch.ports()
+    connect.push(proxy.port)
+    let machine = microvm.Machine {
+        library: files.library, starter: files.starter, kernel: files.kernel, root: .Disk(box.disk()), own: own.clone(),
+        folders: [microvm.Folder { host: folder.clone(), at: folder.clone(), owner: MACHINE_USER } for folder in [box.project(), box.home(), box.temp()]],
+        outward: [microvm.Outward { port, socket: gates.outward(port) } for port in connect],
+        served: [microvm.Served { port, lines: gates.inward(port), servers: gates.server(port) } for port in listen],
+    }
+    let job = microvm.Job { program: launch.command.clone(), env: command_environment(box, launch.env, proxy, launch.allow), cwd: cwd.clone(), user: MACHINE_USER }
+    std.sys.write_text("$own/$MACHINE_FILE", std.json.encode(machine))?
+    std.sys.write_text("$own/$JOB_FILE", std.json.encode(job))?
+    // The machine can't read the program itself when it lies in the project.
+    std.sys.Fs.copy_file(gates.purgatory, "$own/purgatory")?
+    let rules = box.rules(home)?
+    rules.writable.append_move([own.clone(), box.disk()])
+    rules.readable.push(vm_folder(purgatory))
+    rules.own_terminal = launch.terminal.is_some()
+    rules.run = .Some(run.clone())
+    command_of(confined(rules, ["$own/purgatory", IN_MACHINE, own.clone()])?, "/", ["PATH=/usr/bin:/bin"])
+}

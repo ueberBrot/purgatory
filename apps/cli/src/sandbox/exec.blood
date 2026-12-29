@@ -96,11 +96,15 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     defer take_back_login(box, home)?
     let lock = hold_sandbox(box, .Shared)?
     defer std.sys.Fs.close_quiet(move lock)
+    let in_machine = box.isolation is .Vm
+    let disks = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move disks) { move disk => std.sys.Fs.close_quiet(move disk) }
+    if in_machine { disks.push_linear(hold_disk(box)?) }
     if launch.codex_login { lend_codex_login(box, home)? }
-    let gates: Option<Gates> = if platform.is_linux() { .Some(make_gates()?) } else { .None }
+    let gates: Option<Gates> = if in_machine || platform.is_linux() { .Some(make_gates()?) } else { .None }
     defer { if gates is .Some(own) { let _ = try std.sys.Fs.remove_tree(own.folder) } }
-    // On macOS, the command reaches the host's ports by itself.
-    let (connect, listen) = if platform.is_linux() { launch.ports() } else { (Vec.new<u16>(), Vec.new<u16>()) }
+    // Under Seatbelt, the command reaches the host's ports by itself.
+    let (connect, listen) = if gates.is_some() { launch.ports() } else { (Vec.new<u16>(), Vec.new<u16>()) }
     let inner_port = proxy_port_beside(connect, listen)
     let proxy = gateway.listen_at(if gates is .Some(own) { .Socket(own.outward(inner_port)) } else { .Port(0) })?
     defer std.sys.Net.close_quiet(move proxy)
@@ -135,7 +139,7 @@ priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<gateway.NetworkR
     needs { SessionReading, gateway.NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
 {
     gateway.serve_each(.Clients(listener.borrow().raw_fd())) { client =>
-        gateway.serve_proxy_client(client, key, allowed, { => is_from_run(client, run) }) { attempt => note_attempt(box, run, blocked, attempt) }
+        gateway.serve_proxy_client(client, key, allowed, { => key.is_empty() || is_from_run(client, run) }) { attempt => note_attempt(box, run, blocked, attempt) }
     }
 }
 
@@ -169,7 +173,7 @@ priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, held: Vec<s
 
 /// The host's ports that it may connect to, and those that it may listen on, each of them once. What it may listen on, it
 /// reaches without the host.
-priv fn Launch.ports(launch: Launch) -> (Vec<u16>, Vec<u16>) {
+pub fn Launch.ports(launch: Launch) -> (Vec<u16>, Vec<u16>) {
     let (connect, listen): (Vec<u16>, Vec<u16>) = ([], [])
     for port in launch.listen { if !listen.contains(port) { listen.push(port) } }
     for rule in launch.allow { if rule is .LocalPort(port) && !connect.contains(port) && !listen.contains(port) { connect.push(port) } }
@@ -221,12 +225,13 @@ const WITHOUT_READING: str = """
 
 /// The call that starts the command in the sandbox, with this proxy.
 priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
-    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError }
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     let cwd = std.path.normalize(std.path.join(box.project(), launch.cwd))
     let own: Vec<str> = [box.project(), box.home(), box.temp()]
     if !(own.any() { folder => cwd == folder || cwd.starts_with("$folder/") }) { fail .OutsideOfCopy(launch.cwd.clone()) }
     if (try std.sys.Fs.list(cwd)).is_err() { fail .NoFolderInCopy(launch.cwd.clone()) }
+    if box.isolation is .Vm && gates is .Some(own) { return machine_command(box, home, launch, own, proxy, cwd, run)? }
     let env = command_environment(box, launch.env, proxy, launch.allow, door)
     check_program(launch.command[0], cwd, env)?
     let local_ports: Vec<u16> = [proxy.port]

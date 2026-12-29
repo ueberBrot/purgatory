@@ -35,7 +35,7 @@ On a pull request, CI tests only Linux. Machines with macOS are rare, so they ru
 On Linux, build Purgatory first and pass it to the tests:
 
 ```sh
-blood build purgatory.main -o ./purgatory
+scripts/build.sh ./purgatory
 PURGATORY_TESTED_PROGRAM=$PWD/purgatory vp run test:blood
 ```
 

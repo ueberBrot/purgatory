@@ -62,7 +62,7 @@ export default defineConfig({
     cache: false,
     tasks: {
       bench: "vpx bench/run.ts",
-      build: "blood build purgatory.main --release -o ./purgatory",
+      build: "scripts/build.sh ./purgatory --release",
       check: [
         "blood check --all-errors",
         "blood lint",

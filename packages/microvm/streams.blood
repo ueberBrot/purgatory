@@ -1,0 +1,76 @@
+namespace microvm
+
+/// The input, output and errors of a program in the machine, each one on a connection that the machine makes.
+priv struct Streams { priv listener: std.os.Fd }
+
+const CAN_READ: i16 = 1
+const LOOK_AGAIN_MS: i32 = 20
+const MOVED_AT_ONCE: u64 = 262_144
+
+/// Has to be there before the machine is.
+priv fn listen_for_streams(machine: Machine) -> Streams needs { std.os.Libc } fails { std.os.Errno } {
+    Streams { listener: std.os.unix_listen(machine.streams(), 3)? }
+}
+
+pub fn Streams.close(move streams: Streams) needs { std.os.Libc } {
+    let Streams { listener } = move streams
+    std.os.close_quiet(move listener)
+}
+
+/// The next connection. They come in the order input, output, errors. None when the program is over without one.
+pub fn Streams.next(streams: Streams, is_over: std.sync.Atomic<bool>) -> Option<std.os.Fd> from {} needs { std.os.Libc, std.sys.Net } {
+    while std.os.term_poll(streams.listener.borrow().raw_fd(), CAN_READ, LOOK_AGAIN_MS) <= 0 {
+        if is_over.load(.Acquire) { return .None }
+    }
+    (try std.sys.Net.accept(streams.listener)).ok()
+}
+
+/// Moves everything until the program is over and has said all.
+priv fn carry(streams: Streams, is_over: std.sync.Atomic<bool>) needs { Loader, std.os.Libc, std.sys.Net, std.tasks.Tasks } {
+    let .Some(input) = streams.next(is_over) else { return }
+    defer std.sys.Net.close_quiet(move input)
+    let .Some(output) = streams.next(is_over) else { return }
+    defer std.sys.Net.close_quiet(move output)
+    let .Some(errors) = streams.next(is_over) else { return }
+    defer std.sys.Net.close_quiet(move errors)
+    scope {
+        let first = fork { bring_input(input, is_over) }
+        let second = fork { bring_output(output, 1) }
+        let third = fork { bring_output(errors, 2) }
+        std.tasks.Task.join_ok(move third)
+        std.tasks.Task.join_ok(move second)
+        std.tasks.Task.join_ok(move first)
+    }
+}
+
+/// Brings this process's input to the program, until one of them ends.
+priv fn bring_input(program: std.os.Fd, is_over: std.sync.Atomic<bool>) needs { Loader, std.os.Libc, std.sys.Net } {
+    let bytes: Vec<u8> = Vec.filled(MOVED_AT_ONCE, 0u8)
+    while !is_over.load(.Acquire) {
+        // A file is always ready, and some answer with an error here that can be read all the same.
+        if std.os.term_poll(0, CAN_READ, LOOK_AGAIN_MS) == 0 { continue }
+        let length = std.sys.read_raw(0, mut bytes) ?? 0
+        if length == 0 || (try std.sys.Net.send(program, bytes[0..length])).is_err() { break }
+    }
+    hang_up(program)
+}
+
+/// Brings what the program writes to `target`, until the program has said everything or nobody listens any more.
+priv fn bring_output(program: std.os.Fd, target: i32) needs { Loader, std.os.Libc } {
+    let bytes: Vec<u8> = Vec.filled(MOVED_AT_ONCE, 0u8)
+    loop {
+        let length = std.sys.read_raw(program.borrow().raw_fd(), mut bytes) ?? 0
+        if length == 0 || (try std.os.write_raw_all(target, bytes[0..length])).is_err() { break }
+    }
+    hang_up(program)
+}
+
+/// Tells the machine that nothing goes either way any more, so that a program without a listener learns of it. macOS refuses
+/// to end both directions at once when the other side has ended one.
+priv fn hang_up(program: std.os.Fd) needs { Loader } {
+    for way in [READING, WRITING] { Loader.shut_down(program.borrow().raw_fd(), way) ?? 0 }
+}
+
+/// `SHUT_RD` and `SHUT_WR`
+const READING: i32 = 0
+const WRITING: i32 = 1

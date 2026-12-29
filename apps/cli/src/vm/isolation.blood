@@ -1,0 +1,43 @@
+namespace purgatory
+
+/// What keeps the commands of a sandbox in it. It is chosen when the sandbox is made, and never changes.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Isolation {
+    /// The rules of the system: Seatbelt or bubblewrap.
+    Native
+    /// A Linux of its own, in a virtual machine.
+    Vm
+}
+
+/// The parts of machines, for all sandboxes.
+priv fn vm_folder(purgatory: str) -> str { "$purgatory/vm" }
+
+/// The disk that each sandbox gets a clone of. The setup makes it. Another way to make it needs another name.
+priv fn first_disk(purgatory: str) -> str { "${vm_folder(purgatory)}/debian-13-1.raw" }
+
+/// None until the setup is done.
+priv fn files_for_machines(purgatory: str) -> Option<vm_parts.MachineFiles> needs { std.sys.Fs } {
+    if platform.is_there(first_disk(purgatory)) { vm_parts.machine_files(vm_folder(purgatory)) } else { .None }
+}
+
+/// The machine's own disk, with everything that commands installed.
+pub fn Sandbox.disk(box: Sandbox) -> str { "${box.root}/disk.raw" }
+
+/// Two machines can't write to one disk. Holds it until the answer is closed.
+priv fn hold_disk(box: Sandbox) -> std.os.Fd needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let fd = std.sys.Fs.open("${box.root}/disk.lock", .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)? } catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => fail .MachineBusy(box.id.clone()),
+        _ => ?,
+    }
+    fd
+}
+
+/// Fails when the command wants something that only the host can do.
+priv fn check_for_machine(launch: Launch) fails { Error } {
+    if launch.ssh.is_some() { fail .NotInMachine("--auth ssh") }
+    if launch.macos_certificates { fail .NotInMachine("--macos-certificates") }
+    if (launch.allow.any() { rule => rule is .LocalPorts }) { fail .NotInMachine("--allow localhost") }
+}

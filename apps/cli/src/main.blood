@@ -6,7 +6,16 @@ const NO_PROGRAM: u8 = 127
 
 pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
     let args = std.os.args()
-    try { provide { Machine } { if args.get_cloned(0) == .Some(INSIDE) { run_inside(args)? } else if args.get_cloned(0) == .Some(AS_SSH) { run_as_ssh(args)? } else { answer(parse_request(args)?)? } } } catch {
+    try {
+        provide { Machine } {
+            match args.get_cloned(0) ?? "" {
+                word if word == AS_MACHINE || word == IN_MACHINE => provide { std.Unsafe } { provide { microvm.Krun, microvm.Loader } { run_machine_mode(args)? } },
+                word if word == INSIDE => run_inside(args)?,
+                word if word == AS_SSH => run_as_ssh(args)?,
+                _ => answer(parse_request(args)?)?,
+            }
+        }
+    } catch {
         Misuse { trouble } => failed(.Misuse, trouble),
         Error.NoProgram(name) => {
             let _ = refuse(Error.NoProgram(name))
@@ -57,8 +66,8 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
     match request {
         .Upgrade => upgrade_and_report()?,
         .Uninstall(purge) => uninstall_and_report(home, purge)?,
-        .Run { launch, accept, log } => {
-            let box = new_sandbox(home, log)?
+        .Run { launch, accept, log, isolation } => {
+            let box = new_sandbox(home, log, isolation)?
             say("Sandbox ${box.id} is a copy of ${plain_text.named(box.original)}")
             let outcome = run_and_report(box, home, launch, mut held) catch {
                 e => {
@@ -78,8 +87,8 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             return outcome.status
         }
         .Exec { id, launch } => return run_and_report(find_sandbox(home, ".", .Some(id.clone()))?, home, launch, mut held)?.status,
-        .Create { json, log } => {
-            let box = new_sandbox(home, log)?
+        .Create { json, log, isolation } => {
+            let box = new_sandbox(home, log, isolation)?
             print_line(if json { json_line(box.described()) } else { box.id })?
         }
         .List { json } => {
@@ -173,12 +182,13 @@ priv fn uninstall_and_report(home: str, purge: bool) needs { Machine } fails { E
 }
 
 /// Makes a sandbox of the current folder, and begins its log.
-priv fn new_sandbox(home: str, log: LogWish) -> Sandbox needs { Machine } fails { Error, std.sys.IoError } {
+priv fn new_sandbox(home: str, log: LogWish, isolation: Isolation) -> Sandbox needs { Machine } fails { Error, std.sys.IoError } {
     let purgatory = purgatory_folder(home)?
+    if isolation is .Vm && files_for_machines(purgatory).is_none() { fail .MachineMissing }
     let config = read_config(purgatory)?
     let signals = watch_stops()?
     defer signals.close()?
-    let box = create_sandbox(".", home, config.log_settings(log))?
+    let box = create_sandbox(".", home, config.log_settings(log), isolation)?
     // The next one tries again.
     delete_unfinished(purgatory) ?? ()
     say_problem(log_event(box, .Created { project: box.original.clone() }))

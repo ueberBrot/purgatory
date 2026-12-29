@@ -15,6 +15,8 @@ test "programs read a word that says what they can do" {
         (.ReviewOutdated("ab12"), "review_outdated"),
         (.ChangedMeanwhile { id: "ab12", path: "a" }, "partly_accepted"),
         (.NoBubblewrap("Install it."), "sandbox_unavailable"),
+        (.MachineMissing, "vm_not_ready"),
+        (.MachineBusy("ab12"), "still_running"),
     ]
     for (e, word) in cases {
         assert e.code().word() == word

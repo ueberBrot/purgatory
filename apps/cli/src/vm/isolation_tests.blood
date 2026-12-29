@@ -1,0 +1,46 @@
+namespace purgatory
+
+test "a sandbox from before there were machines has none" {
+    let box = Sandbox { id: "ab12", root: "/r", original: "/o", isolation: .Vm }
+    let record = std.json.encode(box)
+    assert record.contains("\"isolation\":\"vm\"") && std.json.decode<Sandbox>(record)? == box
+    assert std.json.decode<Sandbox>(record.replace(",\"isolation\":\"vm\"", ""))?.isolation == .Native
+}
+
+test "what only the host can do is refused in a machine" {
+    let refused: Vec<(Launch, str)> = [
+        (Launch { command: ["git"], ssh: .Some(.Fetch) }, "--auth ssh"),
+        (Launch { command: ["go"], macos_certificates: true }, "--macos-certificates"),
+        (Launch { command: ["ls"], allow: [.LocalPorts] }, "--allow localhost"),
+    ]
+    for (launch, option) in refused {
+        assert (try check_for_machine(launch)) == .Err(.NotInMachine(option.clone()))
+    }
+    check_for_machine(Launch { command: ["ls"], allow: [.LocalPort(5432), .Host("a.b")], listen: [3000], codex_login: true })?
+}
+
+test "a second command waits for its turn on the disk of a machine" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = Sandbox { id: "ab12", root: at, original: "/o", isolation: .Vm }
+        if true {
+            let first = hold_disk(box)?
+            defer std.sys.Fs.close_quiet(move first)
+            let is_busy = try { std.sys.Fs.close_quiet(hold_disk(box)?); false } catch { Error.MachineBusy(_) => true, _ => ? }
+            assert is_busy
+        }
+        std.sys.Fs.close_quiet(hold_disk(box)?)
+    }
+}
+
+test "no sandbox is made while the parts of machines are missing" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        assert files_for_machines(at).is_none()
+        std.sys.Fs.make_dir_all(vm_folder(at))?
+        std.sys.write_text(first_disk(at), "")?
+        assert files_for_machines(at).is_none()
+    }
+}
