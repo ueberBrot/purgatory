@@ -2,8 +2,9 @@ Package {
     name: "purgatory"
     version: "0.0.3"
     entry: "purgatory.main"
-    ffi: Ffi { symbols: ["fchflags", "fgetattrlist", "freeifaddrs", "getattrlistbulk", "getdents64", "getifaddrs", "getsid", "memcpy", "proc_listpids", "sandbox_check"] }
+    ffi: Ffi { symbols: ["fchflags", "fgetattrlist", "getattrlistbulk", "getdents64", "getsid", "memcpy", "proc_listpids", "sandbox_check"] }
     deps: [
+        Dep { name: "gateway", caps: [.Fs], allow_ffi: true }
         Dep { name: "plain_text" }
         Dep { name: "platform", caps: [.Fs], allow_ffi: true }
         Dep { name: "diff", source: .Blood, caps: [], allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }

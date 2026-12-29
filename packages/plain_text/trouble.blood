@@ -1,0 +1,14 @@
+namespace plain_text
+
+/// What went wrong, and what the user can do about it. Nothing goes wrong without a way out.
+@derive(Eq)
+pub struct Trouble { problem: str, fix: str }
+
+/// Both parts of it.
+pub fn trouble_of(problem: str, fix: str) -> Trouble { Trouble { problem: problem.clone(), fix: fix.clone() } }
+
+/// Both in one text, for a window or a tool.
+pub fn Trouble.text(trouble: Trouble) -> str { "${trouble.problem}\n\n${trouble.fix}" }
+
+/// Both in one line.
+pub fn Trouble.line(trouble: Trouble) -> str { std.text.replace("${trouble.problem} ${trouble.fix}", "\n", " ") }

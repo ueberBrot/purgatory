@@ -1,0 +1,11 @@
+Package {
+    name: "gateway"
+    caps: [.Fs]
+    test_caps: [.Net, .Scheduler]
+    ffi: Ffi { symbols: ["freeifaddrs", "getifaddrs", "memcpy"] }
+    deps: [
+        Dep { name: "plain_text" }
+        Dep { name: "platform", caps: [.Fs], allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

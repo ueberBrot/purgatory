@@ -1,4 +1,4 @@
-namespace purgatory
+namespace gateway
 
 /// Tells the addresses of this computer. The system makes a list of them in its own memory: `struct ifaddrs`.
 pub shareable extern service NetworkReading {

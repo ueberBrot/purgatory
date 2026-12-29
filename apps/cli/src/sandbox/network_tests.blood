@@ -12,7 +12,7 @@ const BODY_LINES: u64 = 200_000
 
 /// Answers every connection with its request and many lines, like a web server that closes when it is done.
 priv fn serve_web(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
-    let waiter = Waiter.new() catch { std.sys.IoError { .. } => return }
+    let waiter = gateway.Waiter.new() catch { std.sys.IoError { .. } => return }
     defer waiter.close()
     waiter.watch(listener, .Listener) catch { std.sys.IoError { .. } => return }
     let body = "line\n".repeat(BODY_LINES)
@@ -40,6 +40,16 @@ const TUNNEL: str = """
     }
     """
 
+priv fn two_bytes(number: u64) -> str { std.enc.hex_str([(number / 256).to_u8(), (number % 256).to_u8()]) }
+
+/// The first message of a TLS connection to this host, in hexadecimal digits.
+priv fn hello_to(host: str) -> str {
+    let length = host.len()
+    let name = "0000${two_bytes(length + 5)}${two_bytes(length + 3)}00${two_bytes(length)}${std.enc.hex_str(std.bytes.of_str(host))}"
+    let body = "0303${"00".repeat(32)}00000213010100${two_bytes(length + 9)}$name"
+    "160301${two_bytes(length + 56)}0100${two_bytes(length + 52)}$body"
+}
+
 test "a command reaches the hosts that it may reach, and nothing else" {
     provide { Machine } {
         let (temp, at) = temp_folder()?
@@ -63,8 +73,8 @@ test "a command reaches the hosts that it may reach, and nothing else" {
             get --noproxy '*' http://web.example/ | grep -c 'not resolve'
             get --noproxy '*' "http://127.0.0.1:$$1/" | grep -c 'connect'
             """
-        let command: Vec<str> = ["/bin/sh", "-c", script, "sh", "$port", std.enc.hex_str(hello_for("web.example")), std.enc.hex_str(hello_for("other.example"))]
-        let allow: Vec<NetworkRule> = [.Host("web.example"), .Host("inside.example")]
+        let command: Vec<str> = ["/bin/sh", "-c", script, "sh", "$port", hello_to("web.example"), hello_to("other.example")]
+        let allow: Vec<gateway.NetworkRule> = [.Host("web.example"), .Host("inside.example")]
         let outcome = scope {
             let serving = fork { serve_web(web) }
             let ran: Option<Outcome> = provide { std.sys.Net.Rerouted(port), std.sys.Dns.Memory } {
@@ -107,9 +117,9 @@ test "a command that asks for very many hosts can't hide that there were more" {
         let box = put_victim_sandbox(at)?
         let script = "for i in $$(seq 60); do curl -s -m 5 https://web$$i.example/ & done; wait"
         let blocked = exec_in_sandbox(box, "$at/home", Launch { command: ["/bin/sh", "-c", script] })?.blocked
-        assert blocked.len() == MOST_REPORTED + 1 && blocked[MOST_REPORTED] == .More
+        assert blocked.len() == gateway.MOST_REPORTED + 1 && blocked[gateway.MOST_REPORTED] == .More
         let events = logged_events("$at/home", box.id)?
-        assert events[events.len() - 1] is .Ended { more_blocked: .Some(true), blocked, .. } && blocked.len() == MOST_REPORTED
+        assert events[events.len() - 1] is .Ended { more_blocked: .Some(true), blocked, .. } && blocked.len() == gateway.MOST_REPORTED
     }
 }
 
@@ -176,8 +186,8 @@ test "a command reaches the local port that it may reach, and no other" {
             for port in "$$@"; do /usr/bin/nc -z -w 3 127.0.0.1 "$$port" && echo "$$port"; done
             """
         let command: Vec<str> = ["/bin/sh", "-c", script, "sh", "$port", "${std.sys.Net.local_port(closed)?}"]
-        let alone: Vec<NetworkRule> = [.LocalPort(port)]
-        let with_a_host: Vec<NetworkRule> = [.LocalPort(port), .Host("web.example")]
+        let alone: Vec<gateway.NetworkRule> = [.LocalPort(port)]
+        let with_a_host: Vec<gateway.NetworkRule> = [.LocalPort(port), .Host("web.example")]
         for allow in [alone, with_a_host] {
             exec_in_sandbox(box, "$at/home", Launch { command: command.clone(), allow: allow.clone() })?
             assert std.sys.Fs.read_text("${box.home()}/output")? == "$port\n"
@@ -222,11 +232,11 @@ test "a command answers on the port that it may listen on, and on no other" {
             touch "$$3/asked"
             """
         let command: Vec<str> = ["/bin/sh", "-c", serve, "sh", "$open", "$closed", "$taken"]
-        let allow: Vec<NetworkRule> = [.LocalPort(closed)]
+        let allow: Vec<gateway.NetworkRule> = [.LocalPort(closed)]
         scope {
             let asking = fork { (try run_program(["/bin/sh", "-c", ask.clone(), "sh", "$open", "$closed", box.project()])).ok() }
             let ran: Option<Outcome> = try exec_in_sandbox(box, "$at/home", Launch { command, allow, listen: [open, taken, PROXY_PORT] })
-            let blocked: Vec<Refusal> = if platform.is_linux() { [.PortTaken(taken)] } else { [] }
+            let blocked: Vec<gateway.Refusal> = if platform.is_linux() { [.PortTaken(taken)] } else { [] }
             assert ran == .Some(Outcome { status: 0, blocked })
             let answers = std.tasks.Task.join_ok(move asking).map({ move output => output.stdout })
             assert answers == .Some("from $open\nfree\n")
@@ -279,8 +289,8 @@ test "tests that start a server on any free port need all local ports" {
             print IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $$server->sockport) ? "connected" : "alone";
             """
         let command: Vec<str> = ["/usr/bin/perl", "-e", script]
-        let some: Vec<NetworkRule> = [.LocalPort(3000)]
-        let all: Vec<NetworkRule> = [.LocalPorts]
+        let some: Vec<gateway.NetworkRule> = [.LocalPort(3000)]
+        let all: Vec<gateway.NetworkRule> = [.LocalPorts]
         // On Linux, a command's own ports are nobody else's.
         for (allow, outcome) in [(some, if platform.is_linux() { "connected" } else { "refused" }), (all, "connected")] {
             exec_in_sandbox(box, "$at/home", Launch { command: command.clone(), allow: allow.clone() })?

@@ -1,11 +1,11 @@
-namespace purgatory
+namespace gateway
 
 /// A place that takes connections: a port of this machine, or a socket in a folder.
 @derive(Eq)
 pub enum Gate { Port(u16), Socket(str) }
 
 /// Listens at a place. The backlog holds the clients that come while others are served.
-priv fn listen_at(gate: Gate) -> std.os.Fd from {} needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+pub fn listen_at(gate: Gate) -> std.os.Fd from {} needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
     let listener = match gate {
         .Port(port) => std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?,
         .Socket(path) => std.os.unix_listen(path, 128) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) },
@@ -36,7 +36,7 @@ priv fn connect_at(gate: Gate, mut waiter: Waiter) -> Option<std.os.Fd> from {}
 }
 
 /// Passes every client of `listener` on to a place, until its task is cancelled.
-priv fn forward(listener: std.os.Fd, to: Gate) needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } {
+pub fn forward(listener: std.os.Fd, to: Gate) needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } {
     // A client whose connection fails sees that by itself.
     serve_each(.Clients(listener.borrow().raw_fd())) { client => pass_on(client, to) ?? () }
 }
@@ -59,7 +59,7 @@ const PORT_CHECK_MS: i64 = 50
 ///
 /// Nothing out here can connect to a network in there. So the sandbox connects to `servers` while it has a server, and it
 /// always keeps one of the `lines` open, see `answer_calls`. A byte on it says that somebody calls.
-priv fn call_in(port: u16, servers: std.os.Fd, lines: std.os.Fd, blocked: std.sync.Mutex<Vec<Refusal>>)
+pub fn call_in(port: u16, servers: std.os.Fd, lines: std.os.Fd, blocked: std.sync.Mutex<Vec<Refusal>>)
     needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
 {
     serve_each(.Clients(servers.borrow().raw_fd())) { server => call_server(port, server, lines, blocked) }
@@ -131,12 +131,12 @@ priv fn put_through(client: std.os.Fd, lines: std.os.Fd) needs { std.os.Libc, st
 const CALL: str = "!"
 
 /// The other end of `call_in`, in the sandbox: it passes every call on to the server on this port.
-priv fn answer_calls(lines: Gate, port: u16) needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } {
+pub fn answer_calls(lines: Gate, port: u16) needs { std.sys.Net, std.sys.Poll, std.os.Libc, std.tasks.Tasks } {
     serve_each(.Calls(lines.clone())) { line => pass_on(line, .Port(port)) ?? () }
 }
 
 /// Stays connected to a socket out there while a server in the sandbox listens on the port.
-priv fn tell_of_servers(outside: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.os.Libc, std.tasks.Tasks } {
+pub fn tell_of_servers(outside: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.os.Libc, std.tasks.Tasks } {
     while wait_for_server(port, true) {
         let connection = std.os.unix_connect_nonblocking(outside) catch { std.os.Errno { .. } => return }
         defer std.sys.Net.close_quiet(move connection)

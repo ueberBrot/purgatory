@@ -51,9 +51,9 @@ pub struct SshCall {
 pub fn SshCall.command(call: SshCall) -> str { "${if call.pushes { PUSH_PROGRAM } else { FETCH_PROGRAM }} ${in_git_shell_quotes(call.remote.path)}" }
 
 /// Why git in the sandbox doesn't get there.
-pub struct SshRefusal { trouble: Trouble }
+pub struct SshRefusal { trouble: plain_text.Trouble }
 
-priv fn refuse_ssh(problem: str, fix: str) -> SshRefusal { SshRefusal { trouble: trouble_of(problem, fix) } }
+priv fn refuse_ssh(problem: str, fix: str) -> SshRefusal { SshRefusal { trouble: plain_text.trouble_of(problem, fix) } }
 
 /// The call that git in the sandbox wants: `words` are its protocol and what it gave to ssh. `fetches` and `pushes` are the
 /// remotes of the project.

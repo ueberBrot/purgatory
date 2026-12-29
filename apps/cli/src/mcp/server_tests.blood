@@ -427,7 +427,7 @@ test "a rejected non-HTTPS connection announces one denial without recording an 
         let box = put_sandbox(home, ["a"])?
         let (path, pipe) = listen_to_project("$home/.purgatory", box.original, random_id()?)?
         defer { std.sys.Fs.close_quiet(move pipe); std.sys.Fs.remove(path) ?? () }
-        let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
+        let blocked = std.sync.Mutex.new<Vec<gateway.Refusal>>([])
         defer { let _ = std.sync.Mutex.into_inner(move blocked) }
         report_refusal(box, "run", blocked, .NotHttps("unverified.example"))
         report_refusal(box, "run", blocked, .NotHttps("unverified.example"))

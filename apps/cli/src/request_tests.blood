@@ -155,7 +155,7 @@ test "only a new run can accept by itself" {
 }
 
 test "lending a login allows its hosts" {
-    let launch = Launch { command: ["codex"], codex_login: true, allow: parse_network_rules("codex") ?? [] }
+    let launch = Launch { command: ["codex"], codex_login: true, allow: gateway.parse_network_rules("codex") ?? [] }
     assert parse_request(["run", "--auth", "codex", "--", "codex"])? == .Run { launch, accept: false, log: LogWish {} }
 }
 

@@ -114,7 +114,7 @@ test "a command gets the sandbox's folders and three host variables" {
         std.sys.Env.Test.set("TMPDIR", "/var/folders/me")
         std.sys.Env.Test.set("AWS_SECRET_ACCESS_KEY", "secret")
         std.sys.Env.Test.set("SSH_AUTH_SOCK", "/tmp/agent")
-        let entries = command_environment(Sandbox { id: "box", root: "/box", original: "/work" }, [], ProxyAddress { port: 8080 })
+        let entries = command_environment(Sandbox { id: "box", root: "/box", original: "/work" }, [], gateway.ProxyAddress { port: 8080 })
         let own = [entry.clone() for entry in entries if !entry.contains("8080") && !entry.starts_with("SSL_CERT_FILE=")]
         own.sort()
         assert entries.len() - own.len() == if platform.is_linux() { 4 } else { 5 }
@@ -148,7 +148,7 @@ test "a command gets the variables that the user asks for" {
         std.sys.Env.Test.set("HTTPS_PROXY", "http://proxy.company")
         std.sys.Env.Test.set("SSL_CERT_FILE", "/company.pem")
         let box = Sandbox { id: "box", root: "/box", original: "/work" }
-        let entries = command_environment(box, ["TOKEN", "MISSING", "SSL_CERT_FILE", "HOME", "HTTPS_PROXY", "PATH=/mine", "EMPTY=", "SUM=1+1=2"], ProxyAddress { port: 8080 })
+        let entries = command_environment(box, ["TOKEN", "MISSING", "SSL_CERT_FILE", "HOME", "HTTPS_PROXY", "PATH=/mine", "EMPTY=", "SUM=1+1=2"], gateway.ProxyAddress { port: 8080 })
         for expected in ["TOKEN=secret", "SSL_CERT_FILE=/company.pem", "HOME=/box/home", "HTTPS_PROXY=http://127.0.0.1:8080", "PATH=/mine", "EMPTY=", "SUM=1+1=2"] { assert entries.contains(expected) }
         assert entries.len() == 23
     }
@@ -157,14 +157,14 @@ test "a command gets the variables that the user asks for" {
 test "Claude Code only calls the hosts that it needs, unless the whole internet is allowed" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         let box = Sandbox { id: "box", root: "/box", original: "/work" }
-        let (claude, npm) = (parse_network_rules("claude") ?? [], parse_network_rules("npm") ?? [])
+        let (claude, npm) = (gateway.parse_network_rules("claude") ?? [], gateway.parse_network_rules("npm") ?? [])
         let everything = claude.clone()
         everything.push(.Internet)
         let quiet = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
         for (allow, is_quiet) in [(claude.clone(), true), (npm, false), (everything, false)] {
-            assert command_environment(box, [], ProxyAddress { port: 8080 }, allow).contains(quiet) == is_quiet
+            assert command_environment(box, [], gateway.ProxyAddress { port: 8080 }, allow).contains(quiet) == is_quiet
         }
-        assert !command_environment(box, ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="], ProxyAddress { port: 8080 }, claude).contains(quiet)
+        assert !command_environment(box, ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="], gateway.ProxyAddress { port: 8080 }, claude).contains(quiet)
     }
 }
 
@@ -215,12 +215,12 @@ test "a command finds the Rust toolchains of the user" {
         std.sys.Env.Test.set("HOME", "/me")
         std.sys.Fs.make_dir_all("/me/.rustup")?
         let box = Sandbox { id: "box", root: "/box", original: "/work" }
-        assert command_environment(box, [], ProxyAddress { port: 8080 }).contains("RUSTUP_HOME=/me/.rustup")
-        assert command_environment(box, ["RUSTUP_HOME=/mine"], ProxyAddress { port: 8080 }).contains("RUSTUP_HOME=/mine")
+        assert command_environment(box, [], gateway.ProxyAddress { port: 8080 }).contains("RUSTUP_HOME=/me/.rustup")
+        assert command_environment(box, ["RUSTUP_HOME=/mine"], gateway.ProxyAddress { port: 8080 }).contains("RUSTUP_HOME=/mine")
         // Inside the copy, a command could change it, and an accept would bring that back.
         std.sys.Fs.make_dir_all("tools")?
         std.sys.Env.Test.set("RUSTUP_HOME", "tools")
-        assert !(command_environment(box, [], ProxyAddress { port: 8080 }).any() { entry => entry.starts_with("RUSTUP_HOME=") })
+        assert !(command_environment(box, [], gateway.ProxyAddress { port: 8080 }).any() { entry => entry.starts_with("RUSTUP_HOME=") })
     }
 }
 
@@ -284,7 +284,7 @@ test "what a command asks for in its environment doesn't change the programs tha
             // macOS itself keeps such variables from its own programs, unless its System Integrity Protection is off.
             let library = "DYLD_INSERT_LIBRARIES=./sub/file"
             let launch = Launch { command: ["/bin/echo", "said"], env: [library.clone(), "A=b"] }
-            let sandboxed = sandboxed_command(box, at, launch, .None, ProxyAddress { port: 1 }, .None, "run")?
+            let sandboxed = sandboxed_command(box, at, launch, .None, gateway.ProxyAddress { port: 1 }, .None, "run")?
             let variables = sandboxed.env.clone() ?? []
             assert variables.contains("A=b") && !(variables.any() { entry => entry.starts_with("DYLD_") })
             assert std.text.join(sandboxed.args, " ").ends_with(" -- /usr/bin/env $library /bin/echo said")
