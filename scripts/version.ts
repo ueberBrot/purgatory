@@ -20,9 +20,9 @@ const put = (file: string, before: string) => {
   writeFileSync(path.join(root, file), text.replaceAll(places, `$1${version}`));
 };
 
-put("package.blood", String.raw`\n    version: `);
+put("apps/cli/package.blood", String.raw`\n    version: `);
 
-put("src/main.blood", "const VERSION: str = ");
+put("apps/cli/src/main.blood", "const VERSION: str = ");
 
 for (const name of readdirSync(path.join(root, "packages"))) {
   put(

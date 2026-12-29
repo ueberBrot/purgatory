@@ -65,7 +65,7 @@ export default defineConfig({
       build: "blood build purgatory.main --release -o ./purgatory",
       check: [
         "blood check --all-errors",
-        "blood lint src",
+        "blood lint",
         "vp check",
         "vp run semguard",
         "vp run spock",

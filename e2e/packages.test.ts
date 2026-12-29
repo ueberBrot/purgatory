@@ -217,9 +217,9 @@ test("everything has the same version", async ({ world: { purgatory } }) => {
   const said = await purgatory("--version");
 
   expect(said.stdout).toBe(`purgatory ${version}\n`);
-  expect(readFileSync(path.join(root, "package.blood"), "utf-8")).toContain(
-    `    version: "${version}"\n`
-  );
+  expect(
+    readFileSync(path.join(root, "apps/cli/package.blood"), "utf-8")
+  ).toContain(`    version: "${version}"\n`);
 
   for (const folder of ARCHIVES.keys()) {
     expect(manifestOf(folder).version).toBe(version);

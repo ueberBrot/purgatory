@@ -2,7 +2,7 @@
 
 ## Layout
 
-- `src/`: Purgatory and its unit tests
+- `apps/cli/`: Purgatory and its unit tests
 - `packages/`: the TypeScript package and per-platform binary packages
 - `scripts/`: packaging and version scripts
 - `e2e/`: end-to-end tests with real agents and [aimock](https://github.com/CopilotKit/aimock)
@@ -41,7 +41,7 @@ PURGATORY_TESTED_PROGRAM=$PWD/purgatory vp run test:blood
 
 End-to-end tests skip agents that are not installed. `vp run bench` needs `hyperfine` 2, Node.js 24, and Docker.
 
-The MCP tests cover three layers in `e2e/mcp/` and `src/mcp/`.
+The MCP tests cover three layers in `e2e/mcp/` and `apps/cli/src/mcp/`.
 
 - aimock plays the model for the installed Claude Code, Codex and Pi programs. Each agent writes a file, checks its log, tries to accept too early, reads the diff and retries.
 - The TypeScript SDK and stdio tests check progress, subscriptions, replay and cancellation. They exercise the wire protocol even when an agent doesn't forward notifications to its model.

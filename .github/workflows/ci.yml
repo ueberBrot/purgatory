@@ -86,7 +86,7 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood check
-      - run: blood lint src
+      - run: blood lint
       - uses: ./.github/actions/setup-typescript
       - run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check and build the website
