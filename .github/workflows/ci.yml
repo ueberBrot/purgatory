@@ -19,6 +19,59 @@ defaults:
     shell: bash
 
 jobs:
+  # With changesets on main, a pull request proposes the next version. Merging it leaves none, and that starts a release.
+  # Machines with macOS are rare, so only a release waits for them, and a run that somebody starts by hand.
+  plan:
+    name: See what is next
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      next: ${{ steps.plan.outputs.next }}
+      version: ${{ steps.plan.outputs.version }}
+      has-macos: ${{ steps.plan.outputs.has-macos }}
+      builds: ${{ steps.plan.outputs.builds }}
+      tests: ${{ steps.plan.outputs.tests }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILDS: |
+        [
+          { "system": "macos-arm64", "runner": "macos-15" },
+          { "system": "linux-arm64", "runner": "ubuntu-24.04-arm" },
+          { "system": "linux-x86_64", "runner": "ubuntu-24.04" }
+        ]
+      TESTS: |
+        [
+          { "system": "macos-arm64", "runner": "macos-15", "part": "everything" },
+          { "system": "linux-arm64", "runner": "ubuntu-24.04-arm", "part": "Blood" },
+          { "system": "linux-arm64", "runner": "ubuntu-24.04-arm", "part": "end to end" },
+          { "system": "linux-x86_64", "runner": "ubuntu-24.04", "part": "Blood" },
+          { "system": "linux-x86_64", "runner": "ubuntu-24.04", "part": "end to end" }
+        ]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          version=$(jq -r .version package.json)
+          releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if [ -n "$(find .changeset -name '*.md' ! -name README.md)" ]; then
+            next=version
+          elif grep -qxF "v$version" <<< "$releases"; then
+            next=nothing
+          else
+            next=release
+            grep -qxF "## $version" CHANGELOG.md
+          fi
+          has_macos=false
+          if [ "$next" = release ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then has_macos=true; fi
+          chosen() { jq -c --argjson has_macos "$has_macos" 'map(select($has_macos or .system != "macos-arm64"))' <<< "$1"; }
+          builds=$(chosen "$BUILDS")
+          tests=$(chosen "$TESTS")
+          echo "$next for $version, with macOS: $has_macos"
+          printf '%s=%s\n' next "$next" version "$version" has-macos "$has_macos" builds "$builds" tests "$tests" >> "$GITHUB_OUTPUT"
+
   check:
     name: Check
     runs-on: ubuntu-24.04
@@ -48,21 +101,14 @@ jobs:
 
   build:
     name: Build for ${{ matrix.system }}
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - system: macos-arm64
-            runner: macos-15
-          # It has an old glibc, so that the program also runs on older systems.
-          - system: linux-arm64
-            runner: ubuntu-24.04-arm
-            container: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
-          - system: linux-x86_64
-            runner: ubuntu-24.04
-            container: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
+    # It has an old glibc, so that the program also runs on older systems.
+    container: ${{ matrix.system != 'macos-arm64' && 'almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047' || '' }}
     timeout-minutes: 30
     outputs:
       macos-arm64: ${{ steps.pack.outputs.macos-arm64 }}
@@ -72,7 +118,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: matrix.container
+      - if: matrix.system != 'macos-arm64'
         run: dnf install -y -q --setopt=install_weak_deps=False clang git-core lld tar
       - name: Install Blood
         run: |
@@ -99,7 +145,9 @@ jobs:
 
   packages:
     name: Pack for npm
-    needs: build
+    # The packages need all three programs.
+    if: needs.plan.outputs.has-macos == 'true'
+    needs: [plan, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -131,16 +179,11 @@ jobs:
 
   test:
     name: Test ${{ matrix.part }} on ${{ matrix.system }}
-    needs: build
+    needs: [plan, build]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { system: macos-arm64, runner: macos-15, part: everything }
-          - { system: linux-arm64, runner: ubuntu-24.04-arm, part: Blood }
-          - { system: linux-arm64, runner: ubuntu-24.04-arm, part: end to end }
-          - { system: linux-x86_64, runner: ubuntu-24.04, part: Blood }
-          - { system: linux-x86_64, runner: ubuntu-24.04, part: end to end }
+        include: ${{ fromJSON(needs.plan.outputs.tests) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -185,7 +228,7 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [check, build, packages, test]
+    needs: [plan, check, build, packages, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -193,51 +236,21 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      # One check, three builds, the packages, and five tests.
-      JOBS: "10"
+      # One check, three builds, the packages, and five tests. Without macOS, one check, two builds, and four tests.
+      JOBS: ${{ needs.plan.outputs.has-macos == 'false' && '7' || '10' }}
+      SKIPPED: ${{ needs.plan.outputs.has-macos == 'false' && '1' || '0' }}
     steps:
       - run: |
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.name | test("^(Check|Build|Pack|Test)")) | "\(.conclusion) \(.name)"' | tee jobs.txt
           test "$(grep -c '^success ' jobs.txt)" = "$JOBS"
-          test "$(wc -l < jobs.txt)" -eq "$JOBS"
-
-  # With changesets on main, a pull request proposes the next version. Merging it leaves none, and that starts a release.
-  plan:
-    name: See what is next
-    if: github.ref == 'refs/heads/main'
-    needs: gate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      next: ${{ steps.plan.outputs.next }}
-      version: ${{ steps.plan.outputs.version }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: plan
-        run: |
-          version=$(jq -r .version package.json)
-          releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
-          if [ -n "$(find .changeset -name '*.md' ! -name README.md)" ]; then
-            next=version
-          elif grep -qxF "v$version" <<< "$releases"; then
-            next=nothing
-          else
-            next=release
-            grep -qxF "## $version" CHANGELOG.md
-          fi
-          echo "$next for $version"
-          printf 'next=%s\nversion=%s\n' "$next" "$version" >> "$GITHUB_OUTPUT"
+          test "$(grep -c '^skipped Pack for npm$' jobs.txt)" = "$SKIPPED"
+          test "$(wc -l < jobs.txt)" -eq "$((JOBS + SKIPPED))"
 
   version:
     name: Propose the next version
-    if: needs.plan.outputs.next == 'version'
-    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.next == 'version'
+    needs: [plan, gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -259,8 +272,8 @@ jobs:
   # install script reads, and then the website. If a step fails, run the failed jobs again.
   npm:
     name: Publish to npm
-    if: needs.plan.outputs.next == 'release'
-    needs: [plan, packages]
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.next == 'release'
+    needs: [plan, gate, packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: npm
