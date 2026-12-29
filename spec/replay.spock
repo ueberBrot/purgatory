@@ -1,0 +1,84 @@
+// One filtered consumer polls a journal with room for two events, one match
+// per page. An event at the cursor has already been accounted for.
+const SKIP_REST: Bool;
+const SILENT_GAP: Bool;
+
+struct Journal {
+    head: Nat,
+    matches: Set<Nat>,
+    cursor: Nat,
+    received: Set<Nat>,
+    truncated: Set<Nat>,
+}
+
+impl Journal {
+    action init() -> Journal {
+        Self { head: 0, matches: {}, cursor: 0, received: {}, truncated: {} }
+    }
+
+    action append(self, wanted: Bool) -> Journal {
+        require self.head < 6;
+        let next = self.head + 1;
+        Self {
+            ..self,
+            head: next,
+            matches: if wanted { self.matches | {next} } else { self.matches },
+        }
+    }
+
+    action poll(self) -> Journal {
+        require self.cursor < self.head;
+        let oldest = if self.head > 2 { self.head - 2 } else { 0 };
+        let start = if oldest > self.cursor { oldest } else { self.cursor };
+        let first = start + 1;
+        let more = first < self.head && first in self.matches && self.head in self.matches;
+        let last = if more && !SKIP_REST { first } else { self.head };
+        let kept = if first in self.matches { {first} } else { {self.head} & self.matches };
+        let missed = {n for n in self.matches if self.cursor < n && n <= oldest};
+        Self {
+            ..self,
+            cursor: last,
+            received: self.received | kept,
+            truncated: if SILENT_GAP { self.truncated } else { self.truncated | missed },
+        }
+    }
+
+    action next(self) -> Journal {
+        any { self.append(true), self.append(false), self.poll(), self }
+    }
+
+    fn no_silent_loss(self) -> Bool {
+        all n in self.matches {
+            n > self.cursor || n in self.received || n in self.truncated
+        }
+    }
+
+    fn ordered(self, next: Journal) -> Bool {
+        next.cursor >= self.cursor
+        && next.cursor <= next.head
+        && all n in (next.received - self.received) {
+            n > self.cursor && n <= next.cursor
+        }
+    }
+}
+
+model replay {
+    const SKIP_REST = false;
+    const SILENT_GAP = false;
+    init = Journal::init;
+    next = Journal::next;
+    invariants = [Journal::no_silent_loss];
+    step_properties = [Journal::ordered];
+}
+
+model cursor_past_next_page {
+    ..replay;
+    const SKIP_REST = true;
+    expect = invariant(Journal::no_silent_loss);
+}
+
+model lost_ring_history {
+    ..replay;
+    const SILENT_GAP = true;
+    expect = invariant(Journal::no_silent_loss);
+}

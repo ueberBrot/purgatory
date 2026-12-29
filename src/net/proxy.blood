@@ -113,12 +113,19 @@ priv fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule
         refusal => .Some(refusal),
     }
     if refusal is .Some(reason) {
-        if reason.is_block() && note_blocked(blocked, reason) && reason.host() is .Some(host) {
-            // Whether the log can be written, the user hears at the end of the command.
-            let _ = log_event(box, .Blocked { host }, run)
-        }
+        report_refusal(box, run, blocked, reason)
         std.sys.Net.send(client, reason.answer()) ?? ()
     }
+}
+
+/// A refusal without a verified host (for example a non-HTTPS connection) still matters to a live subscriber.
+priv fn report_refusal(box: Sandbox, run: str, blocked: std.sync.Mutex<Vec<Refusal>>, reason: Refusal)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs }
+{
+    if !reason.is_block() || !note_blocked(blocked, reason) { return }
+    if reason.host() is .Some(host) {
+        let _ = log_event(box, .Blocked { host }, run)
+    } else { announce(box, .Denied) }
 }
 
 /// Whether it is noted for the first time. A host counts once, whatever the reasons were, and what names no host counts apart.

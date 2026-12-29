@@ -1,7 +1,7 @@
 namespace purgatory
 
 /// What the client's model reads. Codex shows it no more than the beginning.
-const INSTRUCTIONS: str = "Runs commands in a sandboxed copy of the project, so they can't harm the user's files. Call run: the first call makes the copy, later calls go on in it. read, write and edit work on one file there. When you are done, look at diff. accept copies the changes into the project. If the user wants to review them first, leave that to them: they run `purgatory accept ID` or `purgatory ui`. A blocked host needs the user too: they allow it with `purgatory mcp add AGENT --allow HOST` and start you again. Then pass the id of your sandbox to go on in it. More: `purgatory guide`."
+const INSTRUCTIONS: str = "Runs commands in a sandboxed copy of the project, so they can't harm the user's files. Call run: the first call makes the copy, later calls go on in it. read, write and edit work on one file there. Call diff before accept. Only changes reviewed in this connection can enter the project. If the user wants to review them first, leave that to them: they run `purgatory accept ID` or `purgatory ui`. A blocked host needs the user too: they allow it with `purgatory mcp add AGENT --allow HOST` and start you again. Then pass the id of your sandbox to go on in it. More: `purgatory guide`."
 const READING_INSTRUCTIONS: str = "Shows what commands changed in sandboxed copies of this project, for example to review the work of another agent. diff answers the changes, read a file as it is now, and logs what ran. You can only read here. Whether the changes come into the project is up to others."
 
 priv fn instructions_for(server: ServerOptions) -> str { if server.read_only { READING_INSTRUCTIONS } else { INSTRUCTIONS } }
@@ -21,8 +21,16 @@ priv struct Hints {
     open_world_hint: bool = false
 }
 
-/// The tools that the user lets the client have.
-priv fn tools_for(server: ServerOptions) -> Vec<KnownTool> {
+/// Build the wire descriptors and their validators once per connection.
+priv struct Catalog {
+    tools: Vec<KnownTool>
+    inputs: Map<str, InputSchema>
+    /// Only the request id changes between listings.
+    tool_list: jsonrpc.Outcome
+    event_list: jsonrpc.Outcome
+}
+
+priv fn tools_for(server: ServerOptions) -> Catalog {
     let (reading, changing) = (Hints { read_only_hint: true }, Hints { destructive_hint: .Some(false) })
     let tools: Vec<KnownTool> = if server.read_only { [] } else { [
         KnownTool {
@@ -42,7 +50,7 @@ priv fn tools_for(server: ServerOptions) -> Vec<KnownTool> {
         },
         KnownTool {
             name: "accept", title: "Accept the changes",
-            description: "Copies the changes of the sandbox into the user's project, and then deletes the sandbox. Commits arrive as changed files, or with branch as commits. Those on another branch or in a stash don't, and then the sandbox stays: merge them into the current branch with run, call diff, and accept again. With paths, it copies only those, and the sandbox stays with the others. It copies nothing when the project changed in the meantime, and names the files. It also copies nothing when a command changed something after your last diff, or was running during it: then call diff again.",
+            description: "Call diff with patches first in this connection. Copies the reviewed changes into the user's project, and then deletes the sandbox. Commits arrive as changed files. With branch, only a single new commit can arrive because diff shows only the final tree. Those on another branch or in a stash don't, and then the sandbox stays: merge them into the current branch with run, call diff, and accept again. With paths, it copies only those, and the sandbox stays with the others. It copies nothing when the project changed in the meantime, and names the files. It also copies nothing when a command changed something after your last diff, or was running during it: then call diff again.",
             input_schema: arguments_schema<AcceptArguments>(), annotations: Hints { destructive_hint: .Some(true) },
         },
         KnownTool {
@@ -73,10 +81,17 @@ priv fn tools_for(server: ServerOptions) -> Vec<KnownTool> {
             input_schema: arguments_schema<LogsArguments>(), annotations: reading,
         },
     ])
-    tools
+    let inputs: Map<str, InputSchema> = Map.new()
+    for tool in tools {
+        let schema = std.json.decode<InputSchema>(std.json.encode(tool.input_schema)) ?? InputSchema {}
+        inputs.insert(tool.name.clone(), schema)
+    }
+    let tool_list = jsonrpc.Outcome.Result(std.json.encode(ToolList { tools: tools.clone() }))
+    let event_list = jsonrpc.Outcome.Result(std.json.encode(event_list()))
+    Catalog { tools, inputs, tool_list, event_list }
 }
 
-priv fn tool_names(server: ServerOptions) -> Vec<str> { [tool.name.clone() for tool in tools_for(server)] }
+priv fn tool_names(catalog: Catalog) -> Vec<str> { [tool.name.clone() for tool in catalog.tools] }
 
 /// Codex waits no longer than 5 minutes for a tool, and then the model wouldn't see any output.
 const DEFAULT_SECONDS: u64 = 240
@@ -150,7 +165,7 @@ priv struct DiffArguments {
     sandbox: Option<str>
     /// Only these files and folders. Good for a part of a long diff.
     paths: Option<Vec<str>>
-    /// Leave out the patch. Good for a first look when much changed. After a command changed something, accept needs a diff with the patch again.
+    /// Leave out the patch. Good for a first look when much changed. Accept always needs a diff with the patch.
     only_list: bool = false
 }
 
@@ -172,7 +187,7 @@ priv struct AcceptArguments {
     paths: Option<Vec<str>>
     /// Keep what changed in the project in the meantime, too. It still copies nothing when both sides changed the same lines.
     merge: bool = false
-    /// Brings the commits into this branch of the project, such as `feat/login`, with one more for what isn't committed. The user's files stay as they are. It has to be new, or not checked out anywhere. Not together with paths or merge.
+    /// Bring one new commit into this branch. Each changed file needs a patch in the diff. The user's files stay as they are. The branch has to be new or not checked out anywhere. Not together with paths or merge.
     branch: Option<str>
 }
 
@@ -197,6 +212,21 @@ pub enum Tool {
     Discard
 }
 
+/// Only fixed text goes to the progress display, never arguments or command output.
+priv fn tool_action(tool: Tool) -> str {
+    match tool {
+        .Create => "Creating sandbox",
+        .Run => "Running command",
+        .Diff => "Comparing changes",
+        .Logs => "Reading logs",
+        .Accept => "Accepting changes",
+        .Discard => "Discarding sandbox",
+        .File { work: .Read, .. } => "Reading file",
+        .File { work: .Write, .. } => "Writing file",
+        .File { work: .Edit, .. } => "Editing file",
+    }
+}
+
 /// A tool, and the sandbox that it is for. None when the model named none.
 @derive(Eq)
 priv struct ToolWish { tool: Tool, sandbox: Option<str> }
@@ -204,11 +234,11 @@ priv struct ToolWish { tool: Tool, sandbox: Option<str> }
 /// Why a tool did nothing, for the client's model.
 priv struct Unfulfilled { reason: str }
 
-priv fn wish_of(call: ToolCall, server: ServerOptions) -> ToolWish fails { jsonrpc.RpcError, Unfulfilled } {
-    let .Some(tool) = tools_for(server).find({ tool => tool.name == call.name }) else {
-        fail jsonrpc.RpcError.invalid_params("There is no tool ${call.name}. There are ${std.text.join(tool_names(server), ", ")}.")
+priv fn wish_of(call: ToolCall, tools: Catalog) -> ToolWish fails { jsonrpc.RpcError, Unfulfilled } {
+    let .Some(schema) = tools.inputs.get_view(call.name) else {
+        fail jsonrpc.RpcError.invalid_params("There is no tool ${call.name}. There are ${std.text.join(tool_names(tools), ", ")}.")
     }
-    let given = call.checked(tool)?
+    let given = call.checked(schema)?
     match call.name {
         "create" => ToolWish { tool: .Create, sandbox: .None }
         "run" => {
@@ -247,9 +277,9 @@ priv fn wish_of(call: ToolCall, server: ServerOptions) -> ToolWish fails { jsonr
 }
 
 /// The arguments, if they fit the tool. A model may write null for one that it leaves out.
-priv fn ToolCall.checked(call: ToolCall, tool: KnownTool) -> std.json.Value fails { Unfulfilled } {
+priv fn ToolCall.checked(call: ToolCall, schema: InputSchema) -> std.json.Value fails { Unfulfilled } {
     let given = without_nulls(call.arguments ?? std.json.decode<std.json.Value>("{}") ?? .Null)
-    let problem = misfit(tool, given)
+    let problem = misfit(schema, given)
     if !problem.is_empty() { fail Unfulfilled { reason: "The tool ${call.name} did nothing. $problem" } }
     given
 }
@@ -283,9 +313,9 @@ priv struct Property {
 priv fn arguments_schema<T: std.JsonSchema>() -> std.json.Value { with_one_type(T.json_schema()) }
 
 /// What is wrong with these arguments, in the words of the tool's own schema. Empty when they fit.
-priv fn misfit(tool: KnownTool, given: std.json.Value) -> str {
+priv fn misfit(schema: InputSchema, given: std.json.Value) -> str {
     let .Object { keys: names, values } = given else { return "Its arguments have to be an object." }
-    let InputSchema { properties, required } = std.json.decode<InputSchema>(std.json.encode(tool.input_schema)) ?? InputSchema {}
+    let InputSchema { properties, required } = schema
     let missing = set_of(required)
     for i in 0..names.len() {
         missing.remove(names[i])
@@ -346,10 +376,10 @@ priv fn create_call(options: ServerOptions) -> PurgatoryCall {
 }
 
 /// How Purgatory's command line does this in the sandbox `id`, with the options that the user gave the server. `digest` stands
-/// for the changes that the client saw last. None for the work on a file, which the server does by itself.
+/// for the changes this client saw. File and diff work happens inside the server. An accept always needs a digest.
 pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str> = .None) -> Option<PurgatoryCall> {
     let call = match tool {
-        .File => return .None,
+        .File | .Diff => return .None,
         .Create => create_call(options),
         .Run { command, cwd, seconds } => {
             let args: Vec<str> = ["exec", id.clone()]
@@ -357,13 +387,6 @@ pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str
             if cwd is .Some(folder) { args.append_move(["--cwd", folder.clone()]) }
             args.append_move(["--", "/bin/sh", "-c", command.clone()])
             PurgatoryCall { args, seconds }
-        }
-        .Diff { paths, only_list } => {
-            let args: Vec<str> = ["diff", id.clone(), "--digest"]
-            if only_list { args.push("--list") }
-            if !paths.is_empty() { args.push("--") }
-            args.append_cloned(paths)
-            PurgatoryCall { args, starts_with_summary: true }
         }
         .Logs(format) => {
             let args: Vec<str> = ["logs", id.clone()]
@@ -376,8 +399,8 @@ pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str
         }
         .Accept { paths, merge, branch } => {
             let args: Vec<str> = ["accept", id.clone()]
-            if branch is .Some(name) { args.push("--branch=$name") }
-            args.push("--digest=${digest ?? SHOWN_LAST}")
+            if branch is .Some(name) { args.push("--branch=$name"); args.push("--only-tip") }
+            args.push("--digest=${digest?}")
             if merge { args.push("--merge") }
             if !paths.is_empty() { args.push("--") }
             args.append_cloned(paths)

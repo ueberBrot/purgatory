@@ -62,6 +62,7 @@ priv fn exec_in_sandbox(box: Sandbox, home: str, launch: Launch) -> Outcome
         if begun is .Some(own) {
             let recorder = own
             recorder.end(failure, refusals)
+            announce(box, .Exited, .Some(failure))
         }
     }
     let status = run_with_way_out(box, home, launch, blocked, mut begun) catch {
@@ -76,6 +77,7 @@ priv fn exec_in_sandbox(box: Sandbox, home: str, launch: Launch) -> Outcome
     if begun is .Some(own) {
         let recorder = own
         recorder.end(status, outcome.blocked)
+        announce(box, .Exited, .Some(status))
         outcome.log_problem = recorder.problem.clone()
         outcome.is_stopped = recorder.is_stopped
         outcome.has_leftovers = recorder.has_leftovers
@@ -112,6 +114,7 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, blocked: std.s
     if door.is_some() { listeners.push_linear(listen_at(.Socket(ssh_socket))?) }
     let access = launch.ssh ?? .Fetch
     let recorder = Recorder.new(box, launch)?
+    announce(box, .Started)
     let run = recorder.run.clone()
     defer { begun = .Some(move recorder) }
     scope {

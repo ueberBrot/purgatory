@@ -1,0 +1,258 @@
+namespace purgatory
+
+/// Events beta (SEP-3415). One cursor space per stdio process, shared by push and poll.
+const RECENT_EVENTS: u64 = 256
+const HEARTBEAT_MS: u64 = 30_000
+const EVENT_TYPES: [(str, str); 6] = [
+    ("sandbox.created", "A sandbox became available to this client."),
+    ("sandbox.accepted", "Changes were accepted. The sandbox may still hold other changes."),
+    ("sandbox.discarded", "A sandbox was discarded."),
+    ("sandbox.changes_detected", "Files in the sandbox changed. Read the diff for details."),
+    ("sandbox.policy_denied", "Purgatory refused a network or SSH request."),
+    ("sandbox.process_exited", "A command ended. The status is its exit code."),
+]
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct EventFilter {
+    /// Only this sandbox. Leave it out to follow every visible sandbox in this project.
+    @std.Json(omit_empty)
+    sandbox: Option<str> = .None
+}
+
+@derive(std.JsonSchema)
+priv struct SandboxPayload { sandbox: str }
+
+@derive(std.JsonSchema)
+priv struct AcceptedPayload { sandbox: str, stays: bool }
+
+@derive(std.JsonSchema)
+priv struct ExitPayload { sandbox: str, status: u8 }
+
+@derive(std.Json)
+priv struct EventData {
+    sandbox: str
+    @std.Json(omit_empty)
+    status: Option<u8> = .None
+    @std.Json(omit_empty)
+    stays: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct EventType {
+    name: str
+    description: str
+    delivery: Vec<str> = ["push", "poll"]
+    input_schema: std.json.Value
+    payload_schema: std.json.Value
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct EventList {
+    result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    meta: ResultMeta = ResultMeta {}
+    events: Vec<EventType>
+    ttl_ms: u64 = 3_600_000
+    cache_scope: str = "private"
+}
+
+priv fn event_list() -> EventList {
+    let input = arguments_schema<EventFilter>()
+    let events: Vec<EventType> = []
+    for (name, description) in EVENT_TYPES {
+        let payload_schema = match name {
+            "sandbox.accepted" => arguments_schema<AcceptedPayload>(),
+            "sandbox.process_exited" => arguments_schema<ExitPayload>(),
+            _ => arguments_schema<SandboxPayload>(),
+        }
+        events.push(EventType { name: name.clone(), description: description.clone(), input_schema: input.clone(), payload_schema })
+    }
+    EventList { events }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct EventRequest {
+    name: str
+    arguments: EventFilter = EventFilter {}
+    cursor: Option<str> = .None
+    max_age_ms: Option<u64> = .None
+    max_events: Option<u64> = .None
+    heartbeat_ms: Option<u64> = .None
+}
+
+priv fn null_filter(raw: str) -> bool fails { std.json.Bad } {
+    std.json.Cursor.new(raw).field("arguments")?.field("sandbox")?.as_null()?
+    true
+}
+
+priv fn checked_event(request: jsonrpc.Request) -> EventRequest fails { jsonrpc.RpcError } {
+    let event: EventRequest = request.decode_params()?
+    if event.arguments.sandbox.is_none() && request.params is .Some(raw) && (null_filter(raw) ?? false) {
+        fail jsonrpc.RpcError.invalid_params("Omit sandbox to follow the whole project.")
+    }
+    if event.arguments.sandbox is .Some(id) && !is_id(id) { fail jsonrpc.RpcError.invalid_params("Expected a full sandbox id.") }
+    if event.heartbeat_ms == .Some(0) { fail jsonrpc.RpcError.invalid_params("heartbeatMs must be positive.") }
+    if event.max_events == .Some(0) { fail jsonrpc.RpcError.invalid_params("maxEvents must be positive.") }
+    for (name, _) in EVENT_TYPES { if name == event.name { return event } }
+    fail jsonrpc.RpcError.new(-32023, "Unknown event.")
+}
+
+@derive(std.Json)
+priv struct SubscriptionMeta {
+    @std.Json(rename: "io.modelcontextprotocol/subscriptionId")
+    id: jsonrpc.Id
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Occurrence {
+    event_id: str
+    name: str
+    timestamp: str
+    data: EventData
+    @std.Json(omit_empty)
+    cursor: Option<str> = .None
+    @std.Json(rename: "_meta", omit_empty)
+    meta: Option<SubscriptionMeta> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct EventPage {
+    result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    meta: ResultMeta = ResultMeta {}
+    events: Vec<Occurrence> = []
+    cursor: str
+    truncated: bool = false
+    has_more: bool = false
+    next_poll_ms: u64 = 1000
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Active {
+    @std.Json(rename: "_meta")
+    meta: SubscriptionMeta
+    cursor: str
+    truncated: bool
+    heartbeat_ms: u64
+}
+
+@derive(std.Json)
+priv struct Heartbeat {
+    @std.Json(rename: "_meta")
+    meta: SubscriptionMeta
+    cursor: str
+}
+
+priv struct EventStream {
+    id: jsonrpc.Id
+    name: str
+    sandbox: Option<str>
+    heartbeat_ms: u64
+    last_sent: u64
+}
+
+priv enum Recent {
+    Event { at: u64, event: Occurrence }
+    /// A new baseline after an unwatched interval. Never sent as an event.
+    Gap { sandboxes: Vec<str> }
+}
+
+priv struct Journal {
+    epoch: str
+    position: u64 = 0
+    recent: Vec<Recent> = []
+}
+
+priv fn cursor_at(journal: Journal, position: u64) -> str { "${journal.epoch}.$position" }
+
+priv fn matches_event(event: Occurrence, name: str, sandbox: Option<str>) -> bool {
+    event.name == name && (sandbox.is_none() || (sandbox is .Some(id) && id == event.data.sandbox))
+}
+
+/// Advancing over non-matches matters. Otherwise an idle filter would eventually fall behind the ring.
+priv fn replay(journal: Journal, request: EventRequest, now: u64, push: bool) -> EventPage {
+    let page = EventPage { cursor: cursor_at(journal, journal.position) }
+    let .Some(cursor) = request.cursor else { return page }
+    let oldest = journal.position - journal.recent.len()
+    let start = oldest
+    let prefix = "${journal.epoch}."
+    if cursor.starts_with(prefix) && (try std.num.parse_u64(cursor[prefix.len()..cursor.len()])).ok() is .Some(position) && position >= oldest && position <= journal.position {
+        start = position
+    } else { page.truncated = true }
+    let limit = if push { RECENT_EVENTS } else { request.max_events ?? RECENT_EVENTS }
+    for index in start..journal.position {
+        let item = journal.recent[index % RECENT_EVENTS]
+        if item is .Gap(ids) {
+            if request.name == "sandbox.changes_detected" && (request.arguments.sandbox.is_none() || ids.contains(request.arguments.sandbox ?? "")) { page.truncated = true }
+            continue
+        }
+        let .Event { at, event } = item else { continue }
+        if !matches_event(event, request.name, request.arguments.sandbox) { continue }
+        if request.max_age_ms is .Some(age) && now.saturating_sub(at) / 1_000_000 > age {
+            page.truncated = true
+            continue
+        }
+        if page.events.len() == limit {
+            page.has_more = true
+            page.cursor = cursor_at(journal, index)
+            break
+        }
+        if push && page.events.is_empty() { page.cursor = cursor_at(journal, index) }
+        page.events.push(event.clone())
+    }
+    page
+}
+
+priv fn event_name(kind: Activity) -> Option<str> {
+    match kind {
+        .Created | .Marked => .Some("sandbox.created"),
+        .Kept | .Accepted => .Some("sandbox.accepted"),
+        .Discarded => .Some("sandbox.discarded"),
+        .Denied => .Some("sandbox.policy_denied"),
+        .Exited => .Some("sandbox.process_exited"),
+        .Changed => .Some("sandbox.changes_detected"),
+        .Started => .None,
+    }
+}
+
+priv fn remember(mut journal: Journal, move item: Recent) {
+    let index = journal.position % RECENT_EVENTS
+    journal.position += 1
+    if journal.recent.len() < RECENT_EVENTS { journal.recent.push(item) } else { journal.recent[index] = item }
+}
+
+priv fn record_event(mut journal: Journal, update: Update, now: u64, timestamp: str) -> Option<Occurrence> {
+    let .Some(name) = event_name(update.kind) else { return .None }
+    let stays: Option<bool> = if update.kind is .Kept | .Accepted { .Some(update.kind is .Kept) } else { .None }
+    let data = EventData { sandbox: update.sandbox.clone(), status: update.status, stays }
+    let cursor = cursor_at(journal, journal.position + 1)
+    let event = Occurrence { event_id: cursor, name, data, timestamp: timestamp.clone() }
+    remember(mut journal, .Event { at: now, event: event.clone() })
+    .Some(event)
+}
+
+priv fn push_event(output: std.sync.Mutex<bool>, id: jsonrpc.Id, event: Occurrence) needs { std.sys.Stdio } {
+    let message = Occurrence { cursor: .Some(event.event_id.clone()), meta: .Some(SubscriptionMeta { id: id.clone() }), ..event.clone() }
+    notify(output, "notifications/events/event", message)
+}
+
+priv fn new_stream(id: jsonrpc.Id, request: EventRequest) -> EventStream {
+    let heartbeat_ms = std.num.min(60_000, std.num.max(1000, request.heartbeat_ms ?? HEARTBEAT_MS))
+    EventStream { id: id.clone(), name: request.name.clone(), sandbox: request.arguments.sandbox.clone(), heartbeat_ms, last_sent: 0 }
+}
+
+priv fn activate(journal: Journal, mut stream: EventStream, request: EventRequest, output: std.sync.Mutex<bool>)
+    needs { std.sys.Clock, std.sys.Stdio }
+{
+    stream.last_sent = std.sys.Clock.now()
+    let page = replay(journal, request, stream.last_sent, true)
+    notify(output, "notifications/events/active", Active { meta: SubscriptionMeta { id: stream.id.clone() }, cursor: page.cursor, truncated: page.truncated, heartbeat_ms: stream.heartbeat_ms })
+    for event in page.events { push_event(output, stream.id, event) }
+}

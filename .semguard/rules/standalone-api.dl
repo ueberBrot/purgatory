@@ -1,0 +1,17 @@
+% The public API and event reader work with just Node and the packaged binary.
+% An optional SDK belongs in its adapter. Pulling it into the entry point would
+% stop applications without that SDK from even importing followEvents.
+core("packages/purgatory/src/index.ts").
+core(Target) :-
+  core(File), ts:import(File, _, Target, _, _), startsWith(Target, "packages/purgatory/src/").
+core(Target) :-
+  core(File), ts:reexport(File, _, Target, _), startsWith(Target, "packages/purgatory/src/").
+external(Target) :-
+  ts:import(_, _, Target, _, _), notStartsWith(Target, "packages/purgatory/src/"), notStartsWith(Target, "node:").
+external(Target) :-
+  ts:reexport(_, _, Target, _), notStartsWith(Target, "packages/purgatory/src/"), notStartsWith(Target, "node:").
+found(File, Target, Line) :-
+  core(File), ts:import(File, _, Target, _, Line), external(Target).
+found(File, Target, 1) :-
+  core(File), ts:reexport(File, _, Target, _), external(Target).
+found(File, Target, Line)

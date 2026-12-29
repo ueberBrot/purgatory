@@ -145,6 +145,41 @@ for await (const { host } of sandbox.events({ only: ["blocked"] })) {
 
 The loop runs until the sandbox is gone. To stop earlier, leave the loop or pass a `signal`. `followEvents` streams the events of all sandboxes, and `listSandboxes` returns all of them.
 
+### MCP client
+
+Install the optional MCP SDK to connect to the local server from TypeScript.
+
+```sh
+npm install @ueberbrot/purgatory @modelcontextprotocol/client@^2.6.0
+```
+
+```ts
+import { connectPurgatoryMcp } from "@ueberbrot/purgatory/mcp";
+
+await using server = await connectPurgatoryMcp({ project: "." });
+const exits = await server.subscribe("sandbox.process_exited", {
+  delivery: "push",
+  onGap: () => console.warn("Refresh the sandbox list"),
+});
+
+const result = await server.call("run", { command: "npm test" }, {
+  onprogress: (step) => console.log(step.message),
+});
+if (result.isError) throw new Error(JSON.stringify(result.content));
+
+for await (const { data } of exits) {
+  console.log(data.sandbox, data.status);
+  console.log(await server.preview(data.sandbox));
+  break;
+}
+```
+
+Subscribe before starting work to see the first event. You can choose `"poll"`, filter by `sandbox`, or resume with a `cursor`. Break out of the loop or call `cancel()` on the subscription to stop it. Closing the connection leaves the sandbox available for review.
+
+`server.state(id)`, `server.preview(id)` and `server.logs(id)` read the [sandbox resources](../coding-agents/#live-updates). Use `server.client` for SDK features such as `listen`. To watch copies made by another program, pass `readOnly: true`.
+
+`server.call` takes the tool's typed arguments and returns an MCP result. Check `isError` before relying on it. To accept changes, call `server.call("diff", { sandbox: id })`, review the patches, then call `server.call("accept", { sandbox: id })` on that connection. A preview alone cannot authorize an accept.
+
 ### TanStack AI
 
 The agent and its commands run in the sandbox:
@@ -181,6 +216,8 @@ await sandbox.accept(read, { paths, merge: read.needsMerge.length > 0 });
 ```
 
 `withPurgatoryBridge` lets the agent call the tools of your app. Accept the changes before TanStack AI destroys the sandbox. For a project with many folders, set `fileEvents: false` in `defineSandbox`.
+
+File events can arrive late or combine several edits. On macOS, Purgatory also checks file metadata while watching up to 2,048 entries and once more when the watcher stops. Larger trees use native notifications alone. Read the final diff before accepting changes.
 
 ### Pi Durable
 

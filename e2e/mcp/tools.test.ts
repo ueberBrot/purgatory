@@ -5,46 +5,25 @@ import {
   readdir,
   readFile,
   rename,
+  writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { expect } from "vite-plus/test";
 
-import { PURGATORY } from "./build-purgatory.ts";
+import { PURGATORY } from "../build-purgatory.ts";
 import {
   askFor,
   claudeEnv,
   codexEnv,
   codexModel,
   isInstalled,
+  piModel,
   PROMPT,
-} from "./model.ts";
-import { test } from "./world.ts";
-import type { World } from "./world.ts";
-
-const connect = async (
-  { env, program = PURGATORY, project }: World & { program?: string },
-  mode: "auto" | "legacy",
-  ...options: string[]
-) => {
-  const client = new Client(
-    { name: "e2e", version: "1.0.0" },
-    { versionNegotiation: { mode } }
-  );
-
-  await client.connect(
-    new StdioClientTransport({
-      args: ["mcp", ...options],
-      command: program,
-      cwd: project,
-      env,
-    })
-  );
-
-  return client;
-};
+} from "../model.ts";
+import { test } from "../world.ts";
+import type { World } from "../world.ts";
+import { callFor, connect, sandboxId } from "./client.ts";
 
 test("the server goes on when an upgrade replaces the program", async ({
   world,
@@ -190,6 +169,11 @@ test("an agent accepts by itself, unless it may only read", async ({
   await expect(callFor(reader, "accept")).rejects.toThrow("no tool accept");
   await expect(read("notes.txt")).resolves.toBe("original\n");
 
+  await expect(callFor(worker, "accept")).resolves.toContain(
+    "Call diff before accept"
+  );
+
+  await callFor(worker, "diff");
   await callFor(worker, "accept", { paths: ["new.txt"] });
 
   await expect(read("new.txt")).resolves.toBe("new\n");
@@ -216,7 +200,7 @@ test("an agent accepts only what it has read", async ({ world }) => {
   await callFor(client, "run", { command: "echo late > late.txt" });
 
   await expect(callFor(client, "accept")).resolves.toContain(
-    "changed after you read the changes"
+    "Call diff before accept"
   );
   await expect(callFor(client, "diff")).resolves.toContain(
     'text":"Changes in sandbox '
@@ -269,13 +253,13 @@ test("an agent that was started again accepts only what it has read", async ({
   const second = await connect(world, "auto");
 
   await expect(callFor(second, "accept", { sandbox })).resolves.toContain(
-    "changed after you read the changes"
+    "Call diff before accept"
   );
 
   await callFor(second, "diff", { only_list: true });
 
   await expect(callFor(second, "accept")).resolves.toContain(
-    "changed after you read the changes"
+    "Call diff before accept"
   );
 
   await callFor(second, "diff");
@@ -477,15 +461,6 @@ test("neither a noisy daemon nor a broken log keeps an agent from its answer", a
   await chmod(logs, 0o700);
 });
 
-const callFor = async (
-  client: Client,
-  name: string,
-  input: Record<string, boolean | number | string | string[]> = {}
-) => JSON.stringify(await client.callTool({ arguments: input, name }));
-
-const sandboxId = (answer: string) =>
-  /Sandbox (?<id>\w+) is ready/u.exec(answer)?.groups?.id ?? "";
-
 interface McpClient {
   command: (url: string) => string[];
   env: (url: string) => Record<string, string>;
@@ -496,6 +471,7 @@ interface McpClient {
 const CLIENTS: McpClient[] = [
   {
     command: () => [
+      "claude",
       "-p",
       PROMPT,
       "--dangerously-skip-permissions",
@@ -514,6 +490,7 @@ const CLIENTS: McpClient[] = [
   },
   {
     command: (url) => [
+      "codex",
       "exec",
       "--skip-git-repo-check",
       ...codexModel(url),
@@ -524,20 +501,112 @@ const CLIENTS: McpClient[] = [
     name: "codex",
     tool: (name) => ({ name, namespace: "mcp__purgatory" }),
   },
+  {
+    command: piModel,
+    env: () => ({}),
+    name: "pi",
+    tool: (name) => ({ name: `mcp__purgatory__${name}` }),
+  },
 ];
+
+const runMcpAgent = async (agent: McpClient, { env, model, run }: World) => {
+  if (agent.name === "pi") {
+    const added = await run("pi", [
+      "mcp",
+      "add",
+      "purgatory",
+      "--exposure",
+      "direct",
+      "--",
+      PURGATORY,
+      "mcp",
+    ]);
+
+    if (added.status !== 0) {
+      throw new Error(added.stderr);
+    }
+  }
+
+  Object.assign(env, agent.env(model.url));
+  const [command = agent.name, ...args] = agent.command(model.url);
+
+  return await run(command, args);
+};
 
 for (const agent of CLIENTS) {
   test.skipIf(!isInstalled(agent.name))(
+    `${agent.name} sees a refused accept, reviews the patch, and retries over MCP`,
+    async ({ world }) => {
+      const { model, notes, purgatory } = world;
+
+      model.on(
+        { hasToolResult: false, userMessage: PROMPT },
+        {
+          toolCalls: [
+            {
+              ...agent.tool("run"),
+              arguments: { command: "true" },
+            },
+          ],
+        }
+      );
+
+      const ask = (
+        toolResultContains: string,
+        name: string,
+        args: Record<string, string> = {}
+      ) => {
+        model.on(
+          {
+            hasToolResult: true,
+            predicate: (request) =>
+              JSON.stringify(request.messages.at(-1)?.content).includes(
+                toolResultContains
+              ),
+          },
+          { toolCalls: [{ ...agent.tool(name), arguments: args }] }
+        );
+      };
+
+      ask("is ready", "write", { path: "notes.txt", content: "reviewed\n" });
+      ask("Wrote notes.txt", "logs");
+      ask("MCP wrote notes.txt", "accept");
+      ask("Call diff before accept", "diff");
+      ask("+reviewed", "accept");
+      model.on(
+        {
+          hasToolResult: true,
+          predicate: (request) =>
+            JSON.stringify(request.messages.at(-1)?.content).includes(
+              "Accepted 1 change"
+            ),
+        },
+        { content: "accepted after review" }
+      );
+      model.on({ hasToolResult: true }, { content: "unexpected tool result" });
+
+      const result = await runMcpAgent(agent, world);
+
+      expect(result.stdout).toContain("accepted after review");
+      await expect(readFile(notes, "utf-8")).resolves.toBe("reviewed\n");
+
+      const log = await purgatory("logs", "--json");
+
+      expect(log.stdout.match(/"event":"file_changed"/gu)).toHaveLength(1);
+      expect(log.stdout.match(/"event":"accepted"/gu)).toHaveLength(1);
+    }
+  );
+
+  test.skipIf(!isInstalled(agent.name))(
     `${agent.name} works in a sandbox over MCP`,
     async ({ world }) => {
-      const { env, purgatory, model, notes, run } = world;
+      const { purgatory, model, notes } = world;
       askFor(model, {
         arguments: { command: "echo changed > notes.txt" },
         ...agent.tool("run"),
       });
 
-      Object.assign(env, agent.env(model.url));
-      const ran = await run(agent.name, agent.command(model.url));
+      const ran = await runMcpAgent(agent, world);
 
       expect(ran.stdout).toContain("done");
       await expect(readFile(notes, "utf-8")).resolves.toBe("original\n");
@@ -586,3 +655,209 @@ for (const [agent, settings] of Object.entries(SETTINGS)) {
     }
   );
 }
+
+const gitProject = async (world: World) => {
+  await world.git("init", "-q", "-b", "main");
+  await world.git("add", "notes.txt");
+  await world.git("commit", "-qm", "base");
+  const client = await connect(world, "auto");
+
+  const setup = await callFor(client, "run", {
+    command:
+      "git config user.name test && git config user.email test@example.org",
+  });
+
+  expect(setup).toContain("is ready");
+
+  return client;
+};
+
+test("an MCP branch cannot import a file hidden in intermediate commits", async ({
+  world,
+  onTestFinished,
+}) => {
+  const agent = await gitProject(world);
+  onTestFinished(async () => {
+    await agent.close();
+  });
+
+  const run = await agent.callTool({
+    name: "run",
+    arguments: {
+      command: String.raw`printf 'a\000b' > hidden && git add hidden && git commit -qm add && git rm hidden && git commit -qm remove`,
+    },
+  });
+
+  expect(run.isError).toBeFalsy();
+  await expect(callFor(agent, "diff")).resolves.toContain("hidden");
+  await expect(
+    callFor(agent, "accept", { branch: "sequence" })
+  ).resolves.toContain("earlier commits");
+  await expect(world.git("branch", "--list", "sequence")).resolves.toBe("");
+  await expect(world.git("rev-list", "--all", "--count")).resolves.toBe("1\n");
+
+  await callFor(agent, "run", {
+    command:
+      "git reset -q --hard HEAD~2 && echo final > notes.txt && git commit -qam final",
+  });
+
+  await expect(callFor(agent, "diff")).resolves.toContain("+final");
+
+  const accepted = await agent.callTool({
+    name: "accept",
+    arguments: { branch: "single" },
+  });
+
+  expect(accepted.isError).toBeFalsy();
+  await expect(world.git("show", "single:notes.txt")).resolves.toBe("final\n");
+  await expect(readFile(world.notes, "utf-8")).resolves.toBe("original\n");
+});
+
+test("a commit cannot import an unchanged untracked file without a patch", async ({
+  world,
+  onTestFinished,
+}) => {
+  await writeFile(path.join(world.project, "private"), "untracked\n");
+  const agent = await gitProject(world);
+  onTestFinished(async () => {
+    await agent.close();
+  });
+  await callFor(agent, "run", {
+    command: "git add private && git commit -qm track",
+  });
+
+  await expect(callFor(agent, "diff")).resolves.toContain("also holds private");
+  await expect(
+    callFor(agent, "accept", { branch: "track" })
+  ).resolves.toContain("without a reviewed patch");
+  await expect(world.git("branch", "--list", "track")).resolves.toBe("");
+});
+
+test("a patch still fits when the other committed filenames exceed the response limit", async ({
+  world,
+  onTestFinished,
+}) => {
+  const agent = await gitProject(world);
+  onTestFinished(async () => {
+    await agent.close();
+  });
+  await callFor(agent, "run", {
+    command:
+      "for i in $(seq 1000); do echo x > long-unrelated-name-that-takes-up-a-lot-of-space-$i; done; echo selected > notes.txt && git add . && git commit -qm many",
+  });
+
+  const patch = await callFor(agent, "diff", { paths: ["notes.txt"] });
+
+  expect(patch).toContain("+selected");
+  expect(patch).not.toContain("long-unrelated-name");
+  await expect(
+    callFor(agent, "accept", { paths: ["notes.txt"] })
+  ).resolves.toContain("Accepted 1 change");
+  await expect(readFile(world.notes, "utf-8")).resolves.toBe("selected\n");
+});
+
+test("individual MCP patches can complete a long review that includes a commit", async ({
+  world,
+  onTestFinished,
+}) => {
+  const agent = await gitProject(world);
+  onTestFinished(async () => {
+    await agent.close();
+  });
+  await callFor(agent, "run", {
+    command:
+      "seq 5000 > first && cp first second && git add first second && git commit -qm together",
+  });
+
+  await expect(callFor(agent, "diff")).resolves.toContain("Truncated");
+  await expect(callFor(agent, "diff", { paths: ["first"] })).resolves.toContain(
+    "together"
+  );
+  await expect(callFor(agent, "accept")).resolves.toContain(
+    "Nothing was accepted"
+  );
+  await expect(
+    callFor(agent, "diff", { paths: ["second"] })
+  ).resolves.toContain("+5000");
+  await expect(callFor(agent, "accept")).resolves.toContain(
+    "Accepted 2 changes"
+  );
+  await expect(
+    readFile(path.join(world.project, "first"), "utf-8")
+  ).resolves.toMatch(/\n5000\n$/u);
+  await expect(
+    readFile(path.join(world.project, "second"), "utf-8")
+  ).resolves.toMatch(/\n5000\n$/u);
+});
+
+test("a truncated patch and another connection's review cannot authorize an accept", async ({
+  world,
+  onTestFinished,
+}) => {
+  const first = await connect(world, "auto");
+  const second = await connect(world, "auto");
+
+  onTestFinished(async () => {
+    await Promise.all([first.close(), second.close()]);
+  });
+
+  const sandbox = sandboxId(
+    await callFor(first, "write", {
+      path: "notes.txt",
+      content: "long line\n".repeat(6000),
+    })
+  );
+
+  await expect(callFor(first, "diff")).resolves.toContain("Truncated");
+  await expect(callFor(first, "accept")).resolves.toContain(
+    "Call diff before accept"
+  );
+
+  await callFor(first, "write", { path: "notes.txt", content: "short\n" });
+
+  await expect(callFor(first, "diff")).resolves.toContain("+short");
+  await expect(callFor(second, "accept", { sandbox })).resolves.toContain(
+    "Call diff before accept"
+  );
+  await expect(readFile(world.notes, "utf-8")).resolves.toBe("original\n");
+});
+
+test("a short notice about omitted file contents cannot authorize an accept", async ({
+  world,
+  onTestFinished,
+}) => {
+  const client = await connect(world, "auto");
+
+  onTestFinished(async () => {
+    await client.close();
+  });
+  await callFor(client, "run", {
+    command:
+      "printf '\\000' > binary; printf '\\377' > nonutf; echo reviewed > normal",
+  });
+
+  await Promise.all(
+    ["binary", "nonutf"].map(async (file) => {
+      const paths = [file];
+
+      await expect(callFor(client, "diff", { paths })).resolves.toContain(
+        "Review them outside MCP"
+      );
+      await expect(callFor(client, "accept", { paths })).resolves.toContain(
+        "Call diff before accept"
+      );
+    })
+  );
+
+  const paths = ["normal"];
+
+  await expect(callFor(client, "diff", { paths })).resolves.toContain(
+    "+reviewed"
+  );
+  await expect(callFor(client, "accept", { paths })).resolves.toContain(
+    "Accepted 1 change"
+  );
+  await expect(readFile(path.join(world.project, "binary"))).rejects.toThrow(
+    "ENOENT"
+  );
+});

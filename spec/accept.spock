@@ -1,0 +1,97 @@
+// Two connections can examine the same patch. A review belongs to one
+// connection and a specific revision. Zero means no diff was answered.
+const SHARE_REVIEWS: Bool;
+const TRUST_PREVIEW: Bool;
+const TRUST_STALE: Bool;
+
+struct Copy {
+    revision: Nat,
+    first: Nat,
+    second: Nat,
+    reviewed: Set<Nat>,
+    acceptedBy: Nat,
+}
+
+impl Copy {
+    action init() -> Copy {
+        Self { revision: 1, first: 0, second: 0, reviewed: {}, acceptedBy: 0 }
+    }
+
+    action edit(self) -> Copy {
+        require self.revision < 3;
+        Self {
+            ..self,
+            revision: self.revision + 1,
+            reviewed: {},
+        }
+    }
+
+    action diff(self, client: Nat, complete: Bool) -> Copy {
+        let records = complete || TRUST_PREVIEW;
+        Self {
+            ..self,
+            first: if records && client == 1 { self.revision } else { self.first },
+            second: if records && client == 2 { self.revision } else { self.second },
+            reviewed: if complete { self.reviewed | {client} } else { self.reviewed },
+        }
+    }
+
+    action accept(self, client: Nat) -> Copy {
+        let own = if client == 1 { self.first } else { self.second };
+        let other = if client == 1 { self.second } else { self.first };
+        require own == self.revision
+        || (SHARE_REVIEWS && other == self.revision)
+        || (TRUST_STALE && own > 0);
+        Self {
+            ..self,
+            acceptedBy: client,
+        }
+    }
+
+    action next(self) -> Copy {
+        if self.acceptedBy == 0 {
+            any {
+                self.edit(),
+                self.diff(1, true),
+                self.diff(2, true),
+                self.diff(1, false),
+                self.diff(2, false),
+                self.accept(1),
+                self.accept(2),
+            }
+        } else {
+            self
+        }
+    }
+
+    fn saw_current_patch(self) -> Bool {
+        self.acceptedBy == 0 || self.acceptedBy in self.reviewed
+    }
+}
+
+model accept {
+    const SHARE_REVIEWS = false;
+    const TRUST_PREVIEW = false;
+    const TRUST_STALE = false;
+    init = Copy::init;
+    next = Copy::next;
+    invariants = [Copy::saw_current_patch];
+}
+
+model someone_elses_review {
+    ..accept;
+    const SHARE_REVIEWS = true;
+    expect = invariant(Copy::saw_current_patch);
+}
+
+model preview_as_review {
+    ..accept;
+    const TRUST_PREVIEW = true;
+    expect = invariant(Copy::saw_current_patch);
+}
+
+model accept_after_edit {
+    ..accept;
+    const TRUST_STALE = true;
+    expect = invariant(Copy::saw_current_patch);
+}

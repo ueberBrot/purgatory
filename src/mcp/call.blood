@@ -18,7 +18,7 @@ priv struct CallOutcome {
 
 /// Runs Purgatory itself, until it ends, its time is over, or `is_unwanted` says that nobody waits for it any more. What
 /// it writes to its errors is part of the output.
-priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool) -> CallOutcome
+priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool, message: str, report: str -> ()) -> CallOutcome
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError }
 {
     let child = std.sys.spawn_io(std.sys.Command { args: call.args.clone(), cwd: folder.clone(), ..std.sys.command(own_path()?) }, std.sys.SpawnOptions {
@@ -28,18 +28,27 @@ priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool)
 
     let output = std.bytes.Bytes.new()
     let left_out: u64 = 0
-    let deadline = std.sys.Clock.now() + std.num.min(call.seconds, LONGEST_SECONDS) * 1_000_000_000
+    let started = std.sys.Clock.now()
+    let next_update: u64 = 10
+    report(message)
+    let deadline = started + std.num.min(call.seconds, LONGEST_SECONDS) * 1_000_000_000
     let has_ended = false
     let is_late = false
     // 0 while Purgatory may go on.
     let killed_at: u64 = 0
     let reads_after_end: u64 = 0
     while !has_ended && (killed_at == 0 || std.sys.Clock.now() < killed_at) {
-        is_late = is_late || std.sys.Clock.now() > deadline
+        let now = std.sys.Clock.now()
+        is_late = is_late || now > deadline
         if killed_at == 0 && (is_late || is_unwanted()) {
             // Only Purgatory can stop its command, so it is asked before it is killed. It can have something to say about that.
             let _ = std.sys.ProcSys.kill(child.pid().to_i32(), std.sys.Signal.Term.number())
-            killed_at = std.sys.Clock.now() + STOP_NS
+            killed_at = now + STOP_NS
+        }
+        let elapsed = (now - started) / 1_000_000_000
+        if killed_at == 0 && elapsed >= next_update {
+            report("$message ($elapsed seconds)")
+            next_update = elapsed + 10
         }
         // Something that outlived the command can still hold its output open, and even write to it.
         let is_gone = child.try_wait()?.is_some()
@@ -71,4 +80,232 @@ priv fn shorten(mut output: std.bytes.Bytes, keep_beginning: bool) -> u64 {
     let gone = output.len() - LONGEST_OUTPUT
     if keep_beginning { output.truncate(LONGEST_OUTPUT) } else { output.consume(gone) }
     gone
+}
+
+/// Hold a review until the call is about to be answered. A cancelled diff grants nothing.
+priv struct Viewed { sandbox: str, marks: Map<str, str>, partial: bool }
+priv struct Answered { result: ToolResult, viewed: Option<Viewed> = .None }
+
+priv fn fulfil(
+    wish: ToolWish, id: jsonrpc.Id, options: ServerOptions, state: std.sync.Mutex<CallState>, making: std.sync.Mutex<()>,
+    report: str -> (),
+) -> Answered
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Unfulfilled, std.sys.IoError }
+{
+    let folder = state.with { now => now.original.clone() }
+    if !same_project(options.project ?? ".", folder) {
+        fail Unfulfilled { reason: "The project is gone or the folder changed. Reconnect this server to the project." }
+    }
+    if wish.tool is .Create { return Answered { result: result(ready(make_sandbox(id, folder, options, state, report)?), false) } }
+
+    let is_new = false
+    let earlier: Vec<Description> = []
+    // Two first commands at once share one sandbox.
+    let box = making.with { mut _held =>
+        // The user may have accepted or discarded some meanwhile.
+        let made = if options.read_only { sandboxes_here(state, .All)? } else { state.with({ now => now.made.clone() }) }
+        if !options.read_only {
+            made.retain() { box =>
+                if std.sys.Fs.exists(box.project)? { return true }
+                state.with { mut now =>
+                    now.made.retain() { other => other.id != box.id }
+                    let _ = now.read.remove(box.id)
+                }
+                false
+            }
+        }
+        if options.read_only && made.is_empty() { fail Unfulfilled { reason: "There is no sandbox of this project." } }
+        let is_known = wish.sandbox is .Some(named) && made.any() { box => box.id == named }
+        if !is_known && (made.is_empty() || wish.sandbox.is_some()) { earlier = [box.clone() for box in sandboxes_here(state, .OfAgents)? if !(made.any() { own => own.id == box.id })] }
+        let box = chosen(made, earlier, wish)? ?? {
+            is_new = true
+            make_sandbox(id, folder, options, state, report)?
+        }
+        // An earlier one that the client named belongs to it from now on. The others stay as they are, because a create can
+        // have added one meanwhile.
+        if !options.read_only {
+            state.with { mut now => if !(now.made.any() { own => own.id == box.id }) { now.made.push(box.clone()) } }
+        }
+        box
+    }
+    if is_unwanted(state, id) { fail Unfulfilled { reason: "Nobody waits for it any more." } }
+    let message = "${tool_action(wish.tool)} in sandbox ${box.id}"
+    if wish.tool is .Diff { paths, only_list } {
+        report(message)
+        return show_diff(box, paths, only_list, state, options.read_only)?
+    }
+    let accepted: Map<str, str> = Map.new()
+    let digest: Option<str> = .None
+    if wish.tool is .Accept { paths, .. } {
+        let .Some(seen) = state.with({ now => now.read.get_cloned(box.id) }) else {
+            fail Unfulfilled { reason: "Call diff before accept in this connection. A list or resource preview does not count." }
+        }
+        accepted = if paths.is_empty() { seen } else { reviewed_part(box, paths, seen)? }
+        digest = .Some(hash_text(lines_of(accepted)))
+    }
+    let outcome = if wish.tool.call(box.id, options, digest) is .Some(call) {
+        run_purgatory(call, folder, { => is_unwanted(state, id) }, message, report)?
+    } else {
+        // One after the other, because two edits of a file at once would lose one of them.
+        making.with { mut _held =>
+            // The client may have given up while this waited for its turn.
+            if is_unwanted(state, id) { fail Unfulfilled { reason: "Nobody waits for it any more." } }
+            report(message)
+            file_outcome(box, wish.tool, state)?
+        }
+    }
+    if wish.tool is .Accept | .Discard && outcome.status == 0 {
+        let gone = !is_there(box.project)
+        state.with { mut now =>
+            if gone { now.made.retain() { other => other.id != box.id } }
+            if now.read.remove(box.id) is .Some(marks) && !gone {
+                for key in accepted.keys_view() { let _ = marks.remove(key) }
+                if !marks.is_empty() { now.read.insert(box.id.clone(), marks) }
+            }
+        }
+    }
+    let text = if wish.tool is .File {
+        // Every space of a file counts.
+        outcome.output.clone()
+    } else if outcome.output.trim().is_empty() { "[No output.]" } else { outcome.output.clone() }
+    if outcome.status != 0 { text.push("\n[Exit status ${outcome.status}]") }
+    if wish.tool is .Run && ((try read_record(std.path.parent(box.project) ?? "")).ok() is .Some(known) && known.ends_leftovers()?) { text.push("\n[$ABOUT_LEFTOVERS]") }
+    if is_new { text.push("\n[${ready(box)}${mention(earlier)}]") }
+    Answered { result: result(text, outcome.status != 0) }
+}
+
+priv fn known_copy(box: Description) -> Sandbox needs { std.sys.Fs } fails { Unfulfilled } {
+    let root = std.path.parent(box.project) ?? ""
+    if (try read_record(root)).ok() is .Some(known) && known.id == box.id && known.root == root && known.original == box.original { return known }
+    fail Unfulfilled { reason: "The sandbox ${box.id} is gone." }
+}
+
+priv fn only_these(box: Sandbox, review: Review, paths: Vec<str>) -> Review
+    needs { std.sys.Fs } fails { std.sys.IoError, Unfulfilled }
+{
+    box.narrowed(review, paths) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        wrong => fail Unfulfilled { reason: wrong.trouble().text() },
+    }
+}
+
+/// The CLI will check this precise subset again under the exclusive lock before writing.
+priv fn reviewed_part(box: Description, paths: Vec<str>, seen: Map<str, str>) -> Map<str, str>
+    needs { FolderReading, std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Unfulfilled }
+{
+    let known = known_copy(box)?
+    let wanted = only_these(known, review_sandbox(known)?, paths)?.marks()
+    for key in wanted.keys_view() {
+        if seen.get_cloned(key) != wanted.get_cloned(key) { fail Unfulfilled { reason: Error.ReviewOutdated(box.id.clone()).trouble().text() } }
+    }
+    wanted
+}
+
+priv fn show_diff(box: Description, paths: Vec<str>, only_list: bool, state: std.sync.Mutex<CallState>, read_only: bool) -> Answered
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, Unfulfilled }
+{
+    let known = known_copy(box)?
+    let home = std.sys.Fs.resolve(state.with({ now => now.home.clone() }))?
+    let running = is_running(known)
+    let whole = review_with_history(known, home)?
+    // Keep the current commit identities with each part. A list of unrelated paths can crowd out the requested patch.
+    if !paths.is_empty() { for commit in mut whole.history.commits { commit.files.clear() } }
+    let review = if paths.is_empty() { whole } else { only_these(known, whole, paths)? }
+    let (text, complete) = diff_text(known, review, only_list)?
+    if known.ends_leftovers()? { text.push("\n[$ABOUT_LEFTOVERS]") }
+    if running || is_running(known) {
+        text.push("\n[A command is running in this sandbox. Call diff again when it ends.]")
+        state.with { mut now => let _ = now.read.remove(box.id) }
+    } else if complete && !only_list && !read_only {
+        let seen = Viewed { sandbox: box.id.clone(), marks: review.marks(), partial: !paths.is_empty() }
+        return Answered { result: result(text, false), viewed: .Some(seen) }
+    }
+    Answered { result: result(text, false) }
+}
+
+priv fn file_outcome(box: Description, tool: Tool, state: std.sync.Mutex<CallState>) -> CallOutcome
+    needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Unfulfilled, std.sys.IoError }
+{
+    let .File { path, work } = tool else { fail Unfulfilled { reason: "This tool does nothing with a file." } }
+    let home = std.sys.Fs.resolve(state.with({ now => now.home.clone() }))?
+    let known = known_copy(box)?
+    let output = work_on_file(known, home, path, work) catch {
+        Unfulfilled { reason } => fail Unfulfilled { reason },
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        e => fail Unfulfilled { reason: e.trouble().text() },
+    }
+    CallOutcome { status: 0, output }
+}
+
+priv fn make_sandbox(id: jsonrpc.Id, folder: str, options: ServerOptions, state: std.sync.Mutex<CallState>, report: str -> ()) -> Description
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Unfulfilled, std.sys.IoError }
+{
+    if is_unwanted(state, id) { fail Unfulfilled { reason: "Nobody waits for it any more." } }
+    let made = run_purgatory(create_call(options), folder, { => is_unwanted(state, id) }, "Creating sandbox", report)?
+    if made.status != 0 { fail Unfulfilled { reason: made.output.clone() } }
+    let (original, home) = state.with { now => (now.original.clone(), now.home.clone()) }
+    let purgatory = purgatory_folder(std.sys.Fs.resolve(home)?)?
+    // A warning can stand beside it, with a name in it that a command chose. So only the id counts.
+    let found: Vec<Sandbox> = []
+    for line in made.output.lines() {
+        let .Some(Description { id: own, .. }) = (try std.json.decode<Description>(line)).ok() else { continue }
+        if is_id(own) && (try read_record("$purgatory/$own")).ok() is .Some(known) && known.original == original { found.push(known) }
+    }
+    let known = found.pop() ?? fail Unfulfilled { reason: made.output.clone() }
+    let box = known.described()
+    std.sys.Fs.write_atomic(agent_mark(box.project), "")?
+    announce(known, .Marked)
+    state.with { mut now => now.made.push(box.clone()) }
+    box
+}
+
+/// The file that tells the sandboxes of agents from those of the user.
+priv fn agent_mark(project: str) -> str { "${std.path.parent(project) ?? project}/agent" }
+
+/// Whose sandboxes a client gets to see. One that only reads can do no harm in those of the user. Any other one is
+/// started again before it may reach another host, and then goes on in one that an agent made.
+@derive(Eq, Copy)
+priv enum Makers { All, OfAgents }
+
+/// The sandboxes of this project.
+priv fn sandboxes_here(state: std.sync.Mutex<CallState>, makers: Makers) -> Vec<Description>
+    needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let (original, home) = state.with { now => (now.original.clone(), now.home.clone()) }
+    let found: Vec<Description> = []
+    for box in list_sandboxes(std.sys.Fs.resolve(home)?)? {
+        if box.original == original && (makers is .All || std.sys.Fs.exists(agent_mark(box.project()))?) { found.push(box.described()) }
+    }
+    found
+}
+
+/// A sentence about sandboxes of earlier sessions, or nothing.
+priv fn mention(earlier: Vec<Description>) -> str {
+    if earlier.is_empty() { return "" }
+    let ids = std.text.join([box.id.clone() for box in earlier], ", ")
+    ". Earlier sessions left $ids. To go on in one of them, pass its id as sandbox"
+}
+
+/// The sandbox that the wish is for. None when it needs a new one.
+priv fn chosen(made: Vec<Description>, earlier: Vec<Description>, wish: ToolWish) -> Option<Description> fails { Unfulfilled } {
+    let ids = std.text.join([box.id.clone() for box in made], ", ")
+    if wish.sandbox is .Some(id) {
+        for box in made { if box.id == id { return .Some(box.clone()) } }
+        for box in earlier { if box.id == id { return .Some(box.clone()) } }
+        let others = if made.is_empty() { "Leave the id out, and run makes one${mention(earlier)}." } else { "There ${if made.len() == 1 { "is" } else { "are" }} $ids." }
+        fail Unfulfilled { reason: "This server has no sandbox $id. It may be accepted or discarded already. $others" }
+    }
+    if made.len() > 1 { fail Unfulfilled { reason: "There are several sandboxes, so say which one: $ids" } }
+    if made.is_empty() && !(wish.tool is .Run | .File) { fail Unfulfilled { reason: "There is no sandbox yet. Call run first${mention(earlier)}." } }
+    made.get_cloned(0)
+}
+
+priv fn ready(box: Description) -> str { "Sandbox ${box.id} is ready. The copy of the project is ${box.project}" }
+
+priv fn result(text: str, is_error: bool) -> ToolResult { ToolResult { content: [TextContent { text: text.clone() }], is_error } }
+
+priv fn failure(text: str) -> ToolResult { result(text, true) }
+
+priv fn is_unwanted(state: std.sync.Mutex<CallState>, id: jsonrpc.Id) -> bool {
+    state.with({ now => now.is_over || now.cancelled.contains(id) })
 }

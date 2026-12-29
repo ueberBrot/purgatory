@@ -112,17 +112,10 @@ const wordsOf = (command: Command) =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The two forms of a command differ in nothing else.
   typeof command === "string" ? ["/bin/sh", "-c", command] : command;
 
-export const execCall = (
-  always: SandboxOptions,
-  id: string,
-  command: Command,
-  only: CommandOptions = {}
-) => {
+export const accessFor = (always: Access, only: CommandOptions = {}) => {
   const given = Object.entries(forCommand({ ...always.env, ...only.env }));
 
   const args = [
-    "exec",
-    id,
     ...each("--allow", always.allow, only.allow),
     ...each("--auth", always.auth, only.auth),
     ...each("--listen", always.listen, only.listen),
@@ -136,18 +129,40 @@ export const execCall = (
         ? `${name}=${value}`
         : name,
     ]),
+  ];
+
+  const env = Object.fromEntries(
+    given.filter(
+      ([name, value]) => !changesPurgatory(name) || value === process.env[name]
+    )
+  );
+
+  return { args, env };
+};
+
+export const execCall = (
+  always: SandboxOptions,
+  id: string,
+  command: Command,
+  only: CommandOptions = {}
+) => {
+  const access = accessFor(always, only);
+
+  const args = [
+    "exec",
+    id,
+    ...access.args,
     "--cwd",
     only.cwd ?? ".",
     "--",
     ...wordsOf(command),
   ];
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...Object.fromEntries(given.filter(([name]) => !changesPurgatory(name))),
+  return {
+    args,
+    env: { ...process.env, ...access.env },
+    program: programOf(always),
   };
-
-  return { args, env, program: programOf(always) };
 };
 
 export const statusOf = ({ exitCode, signalCode }: ChildProcess) =>

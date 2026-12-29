@@ -20,7 +20,7 @@ pub struct Landed {
 ///
 /// Git packs the commits inside the sandbox. Outside, they first go into a repository of their own beside the sandbox, and
 /// only what is fine there reaches the project. No name that a command chose becomes the name of anything.
-priv fn accept_into_branch(known: Sandbox, home: str, branch: str, read: Reading = .AsShown) -> Landed
+priv fn accept_into_branch(known: Sandbox, home: str, branch: str, read: Reading = .AsShown, only_tip: bool = false) -> Landed
     needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     let lock = hold_sandbox(known, .ExclusiveNonBlocking)?
@@ -44,10 +44,11 @@ priv fn accept_into_branch(known: Sandbox, home: str, branch: str, read: Reading
     if box.ask_inside(home, PACK, [tip.clone()], tips)?.starts_with("nothing") { fail nothing_for_branch(box, rest) }
     take_bundle(without_links("${box.temp()}/purgatory-branch/bundle"), "$place/bundle")?
     let commits = box.fetch_apart(place, tips)?
-    box.refuse_unseen(place, tips, commits, review.history.taken(), tip, rest)?
+    let covered: Option<Set<str>> = if only_tip { .Some(review.shown_paths()) } else { .None }
+    box.refuse_unseen(place, tips, commits, review.history.taken(), tip, rest, covered)?
     let named: Set<str> = Set.new()
     for commit in review.history.taken() { for path in commit.files { named.insert(path.clone()) } }
-    box.refuse_unlike(place, review, named, set_of(rest.ignored))?
+    box.refuse_unlike(place, review, named, set_of(rest.ignored), covered)?
     // The settings of the copy can make git run a program that changes files after the review.
     if review_sandbox(box)?.changes != review.changes { fail .ReviewOutdated(box.id.clone()) }
     let is_new = box.land(place, branch)?
@@ -388,7 +389,7 @@ const NOT_BELOW: str = "GIT_DIR=\"$$1/git\" git rev-list --ignore-missing --stdi
 /// Fails when the branch would get something that the review didn't show: the review asked git in the sandbox, with the
 /// settings and files of a command. What the project had when it was copied is no news, and `last` is the commit that
 /// Purgatory had made of the `rest`.
-priv fn Sandbox.refuse_unseen(box: Sandbox, place: str, tips: str, commits: Vec<Commit>, reviewed: Vec<Commit>, last: str, rest: Uncommitted)
+priv fn Sandbox.refuse_unseen(box: Sandbox, place: str, tips: str, commits: Vec<Commit>, reviewed: Vec<Commit>, last: str, rest: Uncommitted, covered: Option<Set<str>>)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError }
 {
     let made = set_of(rest.there)
@@ -401,8 +402,15 @@ priv fn Sandbox.refuse_unseen(box: Sandbox, place: str, tips: str, commits: Vec<
     let known = std.text.join(["^$name\n" for name in tips.lines()], "")
     for name in recorded { if !name.starts_with(ONLY_FILES) { known.push("^$name\n") } }
     let news = set_of(box.ask_outside(NOT_BELOW, [place.clone()], known)?.lines())
+    // The MCP diff covers only the final tree. Check the fetched history before anything reaches the project.
+    // An earlier commit could hold a file that was changed again or deleted before the review.
+    if covered.is_some() && news.items_view().any({ hash => hash != last }) { fail .UnreviewedHistory(box.id.clone()) }
     for commit in commits {
-        if !news.contains(commit.hash) || brought.contains(commit.hash) { continue }
+        if !news.contains(commit.hash) { continue }
+        if covered is .Some(paths) {
+            for path in commit.files { box.require_patch(paths, path)? }
+        }
+        if brought.contains(commit.hash) { continue }
         let .Some(files) = shown.get_view(commit.hash) else { fail .UnfitCommits { id: box.id.clone(), reason: "include one that the review didn't show,", path: commit.hash.clone() } }
         for path in commit.files {
             // Where a folder became a file, all that was in the folder is gone. The user can have deleted it before.

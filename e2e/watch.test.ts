@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, symlinkSync } from "node:fs";
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import {
   appendFile,
   chmod,
@@ -48,6 +48,56 @@ test("a single file can be watched, but nothing that isn't there", async ({
     "ENOENT"
   );
 });
+
+test.skipIf(platform !== "darwin")(
+  "stopping a watcher reports the last edit and never descends through a replacement link",
+  async ({ world: { env, notes, project } }) => {
+    const at = path.join(project, "a");
+    const outside = path.join(env.HOME ?? "", "outside");
+    await mkdir(at);
+    await mkdir(outside);
+    await writeFile(path.join(at, "old"), "");
+    await writeFile(path.join(outside, "private"), "");
+    const heard = new Set<string>();
+
+    const { listens, stop } = watchTree(project, (_, name) => {
+      heard.add(name);
+    });
+
+    await listens;
+    await appendFile(notes, "more\n");
+    renameSync(at, path.join(project, "moved"));
+    symlinkSync(outside, at);
+    stop();
+
+    expect(heard).toContain("notes.txt");
+    expect(heard).toContain("moved/old");
+    expect(heard).not.toContain("a/private");
+  }
+);
+
+test.skipIf(platform !== "darwin")(
+  "growing past the scan limit still reports pending edits on stop",
+  async ({ world: { notes, project } }) => {
+    for (let index = 1; index < 2048; index += 1) {
+      writeFileSync(path.join(project, String(index)), "");
+    }
+
+    const heard = new Set<string>();
+
+    const { listens, stop } = watchTree(project, (_, name) => {
+      heard.add(name);
+    });
+
+    await listens;
+    writeFileSync(notes, "changed");
+    writeFileSync(path.join(project, "extra"), "");
+    stop();
+
+    expect(heard).toContain("notes.txt");
+    expect(heard).toContain("extra");
+  }
+);
 
 test.skipIf(platform !== "linux")(
   "a folder is still watched after it changed itself",

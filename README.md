@@ -108,7 +108,7 @@ To change the options, run `purgatory mcp add` again, and restart the agent.
 
 </details>
 
-The agent works on the copy, and it can accept changes on its own. If you want to review them first, tell it not to accept. Then run `purgatory diff` and `purgatory accept` yourself.
+The agent can accept changes on its own after calling `diff` in the same MCP connection. If you want to review them first, tell it not to accept. Then run `purgatory diff` and `purgatory accept` yourself.
 
 ## Docs
 

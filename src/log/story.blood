@@ -63,6 +63,7 @@ pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
     }
     match event {
         .Created => story.note(.Note, at, "Copied the project"),
+        .FileChanged { path, edited } => story.note(.Note, at, "MCP ${if edited { "edited" } else { "wrote" }} ${named(path)}"),
         .Started { command, cwd, allow, listen, env } => {
             let lines = shell_line(command).split("\n")
             story.commands.insert(of.run.clone(), shortened(lines[0]))

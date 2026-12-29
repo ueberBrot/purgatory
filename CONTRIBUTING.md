@@ -12,7 +12,7 @@
 
 ## Build and test
 
-Install [Blood](https://github.com/anomalyco/blood) 0.0.25, [Vite+](https://viteplus.dev), and [Bun](https://bun.sh). On Linux, also install `bubblewrap`, `clang`, `lld`, and `netcat-openbsd`.
+Install [Blood](https://github.com/anomalyco/blood) 0.0.26, [Vite+](https://viteplus.dev), and [Bun](https://bun.sh). On Linux, also install `bubblewrap`, `clang`, `lld`, and `netcat-openbsd`.
 
 The tasks are in `vite.config.ts`. Run them in the root of the repository:
 
@@ -20,13 +20,15 @@ The tasks are in `vite.config.ts`. Run them in the root of the repository:
 vp install           # once
 vp run setup         # once, after vp install
 vp run build         # builds ./purgatory
-vp run check         # checks Purgatory, the TypeScript code, and the website
+vp run check         # checks Blood, TypeScript, Semguard, Spock, and the website
+vp run semguard      # checks dependency boundaries, rules and specs
+vp run spock         # checks the models in spec/ and their deliberate counterexamples
 vp run test          # runs both kinds of tests
 vp run test:blood    # only the tests of Purgatory itself
 vp run test:e2e      # only the end-to-end tests
 ```
 
-`vp run` alone shows all tasks. What you write after the name of a task goes to its command, such as in `vp run test:e2e e2e/mcp.test.ts`.
+`vp run` alone shows all tasks. What you write after the name of a task goes to its command, such as in `vp run test:e2e e2e/mcp`.
 
 On Linux, build Purgatory first and pass it to the tests:
 
@@ -37,7 +39,25 @@ PURGATORY_TESTED_PROGRAM=$PWD/purgatory vp run test:blood
 
 End-to-end tests skip agents that are not installed. `vp run bench` needs `hyperfine` 2, Node.js 24, and Docker.
 
-If you update Blood, update `.github/blood-checksums.txt` and copy `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `UNICODE-LICENSE.txt` into `licenses/blood`.
+The MCP tests cover three layers in `e2e/mcp/` and `src/mcp/`.
+
+- aimock plays the model for the installed Claude Code, Codex and Pi programs. Each agent writes a file, checks its log, tries to accept too early, reads the diff and retries.
+- The TypeScript SDK and stdio tests check progress, subscriptions, replay and cancellation. They exercise the wire protocol even when an agent doesn't forward notifications to its model.
+- Blood tests use `provide` with `Stdio.BrokenPipe`, `Stdio.Full`, `Stdio.Capture` and `Clock.Test` to simulate write failures and control the heartbeat clock.
+
+Keep the cursor and review models in `spec/` in sync with the server. The counterexamples must still fail their named invariant, or Spock will fail the suite.
+
+### Agent checks
+
+After `vp install`, reopen the trusted checkout in Codex or Claude Code and approve project hooks and the Semguard MCP server if prompted. Both clients start the project server with `vp exec semguard mcp`. The project settings live in `.codex/config.toml` and `.mcp.json`. They apply to contributors working on Purgatory. Installing the Purgatory CLI does not install them in other projects.
+
+`.codex/hooks.json` and `.claude/settings.json` run Semguard on prompt submission and at the end of a turn. Claude also runs it when a subagent starts or stops. The stop hook checks changed Spock models once per turn. The hooks skip checks when dependencies are missing. CI runs both checks independently of the hooks.
+
+Semguard checks the package boundaries, including transitive imports from the standalone TypeScript API into optional SDKs. The website has its own workspace and check.
+
+If you update Blood, pin the same tag in `skills-lock.json` and refresh `.agents/skills/blood`.
+Use the versioned `SKILL.md` bundled with the compiler if the tag still names an older release.
+Also update `.github/blood-checksums.txt` and copy `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `UNICODE-LICENSE.txt` into `licenses/blood`.
 
 ## Website
 

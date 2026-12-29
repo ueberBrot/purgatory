@@ -101,7 +101,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
         .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
         .Diff { id, paths, only_list, format } => print_diff(find_sandbox(home, ".", id)?, home, paths, only_list, format)?,
         .Accept { id, paths, merge, digest } => return accept_and_report(sandbox_to_accept(home, ".", id)?, home, paths, merge, digest)?,
-        .AcceptIntoBranch { id, branch, digest } => branch_and_report(find_sandbox(home, ".", id)?, home, branch, digest)?,
+        .AcceptIntoBranch { id, branch, digest, only_tip } => branch_and_report(find_sandbox(home, ".", id)?, home, branch, digest, only_tip)?,
         .Discard { ids } => {
             let wanted: Vec<Option<str>> = [.Some(id.clone()) for id in ids]
             if wanted.is_empty() { wanted.push(.None) }
@@ -256,9 +256,9 @@ priv fn accept_and_report(box: Sandbox, home: str, only: Vec<str>, merge: bool, 
 
 priv fn reading_of(digest: Option<str>) -> Reading { if digest is .Some(read) { if read == SHOWN_LAST { .ShownToProgram } else { .Digest(read.clone()) } } else { .AsShown } }
 
-priv fn branch_and_report(box: Sandbox, home: str, branch: str, digest: Option<str>) needs { Machine } fails { Error, std.sys.IoError } {
+priv fn branch_and_report(box: Sandbox, home: str, branch: str, digest: Option<str>, only_tip: bool) needs { Machine } fails { Error, std.sys.IoError } {
     if box.ends_leftovers()? { say(ABOUT_LEFTOVERS) }
-    let landed = accept_into_branch(box, home, branch, reading_of(digest))?
+    let landed = accept_into_branch(box, home, branch, reading_of(digest), only_tip)?
     let stays = landed.review.keeps_sandbox([])
     say_problem(log_event(box, .Accepted { changes: landed.review.changes.len(), stays, branch: .Some(branch.clone()) }))
     for sentence in about_landed(landed, branch, box.id) { say(sentence) }

@@ -7,6 +7,8 @@ pub struct LogView {
     /// Turns entries into lines. What it still holds may change.
     story: Story = Story { names_sandbox: false }
     lines: Vec<LogLine> = []
+    /// Until the command's final report takes their place, show denials below its growing output.
+    blocked: Vec<(str, LogLine)> = []
     /// The lines in rows of `width` cells, and how many of those rows stand for good.
     rows: Vec<LogRow> = []
     settled: u64 = 0
@@ -31,6 +33,14 @@ pub fn LogView.add(mut view: LogView, news: Vec<LogNews>) {
     for LogNews { entry, at } in news {
         view.has_commands = view.has_commands || entry.event is .Started
         view.has_output = view.has_output || entry.event is .Output
+        match entry.event {
+            .Blocked(host) if view.blocked.len() < MOST_REPORTED => {
+                let line = LogLine { kind: .Warning, time: at.clock.clone(), text: "Blocked ${shown_path(host)}" }
+                view.blocked.push((entry.of.run.clone(), line))
+            }
+            .Ended => view.blocked.retain() { item => item.0 != entry.of.run },
+            _ => {}
+        }
         view.story.tell(entry, at)
     }
     let fresh = view.story.take(false)
@@ -73,6 +83,7 @@ priv fn LogView.append_rows(mut view: LogView, lines: Vec<LogLine>) {
     for line in lines { view.rows.append_move(log_rows(line, view.width)) }
     view.settled = view.rows.len()
     if view.story.growing() is .Some(line) { view.rows.append_move(log_rows(line, view.width)) }
+    for (_, line) in view.blocked { view.rows.append_move(log_rows(line, view.width)) }
 }
 
 pub fn LogView.lay_out(mut view: LogView, width: u64) {

@@ -124,10 +124,18 @@ priv fn cut_letter(bytes: [u8]) -> u64 {
 }
 
 /// Logs that something happened to the sandbox. Answers why it can't.
-priv fn log_event(box: Sandbox, event: LogEvent, run: str = "") -> Option<Error> needs { std.sys.Clock, std.sys.Fs } {
+priv fn log_event(box: Sandbox, event: LogEvent, run: str = "") -> Option<Error> needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let log = OpenLog {}
     defer log.close()
-    log.note(box, event, run)
+    let problem = log.note(box, event, run)
+    match event {
+        .Created => announce(box, .Created),
+        .Accepted { stays, .. } => announce(box, if stays { .Kept } else { .Accepted }),
+        .Discarded => announce(box, .Discarded),
+        .Blocked | .Ssh { refused: true, .. } => announce(box, .Denied),
+        _ => {}
+    }
+    problem
 }
 
 priv fn OpenLog.note(mut log: OpenLog, box: Sandbox, event: LogEvent, run: str) -> Option<Error> needs { std.sys.Clock, std.sys.Fs } {

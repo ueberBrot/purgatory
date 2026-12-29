@@ -6,7 +6,7 @@ pub struct Colors {
     theme: tui.Theme
     accent: tui.InkPen
     /// Where the user is: around a pane, and beside the chosen row.
-    focus: tui.Color
+    focus: ui.tokens.PackedColor
     added: Tint
     removed: Tint
 }
@@ -55,12 +55,12 @@ pub fn Look.theme_on(look: Look, theme: tui.Theme) -> tui.Theme {
 }
 
 /// A colour, or the nearest one of the 256 when the terminal has no more.
-priv fn shade(depth: terminal.ColorDepth, rgb: u32, index: u8) -> tui.Color {
+priv fn shade(depth: std.sys.ColorDepth, rgb: u32, index: u8) -> ui.tokens.PackedColor {
     if depth is .C256 { return .palette(index) }
-    tui.Color.rgb((rgb >> 16 & 255).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8())
+    ui.tokens.PackedColor.hex(rgb)
 }
 
-priv fn pen(color: tui.Color) -> tui.InkPen { tui.InkPen { foreground: color } }
+priv fn pen(color: ui.tokens.PackedColor) -> tui.InkPen { tui.InkPen { foreground: color } }
 
 /// Whether the panes fade by their colours while a window is over them. The library only darkens, which would make them
 /// stand out on a light ground.
@@ -88,7 +88,7 @@ priv fn fade(theme: tui.Theme, ink: tui.InkPen) -> tui.InkPen {
 
 /// The background of a line that was added or removed, and that of the part which differs.
 @derive(Copy)
-pub struct Tint { line: tui.Color = tui.Color {}, part: tui.Color = tui.Color {}, part_attributes: u16 = 0 }
+pub struct Tint { line: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), part: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), part_attributes: u16 = 0 }
 
 pub fn Colors.of(theme: tui.Theme) -> Colors {
     let is_dark = theme.mode is .Dark

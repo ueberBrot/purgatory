@@ -9,8 +9,10 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
+import { connectPurgatoryMcp } from "../packages/purgatory/src/mcp.ts";
+import { PURGATORY } from "./build-purgatory.ts";
 import { test } from "./world.ts";
 import type { World } from "./world.ts";
 
@@ -247,4 +249,36 @@ test("a sandbox pushes new branches, and changes no others", async ({
     /"event":"ssh".*git-receive-pack.*"refused":false/u
   );
   expect(lines.join("").match(/nowhere\d/gu)).toHaveLength(20);
+});
+
+test("MCP keeps the SSH agent socket on the host when lending SSH", async ({
+  world,
+}) => {
+  await withRemote(world);
+  const helper = path.join(world.project, "../ssh");
+  const onlyWithSocket = path.join(world.project, "../socket-check");
+
+  await writeFile(
+    onlyWithSocket,
+    `#!/bin/sh
+[ "$SSH_AUTH_SOCK" = /mock/socket ] || exit 14
+exec "${helper}" "$@"
+`
+  );
+  await chmod(onlyWithSocket, 0o755);
+  vi.stubEnv("SSH_AUTH_SOCK", "/mock/socket");
+  vi.stubEnv("GIT_SSH_COMMAND", onlyWithSocket);
+
+  await using client = await connectPurgatoryMcp({
+    project: world.project,
+    auth: ["ssh"],
+    purgatory: PURGATORY,
+  });
+
+  const result = await client.call("run", {
+    command: 'test -z "$SSH_AUTH_SOCK" && git ls-remote origin',
+  });
+
+  expect(result.isError).toBeFalsy();
+  expect(JSON.stringify(result.content)).toContain("refs/heads/main");
 });

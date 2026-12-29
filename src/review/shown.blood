@@ -87,9 +87,11 @@ pub fn Sandbox.digest_now(box: Sandbox, review: Review, was_running: bool = fals
 /// Stands for exactly these changes and commits. Another one means that a command changed something since then.
 pub fn Review.digest(review: Review) -> str { hash_text(lines_of(review.marks())) }
 
+const COMMIT_MARK: str = "commit"
+
 /// The state of each change and commit, by its key. Only the kernel sets the time in it. That of a folder says nothing,
 /// since what comes and goes in there is a change of its own.
-priv fn Review.marks(review: Review) -> Map<str, str> {
+pub fn Review.marks(review: Review) -> Map<str, str> {
     let marks: Map<str, str> = Map.new()
     for change in review.changes {
         let state = match change.after {
@@ -99,7 +101,7 @@ priv fn Review.marks(review: Review) -> Map<str, str> {
         }
         marks.insert(key_of(change.path), state)
     }
-    for commit in review.history.commits { marks.insert(commit.key(), "commit") }
+    for commit in review.history.commits { marks.insert(commit.key(), COMMIT_MARK.clone()) }
     marks
 }
 

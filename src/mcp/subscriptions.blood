@@ -1,0 +1,245 @@
+namespace purgatory
+
+/// Subscriptions have their own limits. A long-lived stream never occupies a command worker.
+const MOST_STREAMS: u64 = 64
+const MOST_URIS: u64 = 256
+/// Polling has no unsubscribe. Stop the file walks if the client stops asking.
+const POLL_WINDOW_NS: u64 = 30_000_000_000
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Filter {
+    @std.Json(omit_empty)
+    tools_list_changed: Option<bool> = .None
+    @std.Json(omit_empty)
+    resources_list_changed: Option<bool> = .None
+    @std.Json(omit_empty)
+    resource_subscriptions: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ListenParams { notifications: Filter }
+
+@derive(std.Json)
+priv struct Acknowledged {
+    @std.Json(rename: "_meta")
+    meta: SubscriptionMeta
+    notifications: Filter
+}
+
+@derive(std.Json)
+priv struct Invalidation {
+    @std.Json(rename: "_meta", omit_empty)
+    meta: Option<SubscriptionMeta>
+    @std.Json(omit_empty)
+    uri: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Limit { limit: str, max: u64 }
+
+priv struct Listener { id: jsonrpc.Id, filter: Filter }
+
+/// Owned solely by the input loop. Subscribing, sending and cancelling happen in wire order.
+priv struct Subscriptions {
+    journal: Journal
+    legacy: Filter = Filter {}
+    listeners: Vec<Listener> = []
+    streams: Vec<EventStream> = []
+    visible: Vec<str> = []
+    /// Keep history between polls and stream reconnects, even with no open stream.
+    recording: bool = false
+    /// A blank key covers the entire project. Values are monotonic expiry times.
+    polled: Map<str, u64> = Map.new()
+}
+
+priv fn busy(subs: Subscriptions, id: jsonrpc.Id) -> bool {
+    subs.listeners.any({ listener => listener.id == id }) || subs.streams.any({ stream => stream.id == id })
+}
+
+priv fn cancel_stream(mut subs: Subscriptions, id: jsonrpc.Id) {
+    subs.listeners.retain() { listener => listener.id != id }
+    subs.streams.retain() { stream => stream.id != id }
+}
+
+priv fn check_capacity(subs: Subscriptions) fails { jsonrpc.RpcError } {
+    if subs.listeners.len() + subs.streams.len() >= MOST_STREAMS {
+        fail jsonrpc.RpcError.with_data(-32025, "Too many subscriptions.", Limit { limit: "subscriptions", max: MOST_STREAMS })
+    }
+}
+
+priv fn wants_resource(subs: Subscriptions, uri: str) -> bool {
+    subs.legacy.resource_subscriptions.contains(uri) || subs.listeners.any() { listener => listener.filter.resource_subscriptions.contains(uri) }
+}
+
+priv fn wants_files(subs: Subscriptions, id: str) -> bool {
+    if subs.polled.contains("") || subs.polled.contains(id) { return true }
+    if !id.is_empty() && wants_resource(subs, resource_uri(id, "diff")) { return true }
+    subs.streams.any() { stream =>
+        stream.name == "sandbox.changes_detected" && (stream.sandbox.is_none() || (stream.sandbox is .Some(wanted) && wanted == id))
+    }
+}
+
+priv fn expire_polls(mut subs: Subscriptions, now: u64) -> bool {
+    let before = subs.polled.len()
+    subs.polled.retain() { _, until => until > now }
+    before != subs.polled.len()
+}
+
+priv fn visible_uri(subs: Subscriptions, uri: str) -> bool {
+    resource_parts(uri) is .Some((id, _)) && subs.visible.contains(id)
+}
+
+priv fn allowed_filter(subs: Subscriptions, filter: Filter) -> Filter fails { jsonrpc.RpcError } {
+    if filter.resource_subscriptions.len() > MOST_URIS { fail jsonrpc.RpcError.invalid_params("Too many resource URIs.") }
+    let allowed = Filter { tools_list_changed: filter.tools_list_changed, resources_list_changed: filter.resources_list_changed }
+    for uri in filter.resource_subscriptions {
+        if visible_uri(subs, uri) && !allowed.resource_subscriptions.contains(uri) { allowed.resource_subscriptions.push(uri.clone()) }
+    }
+    allowed
+}
+
+priv fn invalidate(subs: Subscriptions, output: std.sync.Mutex<bool>, method: str, uri: Option<str> = .None) needs { std.sys.Stdio } {
+    if requested(subs.legacy, method, uri) { notify(output, method, Invalidation { meta: .None, uri: uri.clone() }) }
+    for listener in subs.listeners {
+        if requested(listener.filter, method, uri) {
+            notify(output, method, Invalidation { meta: .Some(SubscriptionMeta { id: listener.id.clone() }), uri: uri.clone() })
+        }
+    }
+}
+
+priv fn requested(filter: Filter, method: str, uri: Option<str>) -> bool {
+    match method {
+        "notifications/tools/list_changed" => filter.tools_list_changed == .Some(true),
+        "notifications/resources/list_changed" => filter.resources_list_changed == .Some(true),
+        _ => uri is .Some(name) && filter.resource_subscriptions.contains(name),
+    }
+}
+
+priv fn changed_resource(subs: Subscriptions, output: std.sync.Mutex<bool>, id: str, kind: str) needs { std.sys.Stdio } {
+    invalidate(subs, output, "notifications/resources/updated", .Some(resource_uri(id, kind)))
+}
+
+priv fn publish(mut subs: Subscriptions, output: std.sync.Mutex<bool>, update: Update, read_only: bool)
+    needs { std.sys.Clock, std.sys.Stdio }
+{
+    let id = update.sandbox
+    if !is_id(id) { return }
+    if update.kind is .Created | .Marked {
+        // A writable server sees a new sandbox only after its maker has marked it for agents.
+        if (update.kind is .Created) != read_only { return }
+        if !subs.visible.contains(id) { subs.visible.push(id.clone()) }
+        invalidate(subs, output, "notifications/resources/list_changed")
+    } else if !subs.visible.contains(id) { return }
+    match update.kind {
+        .Started | .Exited => changed_resource(subs, output, id, "state"),
+        .Kept | .Changed => changed_resource(subs, output, id, "diff"),
+        .Accepted | .Discarded => {
+            subs.visible.retain() { other => other != id }
+            let _ = subs.polled.remove(id)
+            for kind in VIEWS {
+                let uri = resource_uri(id, kind)
+                invalidate(subs, output, "notifications/resources/updated", .Some(uri.clone()))
+                subs.legacy.resource_subscriptions.retain() { name => name != uri }
+                for listener in mut subs.listeners {
+                    listener.filter.resource_subscriptions.retain() { name => name != uri }
+                }
+            }
+            invalidate(subs, output, "notifications/resources/list_changed")
+        }
+        _ => {}
+    }
+    if !subs.recording { return }
+    let now = std.sys.Clock.now()
+    let .Some(event) = record_event(mut subs.journal, update, now, log_time(std.sys.Clock.wall())) else { return }
+    for stream in mut subs.streams {
+        if matches_event(event, stream.name, stream.sandbox) {
+            push_event(output, stream.id, event)
+            stream.last_sent = now
+        }
+    }
+}
+
+priv fn heartbeats(mut subs: Subscriptions, output: std.sync.Mutex<bool>, now: u64) -> u64 needs { std.sys.Stdio } {
+    let wait: u64 = SERVER_CHECK_SECONDS * 1_000_000_000
+    for stream in mut subs.streams {
+        let interval = stream.heartbeat_ms * 1_000_000
+        if now.saturating_sub(stream.last_sent) >= interval {
+            let message = Heartbeat { meta: SubscriptionMeta { id: stream.id.clone() }, cursor: cursor_at(subs.journal, subs.journal.position) }
+            notify(output, "notifications/events/heartbeat", message)
+            stream.last_sent = now
+        }
+        wait = std.num.min(wait, interval - (now.saturating_sub(stream.last_sent)))
+    }
+    wait
+}
+
+/// Validate and install listeners on the input thread. The acknowledgement comes before any delivery,
+/// including changes that arrived during the initial inventory.
+priv fn subscribe(
+    request: jsonrpc.Request, mut subs: Subscriptions, mut monitor: Monitor, output: std.sync.Mutex<bool>,
+) needs { FolderReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { jsonrpc.RpcError } {
+    let id = request.id.clone()
+    match request.method {
+        "resources/subscribe" | "resources/unsubscribe" => {
+            let params: ResourceParams = request.decode_params()?
+            let uri = params.uri
+            if request.method == "resources/unsubscribe" {
+                subs.legacy.resource_subscriptions.retain() { name => name != uri }
+            } else if !subs.legacy.resource_subscriptions.contains(uri) {
+                if !visible_uri(subs, uri) { fail missing_resource(uri, false) }
+                if subs.legacy.resource_subscriptions.len() >= MOST_URIS { fail jsonrpc.RpcError.invalid_params("Too many resource URIs.") }
+                subs.legacy.resource_subscriptions.push(uri)
+            }
+            refresh_monitor(mut monitor, mut subs)
+            send(output, jsonrpc.Response.ok(id, NoSettings {}))
+        }
+        "subscriptions/listen" => {
+            check_capacity(subs)?
+            let params: ListenParams = request.decode_params()?
+            let filter = allowed_filter(subs, params.notifications)?
+            subs.listeners.push(Listener { id: id.clone(), filter: filter.clone() })
+            refresh_monitor(mut monitor, mut subs)
+            notify(output, "notifications/subscriptions/acknowledged", Acknowledged { meta: SubscriptionMeta { id }, notifications: filter })
+        }
+        "events/stream" => {
+            check_capacity(subs)?
+            let event = checked_event(request)?
+            let index = subs.streams.len()
+            subs.streams.push(new_stream(id, event))
+            refresh_monitor(mut monitor, mut subs)
+            subs.recording = true
+            activate(subs.journal, mut subs.streams[index], event, output)
+        }
+        "events/poll" => {
+            let event = checked_event(request)?
+            let now = std.sys.Clock.now()
+            if event.name == "sandbox.changes_detected" {
+                let key = event.arguments.sandbox ?? ""
+                if key.is_empty() || subs.visible.contains(key) {
+                    let fresh = !subs.polled.contains(key)
+                    if fresh && subs.polled.len() >= MOST_URIS { fail jsonrpc.RpcError.invalid_params("Too many sandbox filters.") }
+                    subs.polled.insert(key.clone(), now + POLL_WINDOW_NS)
+                    if fresh { refresh_monitor(mut monitor, mut subs) }
+                }
+            }
+            subs.recording = true
+            let page = replay(subs.journal, event, now, false)
+            send(output, jsonrpc.Response.ok(id, page))
+        }
+        _ => fail jsonrpc.RpcError.method_not_found(),
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ClosedStream {
+    result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    meta: SubscriptionMeta
+}
+
+priv fn close_streams(subs: Subscriptions, output: std.sync.Mutex<bool>) needs { std.sys.Stdio } {
+    for listener in subs.listeners { send(output, jsonrpc.Response.ok(listener.id.clone(), ClosedStream { meta: SubscriptionMeta { id: listener.id.clone() } })) }
+    for stream in subs.streams { send(output, jsonrpc.Response.ok(stream.id.clone(), ClosedStream { meta: SubscriptionMeta { id: stream.id.clone() } })) }
+}

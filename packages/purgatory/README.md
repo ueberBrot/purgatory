@@ -29,6 +29,22 @@ if (exitCode === 0) {
 }
 ```
 
+### MCP
+
+Install `@modelcontextprotocol/client@^2.6.0` to use the optional MCP client. It supports typed tools, resources and [live events](https://ueberbrot.github.io/purgatory/docs/coding-agents/#live-updates).
+
+```ts
+import { connectPurgatoryMcp } from "@ueberbrot/purgatory/mcp";
+
+await using reader = await connectPurgatoryMcp({ readOnly: true });
+const exits = await reader.subscribe("sandbox.process_exited");
+for await (const { data } of exits) {
+  console.log(data.sandbox, data.status);
+}
+```
+
+A writable connection can run commands and change files. Before `call("accept", { sandbox })`, use `call("diff", { sandbox })` to review the current changes on the same connection. Closing a connection leaves its sandboxes available for review.
+
 There are also adapters for TanStack AI (`@ueberbrot/purgatory/tanstack-ai`) and Pi Durable (`@ueberbrot/purgatory/pi-durable`). Read [Scripts and TypeScript](https://ueberbrot.github.io/purgatory/docs/programs/#typescript).
 
 Purgatory is licensed under the ISC License, without warranty. The file `NOTICE` lists third-party code.

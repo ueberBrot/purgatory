@@ -41,6 +41,8 @@ test "accept into a branch takes everything" {
     let wanted = Request.AcceptIntoBranch { id: .Some("ab12"), branch: "feat/a" }
     assert parse_request(["accept", "ab12", "--branch", "feat/a"])? == wanted && parse_request(["accept", "--branch=feat/a", "ab12"])? == wanted
     assert parse_request(["accept", "--branch", "main"])? == .AcceptIntoBranch { id: .None, branch: "main" }
+    assert parse_request(["accept", "--branch", "feat/a", "--only-tip"])? == .AcceptIntoBranch { id: .None, branch: "feat/a", only_tip: true }
+    assert (try parse_request(["accept", "--only-tip"])).is_err()
     let mixed: Vec<Vec<str>> = [["accept", "ab12", "src", "--branch=a"], ["accept", "--merge", "--branch", "a"], ["accept", "ab12", "--branch"]]
     for args in mixed { assert complaint(args).contains("--branch") }
 }

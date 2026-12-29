@@ -104,6 +104,15 @@ test.for(["npm", "bun"])(
       );
     }
 
+    const dist = path.join(project, "node_modules/@ueberbrot/purgatory/dist");
+
+    expect(readdirSync(dist)).toStrictEqual(
+      expect.arrayContaining(["mcp.js", "mcp.d.ts"])
+    );
+    expect(readFileSync(path.join(dist, "index.d.ts"), "utf-8")).not.toContain(
+      "@modelcontextprotocol/client"
+    );
+
     await expect(run(purgatory, ["--version"])).resolves.toStrictEqual({
       status: 0,
       stderr: "",
