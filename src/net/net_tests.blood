@@ -212,3 +212,35 @@ test "the hosts that can be allowed come together" {
     let report = block_report([.NotAllowed("a.com"), .NotPublic("b.com"), .NotAllowed("c.com")])
     assert report.len() == 2 && report[0].problem.contains("b.com") && report[1].line() == "Blocked a.com, c.com. To allow them: --allow a.com --allow c.com"
 }
+
+test "every refusal has one answer for the command, and one way out for the user" {
+    for (refusal, status, problem, fix) in [
+        (Refusal.Malformed, "400 Bad Request", "This proxy request can't be read.", "Use an https:// URL."),
+        (.NotATunnel, "501 Not Implemented", "Purgatory only lets HTTPS through.", "Use an https:// URL."),
+        (.NoKey, "407 Proxy Authentication Required", "This proxy is only for the command that Purgatory started it for.", "Use the address in HTTPS_PROXY, with its user and password."),
+        (.NotAName("1.1.1.1"), "403 Forbidden", "Blocked 1.1.1.1, because it is no full host name.", "Use a name such as example.com. IP addresses can't be allowed."),
+        (.NotAllowed("a.example"), "403 Forbidden", "Blocked a.example.", "To allow it: --allow a.example"),
+        (.NotAllowed("registry.npmjs.org"), "403 Forbidden", "Blocked registry.npmjs.org.", "To allow it: --allow npm"),
+        (.NotPublic("a.example"), "403 Forbidden", "Blocked a.example, because it leads to this machine or its network.", "Use a public host. For a port on this machine: --allow localhost:PORT"),
+        (.Routed("a.example"), "403 Forbidden", "Blocked a.example, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow a.example"),
+        (.Unreachable { host: "a.example", reason: "it doesn't answer" }, "502 Bad Gateway", "a.example can't be reached: it doesn't answer.", "Check your network, and that the host is up."),
+    ] {
+        assert refusal.trouble() == trouble_of(problem, fix)
+        let answer = refusal.answer()
+        assert answer.starts_with("HTTP/1.1 $status\r\n") && answer.ends_with("\r\n\r\npurgatory: $problem $fix\n")
+    }
+    // These come up in a tunnel that is already open, where only TLS is understood.
+    for (refusal, problem, fix) in [
+        (Refusal.OtherHost { host: "a.example", name: "b.example" }, "Blocked b.example, which a connection to a.example asked for.", "To allow it: --allow b.example"),
+        (.NotHttps("a.example"), "Closed a connection to a.example, because it isn't HTTPS or doesn't name its host.", "Use an https:// URL."),
+    ] {
+        assert refusal.trouble() == trouble_of(problem, fix) && refusal.answer() == TLS_NO
+    }
+}
+
+test "the user hears of what an option could change, and only the command of the rest" {
+    for refusal in [Refusal.NotAName("1.1.1.1"), .NotAllowed("a.example"), .NotPublic("a.example"), .Routed("a.example"), .OtherHost { host: "a.example", name: "b.example" }, .NotHttps("a.example"), .More, .PortTaken(3000)] {
+        assert refusal.is_block()
+    }
+    for refusal in [Refusal.Malformed, .NotATunnel, .NoKey, .Unreachable { host: "a.example", reason: "it doesn't answer" }] { assert !refusal.is_block() }
+}

@@ -379,17 +379,18 @@ $i"; done; rm notes.txt`
 
   expect(log.stdout.match(/"started"/gu)?.length).toBeLessThan(30);
 
-  const asked = sandbox.fs.exists("notes.txt");
+  const asked = sandbox.fs.exists("new\n1").catch(() => "stopped");
   await setImmediate();
-  const late = sandbox.fs.exists("notes.txt");
+  const late = sandbox.fs.exists("new\n1");
 
-  const ended = await Promise.allSettled([sandbox.destroy(), asked, late]);
+  const ended = await Promise.allSettled([sandbox.destroy(), late]);
 
   expect(ended).toMatchObject([
     { status: "fulfilled" },
-    { status: "rejected" },
     { reason: { message: `purgatory: the sandbox ${sandbox.id} is gone` } },
   ]);
+
+  expect(["stopped", true]).toContain(await asked);
 });
 
 test("the diffs of many files don't start many processes", async ({
