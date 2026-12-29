@@ -1,0 +1,108 @@
+namespace vm_parts
+
+/// What a virtual machine consists of. Programs read these words.
+@derive(Eq, Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Kind {
+    /// libkrun, which runs the machine.
+    Library
+    /// The kernel of Linux, made for libkrun.
+    Kernel
+    /// The Linux that commands see.
+    System
+}
+
+/// Something to download. Its version is fixed, so everybody gets the same bytes, whenever they ask.
+@derive(Eq)
+pub struct Part {
+    pub kind: Kind
+    pub name: str
+    pub version: str
+    /// Who made it and offers it.
+    pub from: str
+    pub license: str
+    pub url: str
+    /// How long the download is, and about how much room it takes afterwards.
+    pub bytes: u64
+    pub installed_bytes: u64
+    /// SHA-256, as its source publishes it.
+    pub sum: str
+    priv key: Key = .Unneeded
+    priv unpacking: Unpacking
+    /// How long its longest file is, or all of them when it is unpacked whole.
+    priv unpacked_length: u64
+}
+
+/// Everybody may download these files, but some servers want a key even so. None of them says who asks.
+@derive(Eq)
+priv enum Key {
+    Unneeded
+    /// Always the same one.
+    Fixed(str)
+    /// This address gives a new one each time.
+    From(str)
+}
+
+@derive(Eq)
+priv enum Unpacking {
+    /// All files, into `ROOT_FOLDER`. The archive itself stays beside it, because only that knows the owners of the files.
+    Whole
+    /// These files of an archive, each with the name that it gets.
+    Files(Vec<(str, str)>)
+    /// The kernel is one piece of this file in an archive.
+    Piece { file: str, at: u64, length: u64, name: str }
+}
+
+pub const LIBRARY_FILE: str = "libkrun.dylib"
+/// It starts the first program of the machine, and all others later.
+pub const STARTER_FILE: str = "libkrun_init.dylib"
+pub const KERNEL_FILE: str = "Image"
+pub const ROOT_FOLDER: str = "root"
+pub const ROOT_ARCHIVE: str = "root.tar.gz"
+
+/// The parts for this computer. None where Purgatory has no virtual machines yet.
+pub fn all_parts() -> Vec<Part> {
+    if std.os.target() is .MacOs { [library(), kernel(), system()] } else { [] }
+}
+
+/// The file that Homebrew installs, from Homebrew's own server. The libkrun project offers its source only.
+priv fn library() -> Part {
+    Part {
+        kind: .Library, name: "libkrun", version: "2.0.0", from: "Homebrew", license: "Apache-2.0",
+        url: "https://ghcr.io/v2/homebrew/core/libkrun/blobs/sha256:a94997c8e6fe9b0364a1cd01e891f85cab295cccb7d3153813c43dd9530c99d6",
+        bytes: 2_602_755, installed_bytes: 7_500_000,
+        sum: "a94997c8e6fe9b0364a1cd01e891f85cab295cccb7d3153813c43dd9530c99d6",
+        key: .Fixed("QQ=="),
+        unpacking: .Files([("libkrun/2.0.0/lib/libkrun.2.0.0.dylib", LIBRARY_FILE), ("libkrun/2.0.0/lib/libkrun_init.0.1.0.dylib", STARTER_FILE), ("libkrun/2.0.0/LICENSE", "LICENSE")]), unpacked_length: 5_170_592,
+    }
+}
+
+/// The project publishes it as a library for Linux. The kernel in there is the symbol `KERNEL_BUNDLE`, and it doesn't care
+/// which system starts it. For a new version: `nm -D -S libkrunfw.so | grep KERNEL_BUNDLE`.
+priv fn kernel() -> Part {
+    Part {
+        kind: .Kernel, name: "libkrunfw", version: "6.1.1", from: "the libkrun project", license: "GPL-2.0-only and LGPL-2.1-only",
+        url: "https://github.com/libkrun/libkrunfw/releases/download/v6.1.1/libkrunfw-aarch64.tgz",
+        bytes: 13_919_468, installed_bytes: 25_952_257,
+        sum: "025c0b6459acaa2d737193e075dbab98f33051b3e269168dc689560904439e17",
+        unpacking: .Piece { file: "lib/aarch64-linux-gnu/libkrunfw.so.6.1.1", at: 196_608, length: 25_952_257, name: KERNEL_FILE }, unpacked_length: 26_150_504,
+    }
+}
+
+/// The official image of Debian without everything that a container doesn't need either. It has no kernel and no tools, so the
+/// setup makes the disk from it. The tag `trixie-20261218-slim` has this one layer.
+priv fn system() -> Part {
+    Part {
+        kind: .System, name: "Debian", version: "13-20261218", from: "Debian, through Docker Hub", license: "that of each package",
+        url: "https://registry-1.docker.io/v2/library/debian/blobs/sha256:9ecb652be573c707bd41b8b97f2597c2edd52a5ca421b966f5c8fc8a118ba6ed",
+        bytes: 30_284_291, installed_bytes: 140_000_000,
+        sum: "9ecb652be573c707bd41b8b97f2597c2edd52a5ca421b966f5c8fc8a118ba6ed",
+        key: .From("https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/debian:pull"),
+        unpacking: .Whole, unpacked_length: 103_475_200,
+    }
+}
+
+/// Where the part is in the folder with all of them. It is there only when all of it is.
+pub fn Part.place(part: Part, folder: str) -> str { "$folder/${part.name}-${part.version}" }
+
+pub fn Part.is_there(part: Part, folder: str) -> bool needs { std.sys.Fs } { platform.is_there(part.place(folder)) }

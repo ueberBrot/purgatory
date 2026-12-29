@@ -1,0 +1,212 @@
+namespace vm_parts
+
+/// How far it is.
+@derive(Eq, Copy)
+pub struct Progress {
+    pub part: Kind
+    pub stage: Stage
+    pub done: u64
+    pub of: u64
+}
+
+@derive(Eq, Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Stage {
+    /// Another Purgatory is getting parts right now.
+    Waiting
+    Downloading
+    Checking
+    Unpacking
+}
+
+/// Why a part didn't arrive. Whatever the reason is, no half of it is left in its place.
+@derive(Eq)
+pub enum Problem {
+    Cancelled
+    NoRoom { needed: u64, free: u64 }
+    NotDownloaded { part: str, reason: str }
+    /// It isn't the file that Purgatory knows.
+    WrongSum { part: str, url: str }
+    NotUnpacked { part: str, reason: str }
+}
+
+pub fn Problem.trouble(problem: Problem) -> plain_text.Trouble {
+    match problem {
+        .Cancelled => plain_text.trouble_of("Stopped, so the parts for virtual machines aren't complete.", "Start the setup again. It goes on where it stopped."),
+        .NoRoom { needed, free } => plain_text.trouble_of("The parts for virtual machines need ${size_text(needed)}, and the disk has ${size_text(free)} left.", "Free some space, then try again."),
+        .NotDownloaded { part, reason } => plain_text.trouble_of("$part can't be downloaded: $reason", "Check your connection, then try again. It goes on where it stopped."),
+        .WrongSum { part, url } => plain_text.trouble_of("The download of $part isn't the file that Purgatory expects, so it was deleted.", "Try again. If it happens again, something between you and this address changes it: $url"),
+        .NotUnpacked { part, reason } => plain_text.trouble_of("$part can't be unpacked: $reason", "Check that the disk isn't full, then try again."),
+    }
+}
+
+/// Such as "215 MB", in steps of a thousand like the Finder.
+pub fn size_text(bytes: u64) -> str {
+    if bytes >= 1_000_000_000 { "${bytes / 1_000_000_000}.${bytes % 1_000_000_000 / 100_000_000} GB" }
+    else if bytes >= 1_000_000 { "${(bytes + 500_000) / 1_000_000} MB" }
+    else { "${std.num.max((bytes + 500) / 1000, 1)} KB" }
+}
+
+const LOOK_AGAIN_NS: u64 = 100_000_000
+const HASHED_AT_ONCE: u64 = 4_194_304
+
+/// Gets the parts that aren't there yet into `folder`, one after the other. `goes_on` hears how far it is,
+/// several times a second, and answers whether to go on. What was downloaded before a no stays, and the next call goes on from
+/// there.
+pub fn fetch_parts(parts: Vec<Part>, folder: str, goes_on: Progress -> bool)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
+{
+    if parts.is_empty() { return }
+    std.sys.Fs.make_dir_all("$folder/downloads")?
+    let lock = std.sys.Fs.open("$folder/downloads/lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    while !takes_lock(lock)? {
+        if !goes_on(Progress { part: parts[0].kind, stage: .Waiting, done: 0, of: 0 }) { fail .Cancelled }
+        std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS))
+    }
+    // The other Purgatory may have got them meanwhile.
+    let missing = [part.clone() for part in parts if !part.is_there(folder)]
+    let needed = Plan { library: .Download, downloads: missing.clone() }.room()
+    if free_room(folder) is .Some(free) && free < needed { fail .NoRoom { needed, free } }
+    for part in missing { fetch_part(part, folder, goes_on)? }
+}
+
+priv fn takes_lock(lock: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => false,
+        _ => ?,
+    }
+}
+
+priv fn fetch_part(part: Part, folder: str, goes_on: Progress -> bool)
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
+{
+    // The sum is in its name, so a half download of another version is never taken for this one.
+    let file = "$folder/downloads/${part.sum[0..16]}"
+    let have = length_of(file)
+    if have > part.bytes { std.sys.Fs.remove(file)? }
+    if have != part.bytes { download(part, file, goes_on)? }
+    if sum_of(part, file, goes_on)? != part.sum {
+        std.sys.Fs.remove(file)?
+        fail .WrongSum { part: part.name.clone(), url: part.url.clone() }
+    }
+    let new = "$file.new"
+    if platform.is_there(new) { std.sys.Fs.remove_tree(new)? }
+    std.sys.Fs.make_dir_all(new)?
+    errdefer { let _ = try std.sys.Fs.remove_tree(new) }
+    part.unpack(file, new, goes_on)?
+    std.sys.Fs.rename(new, part.place(folder))?
+    if platform.is_there(file) { std.sys.Fs.remove(file)? }
+}
+
+priv fn length_of(path: str) -> u64 needs { std.sys.Fs } { match try std.sys.Fs.stat(path) { .Ok(seen) => seen.len, .Err(_) => 0 } }
+
+/// curl knows the proxies and certificates of the user, which Blood's own TLS doesn't.
+priv fn download(part: Part, file: str, goes_on: Progress -> bool)
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
+{
+    let args: Vec<str> = [
+        "--proto", "=https,file", "--proto-redir", "=https", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
+        "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60", "--max-filesize", "${part.bytes}", "--continue-at", "-", "--output", file.clone(),
+    ]
+    if key_for(part) is .Some(key) { args.append_move(["--header", "Authorization: Bearer $key"]) }
+    args.push(part.url.clone())
+    let ran = run_until(std.sys.Command { args, ..std.sys.command("curl") }, {
+        => goes_on(Progress { part: part.kind, stage: .Downloading, done: length_of(file), of: part.bytes })
+    })?
+    if ran is .Some(reason) { fail .NotDownloaded { part: part.name.clone(), reason } }
+}
+
+/// Without one that it needs, the download fails and says why.
+priv fn key_for(part: Part) -> Option<str> needs { std.sys.Process } {
+    match part.key {
+        .Unneeded => .None,
+        .Fixed(key) => .Some(key.clone()),
+        .From(address) => {
+            let asked = std.sys.Command { args: ["--proto", "=https,file", "--fail", "--silent", "--location", "--max-time", "30", address.clone()], ..std.sys.command("curl") }
+            let said = (try std.sys.Process.run_status(asked)).ok()?
+            .Some((std.json.decode<Given>(said.stdout) ?? return .None).token.clone())
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Given { token: str }
+
+/// Runs a program to its end, unless `goes_on` says no before. Answers what went wrong, if something did.
+priv fn run_until(command: std.sys.Command, goes_on: () -> bool) -> Option<str>
+    needs { std.sys.Process } fails { Problem, std.sys.IoError }
+{
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    let said = std.bytes.Bytes.new()
+    loop {
+        if !goes_on() { fail .Cancelled }
+        if child.wait_within(LOOK_AGAIN_NS)? is .Some(exit) {
+            // These programs say one line or two, which the pipe holds until here.
+            let _ = child.read_stderr_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }
+            let _ = goes_on()
+            if exit == .Code(0) { return .None }
+            let reason = std.text.from_utf8_lossy(said.view_of()).trim().clone()
+            return .Some(if reason.is_empty() { "${command.program} failed." } else { reason })
+        }
+    }
+}
+
+priv fn sum_of(part: Part, file: str, goes_on: Progress -> bool) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let opened = std.sys.Fs.open(file, .Read)?
+    defer std.sys.Fs.close_quiet(move opened)
+    let hash = std.crypto.Sha256.new()
+    let at: u64 = 0
+    loop {
+        if !goes_on(Progress { part: part.kind, stage: .Checking, done: at, of: part.bytes }) { fail .Cancelled }
+        let piece = std.bytes.Bytes.new()
+        let length = std.sys.Fs.read_at(opened, at, HASHED_AT_ONCE, mut piece)?
+        if length == 0 { break }
+        hash.update(piece.view_of())
+        at += length
+    }
+    std.enc.hex_str(hash.finish())
+}
+
+priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
+    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
+{
+    let inside: Vec<str> = match part.unpacking { .Whole => [], .Files(files) => [name.clone() for (name, _) in files], .Piece { file: name, .. } => [name.clone()] }
+    let into = if part.unpacking is .Whole { "$new/$ROOT_FOLDER" } else { new.clone() }
+    std.sys.Fs.make_dir_all(into)?
+    let longest = if inside.is_empty() { "" } else { "$new/${inside[0]}" }
+    let args: Vec<str> = ["-x", "-f", file.clone(), "-C", into]
+    args.append_cloned(inside)
+    let ran = run_until(std.sys.Command { args, ..std.sys.command("/usr/bin/tar") }, {
+        => goes_on(Progress { part: part.kind, stage: .Unpacking, done: length_of(longest), of: part.unpacked_length })
+    })?
+    if ran is .Some(reason) { fail .NotUnpacked { part: part.name.clone(), reason } }
+    match part.unpacking {
+        .Whole => std.sys.Fs.rename(file, "$new/$ROOT_ARCHIVE")?,
+        .Files(files) => {
+            for (name, wanted) in files { if name != wanted { std.sys.Fs.rename("$new/$name", "$new/$wanted")? } }
+            for (name, wanted) in files { if name.contains("/") && platform.is_there("$new/${first_step(name)}") { std.sys.Fs.remove_tree("$new/${first_step(name)}")? } }
+        }
+        .Piece { file: name, at, length, name: wanted } => {
+            let whole = std.sys.Fs.open("$new/$name", .Read)?
+            defer std.sys.Fs.close_quiet(move whole)
+            let piece = std.bytes.Bytes.new()
+            while piece.len() < length { if std.sys.Fs.read_at(whole, at + piece.len(), length - piece.len(), mut piece)? == 0 { fail .NotUnpacked { part: part.name.clone(), reason: "it is too short." } } }
+            std.sys.Fs.write("$new/$wanted", piece.into_vec())?
+            std.sys.Fs.remove_tree("$new/${first_step(name)}")?
+        }
+    }
+}
+
+priv fn first_step(path: str) -> str { path.split("/")[0].clone() }
+
+/// None when nobody can tell.
+priv fn free_room(folder: str) -> Option<u64> needs { std.sys.Process } {
+    let said = (try std.sys.Process.run_status(std.sys.Command { args: ["-P", "-k", folder.clone()], ..std.sys.command("/bin/df") })).ok()?
+    // The names of volumes can have spaces, but these numbers come before the one with a percent sign.
+    let line: str = said.stdout.lines().get_cloned(1)?
+    let words: Vec<str> = [word.clone() for word in line.split(" ") if !word.is_empty()]
+    for at in 1..words.len() { if words[at].ends_with("%") { return .Some((try std.num.parse_u64(words[at - 1])).ok()? * 1024) } }
+    .None
+}

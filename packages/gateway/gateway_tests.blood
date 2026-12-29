@@ -115,6 +115,10 @@ test "nothing more goes through a tunnel after its run" {
         defer waiter.close()
         let server = move connect_at(.Port(std.sys.Net.local_port(listener)?), mut waiter)? ?? fail std.sys.io(.NotFound, "listener")
         defer std.sys.Net.close_quiet(move server)
+        // The listener can hear of the connection a moment after the other side does.
+        let door = Waiter.on(listener)?
+        defer door.close()
+        assert door.wait(.Some(10))
         let far = std.sys.Net.accept_nonblocking(listener)?
         defer std.sys.Net.close_quiet(move far)
         let has_tried = std.sync.Atomic.new<i64>(0)

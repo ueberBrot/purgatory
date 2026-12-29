@@ -1,0 +1,72 @@
+namespace vm_parts
+
+/// Where Homebrew is on a Mac with Apple's own chip.
+pub const HOMEBREW: str = "/opt/homebrew"
+
+/// How the library gets here. The others only have one way.
+@derive(Eq)
+pub enum LibraryWay {
+    /// It is there, in this folder.
+    There { folder: str }
+    /// Homebrew installs it, and keeps it up to date with everything else of the user. This is the preferred way.
+    Homebrew { command: Vec<str> }
+    /// Purgatory downloads the same file itself.
+    Download
+}
+
+/// What a virtual machine still needs. Making a plan changes nothing and asks nobody.
+@derive(Eq)
+pub struct Plan {
+    pub library: LibraryWay
+    /// What Purgatory downloads itself.
+    pub downloads: Vec<Part>
+}
+
+/// Looks for what is there. `homebrew` is where Homebrew would be, and `folder` where Purgatory puts what it downloads. With
+/// `alone`, Purgatory asks Homebrew for nothing, but still uses what that has installed.
+pub fn plan_of(parts: Vec<Part>, folder: str, homebrew: str, alone: bool) -> Plan needs { std.sys.Fs } {
+    let library: LibraryWay = if homebrew_library(homebrew) is .Some(found) { .There { folder: found } }
+        else if parts.find({ part => part.kind == .Library && part.is_there(folder) }) is .Some(own) { .There { folder: own.place(folder) } }
+        else if !alone && platform.is_there("$homebrew/bin/brew") { .Homebrew { command: ["$homebrew/bin/brew", "install", "libkrun"] } }
+        else { .Download }
+    let downloads = [part.clone() for part in parts if if part.kind == .Library { library is .Download } else { !part.is_there(folder) }]
+    Plan { library, downloads }
+}
+
+/// The folder with Homebrew's libkrun. The names have the version of the interface in them, so another one doesn't count.
+priv fn homebrew_library(homebrew: str) -> Option<str> needs { std.sys.Fs } {
+    let folder = "$homebrew/opt/libkrun/lib"
+    if platform.is_there("$folder/libkrun.2.dylib") && platform.is_there("$folder/libkrun_init.0.dylib") { .Some(folder) } else { .None }
+}
+
+/// Whether a machine could start now.
+pub fn Plan.is_ready(plan: Plan) -> bool { plan.library is .There && plan.downloads.is_empty() }
+
+/// How much Purgatory downloads. What Homebrew does is up to Homebrew.
+pub fn Plan.bytes(plan: Plan) -> u64 {
+    let sum: u64 = 0
+    for part in plan.downloads { sum += part.bytes }
+    sum
+}
+
+/// How much room it needs meanwhile: that of all parts, and once more that of the longest download.
+pub fn Plan.room(plan: Plan) -> u64 {
+    let (sum, longest): (u64, u64) = (0, 0)
+    for part in plan.downloads {
+        sum += part.installed_bytes
+        longest = std.num.max(longest, part.bytes)
+    }
+    sum + longest
+}
+
+/// Stands for exactly this plan. Who agrees to a plan names it, so nobody gets anything else than what they saw.
+pub fn Plan.digest(plan: Plan) -> str {
+    let hash = std.crypto.Sha256.new()
+    match plan.library {
+        .There(_) => {},
+        .Homebrew(command) => hash.update(std.bytes.of_str("${std.text.join(command, " ")}\n")),
+        .Download => {},
+    }
+    for part in plan.downloads { hash.update(std.bytes.of_str("${part.url} ${part.sum}\n")) }
+    std.enc.hex_str(hash.finish()[0..8])
+}
