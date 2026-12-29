@@ -450,7 +450,7 @@ priv fn answer_call(
                 answered.result
             } catch {
                 Unfulfilled { reason } => failure(reason),
-                std.sys.IoError { kind, path } => failure(system_trouble(kind, path).text()),
+                std.sys.IoError { kind, path } => failure(coded_text(.SystemFailed, system_trouble(kind, path))),
             }
             if result.is_error && call.level is .Some(.Debug | .Info | .Notice | .Warning | .Error) && !is_unwanted(state, id) {
                 notify(output, "notifications/message", LogMessage { level: "error", data: "Tool failed. See the tool result." })

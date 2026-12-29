@@ -649,7 +649,7 @@ test("the settings come from a file, and a mistake in it is named", async ({
 
   expect(refused.status).toBe(125);
   expect(refused.stderr).toMatch(
-    /Line 2 of .*purgatory\.blood: log can't be off\.\n {3}fix: Write true or false\./u
+    /Line 2 of .*purgatory\.blood: log can't be off\.\n {3}code: bad_settings\n {3}fix: Write true or false\./u
   );
 
   await configure("Config { log: false }");

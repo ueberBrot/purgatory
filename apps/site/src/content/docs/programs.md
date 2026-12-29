@@ -24,6 +24,28 @@ purgatory accept ID         # or: purgatory discard ID
 
 While a command runs in a sandbox, you cannot accept or discard that sandbox.
 
+If Purgatory fails, it prints the problem and a fix. In a script, it also prints a code:
+
+```text
+purgatory: There is no sandbox ab.
+   code: unknown_sandbox
+   fix: 'purgatory list' shows all sandboxes.
+```
+
+The text can change in a new version, but the code stays the same. These are the most useful ones:
+
+| Code | Meaning |
+| --- | --- |
+| `project_changed` | The project changed after Purgatory copied it. Accept with `--merge` |
+| `conflict` | You and the sandbox changed the same lines, or the same file in another way |
+| `review_outdated` | Something changed after you read the changes. Read them again |
+| `partly_accepted` | The project changed during the accept. The other changes are still in the sandbox |
+| `nothing_to_accept` | The sandbox has no such change |
+| `still_running` | A command still runs in the sandbox |
+| `unknown_sandbox` | You accepted or discarded the sandbox, or it never existed |
+| `cannot_copy` | Purgatory cannot copy this project |
+| `sandbox_unavailable` | This machine lacks something that the sandbox needs |
+
 ## Read changes as JSON
 
 `purgatory diff --json` prints one JSON object:
@@ -105,7 +127,7 @@ A command is a line for `/bin/sh`, or a list that no shell reads. Use a list for
 await sandbox.run(["git", "commit", "--message", title]);
 ```
 
-A command that fails does not throw. If Purgatory refuses something, it throws a `PurgatoryError`. Its `fix` tells what to do.
+A command that fails does not throw. If Purgatory refuses something, it throws a `PurgatoryError`. Its `fix` tells what to do, and its `code` is one of the [codes above](#scripts).
 
 `accept` needs the result of `changes`. If a command changed something after you read it, Purgatory accepts nothing and throws.
 

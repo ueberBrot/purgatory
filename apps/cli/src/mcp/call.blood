@@ -185,7 +185,7 @@ priv fn only_these(box: Sandbox, review: Review, paths: Vec<str>) -> Review
 {
     box.narrowed(review, paths) catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
-        wrong => fail Unfulfilled { reason: wrong.trouble().text() },
+        wrong => fail Unfulfilled { reason: wrong.text() },
     }
 }
 
@@ -196,7 +196,7 @@ priv fn reviewed_part(box: Description, paths: Vec<str>, seen: Map<str, str>) ->
     let known = known_copy(box)?
     let wanted = only_these(known, review_sandbox(known)?, paths)?.marks()
     for key in wanted.keys_view() {
-        if seen.get_cloned(key) != wanted.get_cloned(key) { fail Unfulfilled { reason: Error.ReviewOutdated(box.id.clone()).trouble().text() } }
+        if seen.get_cloned(key) != wanted.get_cloned(key) { fail Unfulfilled { reason: Error.ReviewOutdated(box.id.clone()).text() } }
     }
     wanted
 }
@@ -232,7 +232,7 @@ priv fn file_outcome(box: Description, tool: Tool, state: std.sync.Mutex<CallSta
     let output = work_on_file(known, home, path, work) catch {
         Unfulfilled { reason } => fail Unfulfilled { reason },
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
-        e => fail Unfulfilled { reason: e.trouble().text() },
+        e => fail Unfulfilled { reason: e.text() },
     }
     CallOutcome { status: 0, output }
 }

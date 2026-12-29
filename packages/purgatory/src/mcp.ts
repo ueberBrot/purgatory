@@ -99,15 +99,18 @@ const sandboxState = (sandbox: string, text: string) => {
     !("sandbox" in value) ||
     value.sandbox !== sandbox
   ) {
-    throw new PurgatoryError("Unexpected sandbox state.");
+    throw new PurgatoryError("Unexpected sandbox state.", "unknown_answer");
   }
 
   if (!("logging" in value) || !("running" in value)) {
-    throw new PurgatoryError("Incomplete sandbox state.");
+    throw new PurgatoryError("Incomplete sandbox state.", "unknown_answer");
   }
 
   if (!isFlag(value.logging) || !isFlag(value.running)) {
-    throw new PurgatoryError("Expected boolean logging and running flags.");
+    throw new PurgatoryError(
+      "Expected boolean logging and running flags.",
+      "unknown_answer"
+    );
   }
 
   return { sandbox, logging: value.logging, running: value.running };
@@ -121,7 +124,10 @@ const savedEvents = (sandbox: string, text: string) =>
       const value: unknown = JSON.parse(line);
 
       if (!isEvent(value) || value.sandbox !== sandbox) {
-        throw new PurgatoryError("Unexpected sandbox log entry.");
+        throw new PurgatoryError(
+          "Unexpected sandbox log entry.",
+          "unknown_answer"
+        );
       }
 
       return value;
@@ -164,7 +170,7 @@ const connection = (client: Client, events: EventsClientExtension) => {
     const [item] = contents;
 
     if (item?.uri !== uri || !("text" in item)) {
-      throw new PurgatoryError(`Expected text for ${uri}.`);
+      throw new PurgatoryError(`Expected text for ${uri}.`, "unknown_answer");
     }
 
     return item.text;

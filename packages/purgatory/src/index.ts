@@ -1,6 +1,6 @@
 export { PurgatoryError } from "./call.ts";
 
-export type { PurgatoryProject } from "./call.ts";
+export type { PurgatoryErrorCode, PurgatoryProject } from "./call.ts";
 
 export type { AcceptOptions, Change, Changes, Commit } from "./changes.ts";
 

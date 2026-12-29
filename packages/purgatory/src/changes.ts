@@ -100,7 +100,10 @@ export const readChanges = async (options: PurgatoryProject, id: string) => {
   );
 
   if (!isPrinted(printed)) {
-    throw new PurgatoryError("purgatory: `diff` answered something unknown");
+    throw new PurgatoryError(
+      "purgatory: `diff` answered something unknown",
+      "unknown_answer"
+    );
   }
 
   const changes: Changes = {
@@ -131,7 +134,8 @@ export const acceptChanges = async (
 ) => {
   if (paths !== undefined && paths.length === 0) {
     throw new PurgatoryError(
-      "purgatory: paths names nothing. Leave it out to accept everything."
+      "purgatory: paths names nothing. Leave it out to accept everything.",
+      "misuse"
     );
   }
 
