@@ -21,6 +21,13 @@ priv fn comes_true(within_ms: u64, check: () -> bool) -> bool needs { std.sys.Cl
     true
 }
 
+/// Runs a command that no signal stopped before.
+priv fn exec_in_sandbox(box: Sandbox, home: str, launch: Launch) -> Outcome needs { Machine } fails { Error, std.sys.IoError } {
+    let held = Vec.new_linear<std.sys.SignalWatcher>()
+    defer Vec.drain_with(move held) { move watcher => let _ = try watcher.close() }
+    exec_until_stopped(box, home, launch, held)?
+}
+
 priv fn run_program(command: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     std.sys.Process.run_status(std.sys.Command { args: command.slice(1, command.len()), ..std.sys.command(command[0]) })?
 }

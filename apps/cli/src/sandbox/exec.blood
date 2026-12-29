@@ -48,8 +48,8 @@ const ABOUT_LEFTOVERS: str = "A process of a command kept starting new ones, so 
 
 /// Runs a command in the sandbox. Whatever it left running in its session is killed. The only ways out are the
 /// allowed local ports and a proxy that lives as long as the command. It runs even when no host is allowed, because
-/// only the proxy can tell which host the command wanted.
-priv fn exec_in_sandbox(box: Sandbox, home: str, launch: Launch) -> Outcome
+/// only the proxy can tell which host the command wanted. A stop signal that `held` already got stops it, too.
+priv fn exec_until_stopped(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>) -> Outcome
     needs { Machine } fails { Error, std.sys.IoError }
 {
     let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
@@ -65,7 +65,7 @@ priv fn exec_in_sandbox(box: Sandbox, home: str, launch: Launch) -> Outcome
             announce(box, .Exited, .Some(failure))
         }
     }
-    let status = run_with_way_out(box, home, launch, blocked, mut begun) catch {
+    let status = run_with_way_out(box, home, launch, held, blocked, mut begun) catch {
         Error.NoProgram(name) => {
             failure = NO_PROGRAM
             fail .NoProgram(name.clone())
@@ -88,7 +88,7 @@ priv fn exec_in_sandbox(box: Sandbox, home: str, launch: Launch) -> Outcome
 }
 
 /// Runs the command and answers its exit status. `begun` gets the recorder once the log names the command.
-priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, blocked: std.sync.Mutex<Vec<Refusal>>, mut begun: Option<Recorder>) -> u8
+priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>, blocked: std.sync.Mutex<Vec<Refusal>>, mut begun: Option<Recorder>) -> u8
     needs { Machine } fails { Error, std.sys.IoError }
 {
     // Purgatory may have been killed before it could do this.
@@ -125,17 +125,17 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, blocked: std.s
         for i in 0..listen.len() { serving.push_linear(fork { call_in(listen[i], listeners[1 + connect.len() + listen.len() + i], listeners[1 + connect.len() + i], blocked) }) }
         if launch.ssh.is_some() { serving.push_linear(fork { serve_ssh(listeners[listeners.len() - 1], box, access, run) }) }
         defer Vec.drain_with(move serving) { move task => std.tasks.Task.cancel(move task) }
-        run_until_it_starts(box, home, launch, gates, address, door, listeners, mut recorder)?
+        run_until_it_starts(box, home, launch, held, gates, address, door, listeners, mut recorder)?
     }
 }
 
 /// Runs the command, and answers its exit status.
-priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, gates: Option<Gates>, proxy: ProxyAddress, door: Option<SshDoor>, listeners: Vec<std.os.Fd>, mut recorder: Recorder) -> u8
+priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>, gates: Option<Gates>, proxy: ProxyAddress, door: Option<SshDoor>, listeners: Vec<std.os.Fd>, mut recorder: Recorder) -> u8
     needs { Machine } fails { Error, std.sys.IoError }
 {
     let tries: u64 = 1
     loop {
-        let status = run_sandboxed(sandboxed_command(box, home, launch, gates, proxy, door, recorder.run)?, launch.terminal, mut recorder)?
+        let status = run_sandboxed(sandboxed_command(box, home, launch, gates, proxy, door, recorder.run)?, launch.terminal, held, mut recorder)?
         let .Some(own) = gates else { return status }
         let .Some(reason) = own.problem(listeners[0]) else { return status }
         if tries == BUBBLEWRAP_TRIES { fail .BubblewrapFailed { reason, fix: bubblewrap_fix() } }
@@ -247,13 +247,15 @@ priv fn command_of(call: Vec<str>, cwd: str, env: Vec<str>) -> std.sys.Command {
 }
 
 /// Runs the command and answers its exit status.
-priv fn run_sandboxed(sandboxed: std.sys.Command, terminal: Option<UserTerminal>, mut recorder: Recorder) -> u8
+priv fn run_sandboxed(sandboxed: std.sys.Command, terminal: Option<UserTerminal>, held: Vec<std.sys.SignalWatcher>, mut recorder: Recorder) -> u8
     needs { Machine } fails { std.sys.IoError }
 {
     keep_files_to_itself()?
-    if terminal is .Some(users) { return run_in_terminal(sandboxed, users, mut recorder)? }
     let signals = watch_stops()?
     defer signals.close()?
+    // On macOS, a new watcher doesn't get what came before it.
+    for watcher in held { if std.sys.Signals.try_recv(watcher)? is .Some(signal) { return recorder.stopped_by(signal) } }
+    if terminal is .Some(users) { return run_in_terminal(sandboxed, users, signals, mut recorder)? }
     let passes_on = recorder.logs_output || (is_linux() && (std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)))
     let output: std.sys.Stream = if passes_on { .Capture } else { .Inherit }
     let child = std.sys.spawn_io(sandboxed, std.sys.SpawnOptions {
