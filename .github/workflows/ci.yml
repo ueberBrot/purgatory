@@ -249,7 +249,8 @@ jobs:
 
   version:
     name: Propose the next version
-    if: github.ref == 'refs/heads/main' && needs.plan.outputs.next == 'version'
+    # Without a condition on the gate itself, GitHub skips this whenever the gate waited for a job that was skipped.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && github.ref == 'refs/heads/main' && needs.plan.outputs.next == 'version' }}
     needs: [plan, gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
