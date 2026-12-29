@@ -5,6 +5,10 @@ pub shareable extern service SessionReading {
     @target(os: "macos")
     fn list_processes(kind: u32, filter: u32, mut into: [u8]) -> i32 = "proc_listpids";
     @target(os: "macos")
+    fn list_files(process: i32, kind: i32, unused: u64, mut into: [u8]) -> i32 = "proc_pidinfo";
+    @target(os: "macos")
+    fn describe_file(process: i32, file: i32, kind: i32, mut into: [u8]) -> i32 = "proc_pidfdinfo";
+    @target(os: "macos")
     fn session_of(process: i32) -> i32 = "getsid";
     /// Whether the sandbox of a process lets it do this. 0 is a yes, also without a sandbox. In C, everything after `kind` is
     /// `...`, which macOS on Apple's chips takes from the stack. So the name is there twice: where the others look, and there.

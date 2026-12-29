@@ -1,0 +1,66 @@
+namespace purgatory
+
+/// `PROC_PIDLISTFDS`. Each file has a number and a kind, with 4 bytes each.
+const OPEN_FILES: i32 = 1
+/// `PROX_FDTYPE_SOCKET`
+const A_SOCKET: u32 = 2
+/// `PROC_PIDFDSOCKETINFO`, and how long its answer is.
+const ABOUT_SOCKET: i32 = 3
+const SOCKET_BYTES: u64 = 792
+/// Where the answer has the kind of the socket, `SOCKINFO_TCP`, the port at the other end, and its own one.
+const SOCKET_KIND_AT: u64 = 256
+const TCP: u8 = 2
+const PORTS_AT: u64 = 264
+/// Few programs have more files open. For those, it takes a second look.
+const FILE_LIST_BYTES: u64 = 8_192
+const LONGEST_FILE_LIST: u64 = 16_777_216
+
+/// Whether a process of this run is at the other end of the connection. On macOS, any program of the user can reach the ports
+/// of this machine. Elsewhere, only the run itself has a way to them.
+priv fn is_from_run(client: std.os.Fd, run: str) -> bool needs { SessionReading, std.os.Libc, std.sys.Net } {
+    if std.os.target() is .MacOs {
+        let (Some(theirs), Some(ours)) = (peer_port(client), (try std.sys.Net.local_port(client)).ok()) else { return false }
+        // It may have ended meanwhile, or have handed its connection to another one, so all of the run count.
+        return all_processes().any() { process => is_of_run(process, NO_LEADER, run) && has_connection(process, theirs, ours) }
+    }
+    true
+}
+
+priv fn peer_port(client: std.os.Fd) -> Option<u16> needs { std.os.Libc } {
+    let address = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+    let length = std.os.SockLen { len: 128 }
+    try { std.os.Libc.getpeername(client.borrow().raw_fd(), mut address, mut length)? } catch { std.os.Errno { .. } => return .None }
+    match (try std.os.sockaddr_decode(address, length.len)).ok()? { .V4 { port, .. } | .V6 { port, .. } => .Some(port) }
+}
+
+/// Whether the process has a TCP connection from the port `from` to the port `to`.
+priv fn has_connection(process: i32, from: u16, to: u16) -> bool needs { SessionReading } {
+    let wanted = std.bytes.Bytes.new()
+    wanted.push_u16_be(to)
+    wanted.push_bytes([0, 0])
+    wanted.push_u16_be(from)
+    let about = std.bytes.Bytes.zeroed(SOCKET_BYTES)
+    let files = std.bytes.Reader.new(open_files(process))
+    while files.u32_le() is .Some(file) && files.u32_le() is .Some(kind) {
+        if kind != A_SOCKET { continue }
+        if std.os.target() is .MacOs {
+            let length = SessionReading.describe_file(process, file.to_i32(), ABOUT_SOCKET, mut about.slice_mut(0, SOCKET_BYTES))
+            if length.to_i64() == SOCKET_BYTES.to_i64() && about.byte(SOCKET_KIND_AT) == TCP && about.view_range(PORTS_AT, PORTS_AT + wanted.len()) == wanted.view_of() { return true }
+        }
+    }
+    false
+}
+
+/// What macOS says about every open file of the process.
+priv fn open_files(process: i32) -> std.bytes.Bytes needs { SessionReading } {
+    let room = FILE_LIST_BYTES
+    loop {
+        let found = std.bytes.Bytes.zeroed(room)
+        if std.os.target() is .MacOs {
+            let length = std.num.max(SessionReading.list_files(process, OPEN_FILES, 0, mut found.slice_mut(0, room)), 0).to_u64()
+            found.truncate(length)
+            if length < room || room >= LONGEST_FILE_LIST { return found }
+        } else { return std.bytes.Bytes.new() }
+        room *= 4
+    }
+}

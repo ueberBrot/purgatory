@@ -110,6 +110,30 @@ test "other programs of this computer can't use the proxy of a command" {
     }
 }
 
+/// Uses the proxy whose address the command wrote down, then lets that command end. Answers what the proxy said.
+priv fn borrow_proxy(project: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let _ = comes_true(30_000) { platform.text_at("$project/address").ends_with("\n") }
+    let address = platform.text_at("$project/address").trim().clone()
+    defer { let _: Option<()> = try put_file("$project/seen", "") }
+    std.text.from_utf8_lossy(run_program(["/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_connect}", "-x", address, "https://web.example/"])?.stdout)
+}
+
+test "the proxy of a command serves no other program, whatever that one knows" {
+    if platform.is_linux() { return }
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        let script = "echo \"$$HTTPS_PROXY\" > address; for i in $$(seq 1200); do [ -e seen ] && exit 0; sleep 0.05; done; exit 1"
+        let (ran, said) = scope {
+            let other = fork { let said: Option<str> = try borrow_proxy(box.project()); said }
+            let ran: Option<Outcome> = try exec_in_sandbox(box, "$at/home", Launch { command: ["/bin/sh", "-c", script] })
+            (ran, std.tasks.Task.join_ok(move other))
+        }
+        assert ran == .Some(Outcome { status: 0, blocked: [] }) && said == .Some("407")
+    }
+}
+
 test "a command that asks for very many hosts can't hide that there were more" {
     provide { Machine } {
         let (temp, at) = temp_folder()?
