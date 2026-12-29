@@ -6,6 +6,8 @@ pub struct SandboxRules {
     pub unreadable: Vec<str>
     /// The folder that holds every sandbox. Of what is in it, only the writable folders can be read.
     pub sandboxes: Option<str> = .None
+    /// What Purgatory keeps in there for all of them, and this one may read.
+    pub readable: Vec<str> = []
     /// The way to the network, on Linux. Without one, a command reaches nothing.
     pub gates: Option<Gates> = .None
     /// The folder that a command begins in, on Linux. Without one, it is that of the call.

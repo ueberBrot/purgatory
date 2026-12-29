@@ -1,0 +1,178 @@
+namespace microvm
+
+/// A virtual machine as it is asked for. It goes from one Purgatory to the next in a file.
+@derive(Eq, std.Json)
+pub struct Machine {
+    /// The files of libkrun and the kernel.
+    pub library: str
+    pub starter: str
+    pub kernel: str
+    pub root: Root
+    pub folders: Vec<Folder> = []
+    /// Further disks: `/dev/vdb` and so on, or `/dev/vda` and so on when the root is a folder.
+    pub disks: Vec<str> = []
+    /// A folder that is there only for this machine, with a short path. Programs are started through a socket in it.
+    pub own: str
+    pub outward: Vec<Outward> = []
+    pub served: Vec<Served> = []
+    pub cpus: u8 = 4
+    pub memory_mib: u32 = 4096
+}
+
+/// What `/` is in the machine.
+@derive(Eq, std.Json)
+pub enum Root {
+    /// A disk without partitions, with ext4.
+    Disk(str)
+    /// Only good for making a disk: it knows no owners, and is slow.
+    Shared(str)
+}
+
+/// A folder of the host that the machine sees at `at`. `owner` has all files in there.
+@derive(Eq, std.Json)
+pub struct Folder {
+    pub host: str
+    pub at: str
+    pub owner: u32 = 0
+}
+
+/// Programs in the machine reach this socket of the host by a port of their own localhost.
+@derive(Eq, std.Json)
+pub struct Outward { pub port: u16, pub socket: str }
+
+/// A port of the machine on which the host may call a server. The sockets are those of `gateway.call_in`.
+@derive(Eq, std.Json)
+pub struct Served { pub port: u16, pub lines: str, pub servers: str }
+
+/// Only the kernels know these numbers.
+const STREAMS: u32 = 5_000
+priv fn channel_out(i: u64) -> u32 { STREAMS + 1 + i.to_u32() }
+priv fn channel_in(i: u64) -> u32 { 100_000 + 2 * i.to_u32() }
+
+/// The sockets of the host that the machine can reach, each with its number.
+priv fn channels_of(machine: Machine) -> Vec<(u32, str)> {
+    let channels: Vec<(u32, str)> = [(STREAMS, machine.streams())]
+    for i in 0..machine.outward.len() { channels.push((channel_out(i), machine.outward[i].socket.clone())) }
+    for i in 0..machine.served.len() {
+        channels.push((channel_in(i), machine.served[i].lines.clone()))
+        channels.push((channel_in(i) + 1, machine.served[i].servers.clone()))
+    }
+    channels
+}
+
+const KERNEL_OPTIONS: str = "reboot=k panic=-1 panic_print=0 nomodule console=hvc0 rootfstype=virtiofs rw quiet no-kvmapf"
+/// `KRUN_KERNEL_FORMAT_RAW` and `KRUN_DISK_FORMAT_RAW`
+const RAW_KERNEL: u32 = 1
+const RAW_DISK: u32 = 0
+/// `KRUN_PERMISSION_SEMANTICS_LINUX_SIMPLIFIED_FIXED_OWNER`
+const FIXED_OWNER: u32 = 2
+/// The host changes shared files too, and the machine sees that after this time.
+const LONGEST_MEMORY_MS: u32 = 1000
+const OWN_ADDRESS: u64 = 3
+/// Each one holds a file open on the host.
+const MOST_CONNECTIONS: u32 = 512
+
+/// The socket by which other processes start programs in the machine.
+pub fn Machine.control(machine: Machine) -> str { "${machine.own}/control" }
+
+/// Where programs bring their input, output and errors.
+pub fn Machine.streams(machine: Machine) -> str { "${machine.own}/streams" }
+
+/// What the machine sees as `/` until it has its disk. It makes folders in there to reach that.
+pub fn Machine.first_root(machine: Machine) -> str { "${machine.own}/root" }
+
+/// Runs the machine in this process, which ends with it, or when the process that started it is gone. It has no way to the
+/// network: what it can reach are the folders, the disks and the channels.
+pub fn Machine.run(machine: Machine) needs { Krun, Loader, std.os.Libc, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { Broken, std.sys.IoError } {
+    let owner = Loader.parent()
+    if machine.root is .Disk(_) { std.sys.Fs.make_dir_all(machine.first_root())? }
+    scope {
+        let watching = fork { end_with(owner) }
+        defer std.tasks.Task.cancel(move watching)
+        start(machine)?
+    }
+}
+
+/// Ends this process when the one that started it is gone.
+priv fn end_with(owner: i32) needs { Loader, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        while !std.tasks.scope_token().is_cancelled() {
+            if Loader.parent() != owner { std.os.exit(FAILED) }
+            std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS))
+        }
+    }
+}
+
+priv fn start(machine: Machine) needs { Krun, Loader } fails { Broken } {
+    let (krun, starter) = (load(machine.library)?, load(machine.starter)?)
+    let error: [u64; 1] = [0]
+    let overlay = Krun.make(krun.at("krun_fs_overlay_new")?)
+    let payload = Krun.load_kernel(krun.at("krun_payload_load_external")?, std.bytes.of_str(machine.kernel), RAW_KERNEL, 0, 0, std.bytes.of_str(KERNEL_OPTIONS), mut error)
+    krun.check("loading the kernel", error)?
+
+    let begin = Krun.make(starter.at("krun_init_config_builder")?)
+    for word in main_program(machine) { Krun.give_text(starter.at("krun_init_builder_arg")?, begin, std.bytes.of_str(word)) }
+    Krun.give_text(starter.at("krun_init_builder_env_var")?, begin, std.bytes.of_str("PATH=/usr/sbin:/usr/bin:/sbin:/bin"))
+    Krun.give_text(starter.at("krun_init_builder_workdir")?, begin, std.bytes.of_str("/"))
+    Krun.give_text(starter.at("krun_init_builder_hostname")?, begin, std.bytes.of_str("purgatory"))
+    if machine.root is .Disk(_) {
+        Krun.give_three_texts(starter.at("krun_init_builder_root_disk_remount")?, begin, std.bytes.of_str("/dev/vda"), std.bytes.of_str("ext4"), std.bytes.of_str(""))
+    }
+    Krun.give_text(starter.at("krun_init_builder_control_socket")?, begin, std.bytes.of_str(machine.control()))
+    let channels = Krun.make_channels(krun.at("krun_vsock_device_new")?, OWN_ADDRESS, 0, mut error)
+    krun.check("making the channels", error)?
+    Krun.give_number(krun.at("krun_vsock_device_set_proxy_limit")?, channels, MOST_CONNECTIONS)
+    for (number, socket) in channels_of(machine) { Krun.add_channel(krun.at("krun_vsock_device_add_unix_port")?, channels, number, std.bytes.of_str(socket), false) }
+    let _ = Krun.apply(starter.at("krun_init_config_apply_with_vsock")?, Krun.turn_into(starter.at("krun_init_builder_build")?, begin), overlay, payload, channels, mut error)
+    starter.check("preparing the start", error)?
+
+    let devices = Krun.make(krun.at("krun_mmio_device_manager_new")?)
+    let add = krun.at("krun_device_manager_add")?
+    let consoles = Krun.make(krun.at("krun_console_device_builder")?)
+    let _ = Krun.add_console(krun.at("krun_console_builder_add_default_console")?, consoles, 0, 2, 2, mut error)
+    krun.check("making the console", error)?
+    let console = Krun.turn_into_or_fail(krun.at("krun_console_builder_build")?, consoles, mut error)
+    krun.check("making the console", error)?
+    Krun.give(add, devices, console)
+
+    let root = Krun.share_folder(krun.at("krun_fs_device_new")?, std.bytes.of_str("/dev/root"), std.bytes.of_str(match machine.root { .Disk(_) => machine.first_root(), .Shared(folder) => folder }), mut error)
+    krun.check("sharing the root", error)?
+    Krun.give(krun.at("krun_fs_device_set_overlay")?, root, overlay)
+    Krun.give(add, devices, root)
+    for i in 0..machine.folders.len() {
+        let folder = machine.folders[i]
+        let shared = Krun.share_folder(krun.at("krun_fs_device_new")?, std.bytes.of_str("folder$i"), std.bytes.of_str(folder.host), mut error)
+        krun.check("sharing ${folder.host}", error)?
+        let _ = Krun.set_number(krun.at("krun_fs_device_set_permission_semantics")?, shared, FIXED_OWNER, mut error)
+        krun.check("sharing ${folder.host}", error)?
+        let _ = Krun.give_two(krun.at("krun_fs_device_set_fixed_owner")?, shared, folder.owner, folder.owner, mut error)
+        krun.check("sharing ${folder.host}", error)?
+        let _ = Krun.give_two(krun.at("krun_fs_device_set_cache_timeouts")?, shared, LONGEST_MEMORY_MS, LONGEST_MEMORY_MS, mut error)
+        krun.check("sharing ${folder.host}", error)?
+        Krun.give(add, devices, shared)
+    }
+    Krun.give(add, devices, channels)
+    let random = Krun.make_or_fail(krun.at("krun_rng_device_new")?, mut error)
+    krun.check("making the random numbers", error)?
+    Krun.give(add, devices, random)
+
+    let disks: Vec<str> = if machine.root is .Disk(path) { [path.clone()] } else { [] }
+    disks.append_cloned(machine.disks)
+    for i in 0..disks.len() {
+        let disk = Krun.open_disk(krun.at("krun_block_device_new")?, std.bytes.of_str("disk$i"), std.bytes.of_str(disks[i]), RAW_DISK, mut error)
+        krun.check("opening ${disks[i]}", error)?
+        Krun.give(add, devices, disk)
+    }
+
+    let builder = Krun.make(krun.at("krun_vmm_builder_new")?)
+    let _ = Krun.set_count(krun.at("krun_vmm_builder_vcpus")?, builder, machine.cpus, mut error)
+    krun.check("setting the processors", error)?
+    let _ = Krun.set_number(krun.at("krun_vmm_builder_ram_mib")?, builder, machine.memory_mib, mut error)
+    krun.check("setting the memory", error)?
+    Krun.give(krun.at("krun_vmm_builder_payload")?, builder, payload)
+    Krun.give(krun.at("krun_vmm_builder_devices")?, builder, devices)
+    let whole = Krun.turn_into_or_fail(krun.at("krun_vmm_builder_build")?, builder, mut error)
+    if error[0] != 0 { fail Broken { what: "The virtual machine can't be made. On macOS, the program must be signed with the right to do that, as every release of it is." } }
+    let _ = Krun.turn_into_or_fail(krun.at("krun_vmm_run_and_exit")?, whole, mut error)
+    krun.check("running the machine", error)?
+}

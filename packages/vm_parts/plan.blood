@@ -39,6 +39,24 @@ priv fn homebrew_library(homebrew: str) -> Option<str> needs { std.sys.Fs } {
     if platform.is_there("$folder/libkrun.2.dylib") && platform.is_there("$folder/libkrun_init.0.dylib") { .Some(folder) } else { .None }
 }
 
+/// What a machine starts from, besides its disk.
+@derive(Eq)
+pub struct MachineFiles {
+    pub library: str
+    pub starter: str
+    pub kernel: str
+}
+
+/// The files that are there, from Homebrew or in `folder`. None when one of them is missing.
+pub fn machine_files(folder: str, homebrew: str = HOMEBREW) -> Option<MachineFiles> needs { std.sys.Fs } {
+    let parts = all_parts()
+    let kernel = parts.find({ part => part.kind == .Kernel && part.is_there(folder) })?
+    let kernel = "${kernel.place(folder)}/$KERNEL_FILE"
+    if homebrew_library(homebrew) is .Some(found) { return .Some(MachineFiles { library: "$found/libkrun.2.dylib", starter: "$found/libkrun_init.0.dylib", kernel }) }
+    let own = parts.find({ part => part.kind == .Library && part.is_there(folder) })?.place(folder)
+    .Some(MachineFiles { library: "$own/$LIBRARY_FILE", starter: "$own/$STARTER_FILE", kernel })
+}
+
 /// Whether a machine could start now.
 pub fn Plan.is_ready(plan: Plan) -> bool { plan.library is .There && plan.downloads.is_empty() }
 

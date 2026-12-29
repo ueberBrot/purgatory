@@ -31,7 +31,9 @@ priv fn with_apple_git(path: str) -> str needs { std.sys.Fs } {
 priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyAddress, allow: Vec<gateway.NetworkRule> = [], ssh: Option<SshDoor> = .None) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let values: Map<str, str> = Map.new()
     values.insert("HOME", box.home())
-    for name in TEMP_VARIABLES { values.insert(name.clone(), box.temp()) }
+    let in_machine = box.isolation is .Vm
+    // A machine has a disk of its own, on which sockets work, too.
+    for name in TEMP_VARIABLES { values.insert(name.clone(), if in_machine { "/tmp" } else { box.temp() }) }
     for name in PROXY_VARIABLES { values.insert(name.clone(), proxy.url()) }
     // An allowed local port is reached without the proxy.
     for name in NO_PROXY_VARIABLES { values.insert(name.clone(), "localhost,127.0.0.1,::1") }
@@ -53,13 +55,17 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyA
         for name in QUIET_CLAUDE { values.insert(name.clone(), "1") }
     }
     // The macOS service that checks certificates is out of reach, because it fetches addresses outside the sandbox.
-    if !platform.is_linux() { values.insert("SSL_CERT_FILE", "/etc/ssl/cert.pem") }
+    if !in_machine && !platform.is_linux() { values.insert("SSL_CERT_FILE", "/etc/ssl/cert.pem") }
     // Cargo from rustup does nothing without its toolchains. They can only be read, but a relative
     // path would lead into the copy.
     let toolchains = std.sys.Env.var("RUSTUP_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.rustup"
-    if toolchains.starts_with("/") && platform.is_there(toolchains) { values.insert("RUSTUP_HOME", toolchains) }
+    if !in_machine && toolchains.starts_with("/") && platform.is_there(toolchains) { values.insert("RUSTUP_HOME", toolchains) }
     for name in KEPT_VARIABLES { if std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) } }
-    if values.get_cloned("PATH") is .Some(path) { values.insert("PATH", with_apple_git(path)) }
+    if in_machine {
+        values.insert("PATH", "${box.home()}/.local/bin:$MACHINE_PATH")
+        values.insert("LANG", "C.UTF-8")
+        values.remove("LC_ALL")
+    } else if values.get_cloned("PATH") is .Some(path) { values.insert("PATH", with_apple_git(path)) }
     for entry in asked {
         match plain_text.split_value(entry) {
             (name, .Some(value)) => values.insert(name.clone(), value.clone()),
