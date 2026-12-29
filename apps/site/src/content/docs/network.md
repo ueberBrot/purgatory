@@ -23,7 +23,7 @@ To allow more than one host, repeat `--allow`:
 | `localhost:3000` | This port on your machine |
 | `localhost` | On macOS, all ports on your machine, such as those of your databases |
 
-[allowlist.blood](https://github.com/ueberBrot/purgatory/blob/main/src/net/allowlist.blood) lists the hosts of each group. You cannot allow IP addresses.
+[allowlist.blood](https://github.com/ueberBrot/purgatory/blob/main/apps/cli/src/net/allowlist.blood) lists the hosts of each group. You cannot allow IP addresses.
 
 These options apply to one command only. If you run another command with `purgatory exec`, pass them again.
 

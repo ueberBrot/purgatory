@@ -1,8 +1,8 @@
 #!/bin/sh
-# Puts the version of Blood that package.blood asks for into the folder $1.
+# Puts the version of Blood that workspace.blood asks for into the folder $1.
 set -eu
 sums=$(cd "$(dirname "$0")" && pwd)/blood-checksums.txt
-version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
+version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood)
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) system=macos-arm64 ;;
   Linux-aarch64) system=linux-arm64 ;;
