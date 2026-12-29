@@ -3,7 +3,7 @@
 ## Layout
 
 - `apps/cli/`: Purgatory and its unit tests
-- `packages/`: the TypeScript package and per-platform binary packages
+- `packages/`: Blood packages that Purgatory consists of, the TypeScript package, and per-platform binary packages
 - `scripts/`: packaging and version scripts
 - `e2e/`: end-to-end tests with real agents and [aimock](https://github.com/CopilotKit/aimock)
 - `bench/`: Docker comparison benchmark
@@ -74,6 +74,6 @@ Docs live in `apps/site/src/content/docs`, and screenshots in `apps/site/src/ass
 
 ## Packages and changesets
 
-`vp run pack ARCHIVES TO` builds the npm packages from release archives. The folders in `packages/` are private, because only packed packages contain the program.
+`vp run pack ARCHIVES TO` builds the npm packages from release archives. The npm packages in `packages/` are private, because only packed packages contain the program.
 
 For user-facing changes, run `vp exec changeset`, and commit the file that it writes. Do not change a version or `CHANGELOG.md` by hand.

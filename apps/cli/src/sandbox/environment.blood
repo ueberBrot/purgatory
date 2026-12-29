@@ -16,10 +16,10 @@ const APPLE_TOOLS: [str; 3] = ["/var/db/xcode_select_link", "/Applications/Xcode
 /// can't remember where it was, so each call would take much longer and complain. The folder holds nothing but git, and
 /// no command can write to it. Apple's compilers do need the detour, which tells them where their headers are.
 priv fn with_apple_git(path: str) -> str needs { std.sys.Fs } {
-    if is_linux() { return path.clone() }
+    if platform.is_linux() { return path.clone() }
     for tools in APPLE_TOOLS {
         let folder = "$tools/usr/libexec/git-core"
-        if !is_there("$folder/git") { continue }
+        if !platform.is_there("$folder/git") { continue }
         return std.text.join([if entry == "/usr/bin" { "$folder:/usr/bin" } else { entry.clone() } for entry in path.split(":")], ":")
     }
     path.clone()
@@ -53,15 +53,15 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: ProxyAddress, 
         for name in QUIET_CLAUDE { values.insert(name.clone(), "1") }
     }
     // The macOS service that checks certificates is out of reach, because it fetches addresses outside the sandbox.
-    if !is_linux() { values.insert("SSL_CERT_FILE", "/etc/ssl/cert.pem") }
+    if !platform.is_linux() { values.insert("SSL_CERT_FILE", "/etc/ssl/cert.pem") }
     // Cargo from rustup does nothing without its toolchains. They can only be read, but a relative
     // path would lead into the copy.
     let toolchains = std.sys.Env.var("RUSTUP_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.rustup"
-    if toolchains.starts_with("/") && is_there(toolchains) { values.insert("RUSTUP_HOME", toolchains) }
+    if toolchains.starts_with("/") && platform.is_there(toolchains) { values.insert("RUSTUP_HOME", toolchains) }
     for name in KEPT_VARIABLES { if std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) } }
     if values.get_cloned("PATH") is .Some(path) { values.insert("PATH", with_apple_git(path)) }
     for entry in asked {
-        match split_value(entry) {
+        match plain_text.split_value(entry) {
             (name, .Some(value)) => values.insert(name.clone(), value.clone()),
             (name, .None) => if !is_own(name) && std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) },
         }

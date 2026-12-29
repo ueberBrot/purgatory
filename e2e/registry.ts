@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { readdirSync, readFileSync } from "node:fs";
+import { globSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 
@@ -30,7 +30,11 @@ export const startRegistry = async (tarballs: string) => {
   const downloads: string[] = [];
   const present = new Set(readdirSync(tarballs));
 
-  const manifests = readdirSync(packages).map((folder) => {
+  const folders = globSync("*/package.json", { cwd: packages }).map((file) =>
+    path.dirname(file)
+  );
+
+  const manifests = folders.map((folder) => {
     const manifest = manifestOf(folder);
     const file = `ueberbrot-${folder}-${manifest.version}.tgz`;
 

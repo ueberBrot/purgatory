@@ -41,15 +41,15 @@ priv fn Sandbox.is_untouched(box: Sandbox, path: str, folders: Map<str, u64>) ->
     let copy = found_at(box.project(), path)
     if is_without_base(path) {
         // Moving a folder to this place touches nothing in it.
-        for folder in folders_down_to(folder_of(path)) {
+        for folder in platform.folders_down_to(platform.folder_of(path)) {
             let now = (try std.sys.Fs.lstat(box.in_copy(folder))).ok()
             let is_replaced = now is .Some(entry) && folders.get_cloned("$folder/") != .Some(entry.inode)
             if is_replaced && !(copy is .Some(entry) && box.is_settled(path, entry)) { return false }
         }
         let .Some(_) = copy else {
             // Deleting it would have touched the folder around it.
-            let around = (try std.sys.Fs.lstat(box.in_copy(folder_of(path)))).ok()
-            return around is .Some(folder) && !box.touched(folder_of(path), folder)
+            let around = (try std.sys.Fs.lstat(box.in_copy(platform.folder_of(path)))).ok()
+            return around is .Some(folder) && !box.touched(platform.folder_of(path), folder)
         }
         return !box.has_touched(path)?
     }
@@ -61,7 +61,7 @@ priv fn Sandbox.is_untouched(box: Sandbox, path: str, folders: Map<str, u64>) ->
 
 /// The entry with exactly this name. Most volumes find app under the name App, too.
 priv fn found_at(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
-    let at = without_links("$root/$path")
+    let at = platform.without_links("$root/$path")
     let found = (try std.sys.Fs.lstat(at)).ok()?
     let around = (try std.sys.Fs.list(std.path.parent(at) ?? at)).ok()?
     if around.any({ entry => entry.name == (std.path.file_name(path) ?? "") }) { .Some(found) } else { .None }

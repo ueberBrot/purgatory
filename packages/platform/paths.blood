@@ -1,13 +1,13 @@
-namespace purgatory
+namespace platform
 
 /// The folder around an entry of the project. Empty for the project itself.
-priv fn folder_of(path: str) -> str {
+pub fn folder_of(path: str) -> str {
     let end = path.rfind("/") ?? return ""
     path[0..end].clone()
 }
 
 /// `a`, `a/b` and `a/b/c` for `a/b/c`.
-priv fn folders_down_to(folder: str) -> Vec<str> {
+pub fn folders_down_to(folder: str) -> Vec<str> {
     let folders: Vec<str> = []
     let at = folder.clone()
     while !at.is_empty() {
@@ -19,6 +19,6 @@ priv fn folders_down_to(folder: str) -> Vec<str> {
 }
 
 /// Whether `path` is `at`, or in it. The project itself is empty.
-priv fn lies_at(path: str, at: str) -> bool { at.is_empty() || path == at || path.starts_with("$at/") }
+pub fn lies_at(path: str, at: str) -> bool { at.is_empty() || path == at || path.starts_with("$at/") }
 
-priv fn lies_at_any(path: str, places: Vec<str>) -> bool { places.any() { at => lies_at(path, at) } }
+pub fn lies_at_any(path: str, places: Vec<str>) -> bool { places.any() { at => lies_at(path, at) } }

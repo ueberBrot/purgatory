@@ -35,7 +35,7 @@ pub fn LogView.add(mut view: LogView, news: Vec<LogNews>) {
         view.has_output = view.has_output || entry.event is .Output
         match entry.event {
             .Blocked(host) if view.blocked.len() < MOST_REPORTED => {
-                let line = LogLine { kind: .Warning, time: at.clock.clone(), text: "Blocked ${shown_path(host)}" }
+                let line = LogLine { kind: .Warning, time: at.clock.clone(), text: "Blocked ${plain_text.shown_path(host)}" }
                 view.blocked.push((entry.of.run.clone(), line))
             }
             .Ended => view.blocked.retain() { item => item.0 != entry.of.run },

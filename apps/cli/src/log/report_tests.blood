@@ -18,7 +18,7 @@ test "JSON for a terminal has nothing in it that a terminal obeys" {
     // DEL, the beginning of an escape sequence in one letter, right-to-left, and nothing to see.
     let text = "ü\u{7f}\u{9b}2K\u{202e}\u{200b}"
     let event = entry(.Output { stream: .Stdout, text: text.clone() })
-    for line in [event.line(), event.otel_line(), json_line(text)] { assert line.contains("ü\\u007f\\u009b2K\\u202e\\u200b") && visible(std.bytes.of_str(line)) == line }
+    for line in [event.line(), event.otel_line(), json_line(text)] { assert line.contains("ü\\u007f\\u009b2K\\u202e\\u200b") && plain_text.visible(std.bytes.of_str(line)) == line }
     assert parse_entry(event.line()) == .Some(event)
     let read: str = std.json.decode("\"${json_escape(0xE0041)}\"")?
     assert read == "\u{e0041}"
@@ -48,7 +48,7 @@ test "OpenTelemetry gets an event in its own form" {
 priv fn told(entries: Vec<LogEntry>) -> str {
     let story = Story { home: "/home" }
     for entry in entries { story.tell(entry, LocalTime { day: "24 December 2026", clock: "01:02:03" }) }
-    std.text.join([if line.kind is .Blank { "" } else { "${padded(line.time, 8)} ${padded(line.kind.sign(), 1)} ${line.text}" } for line in story.take(true)], "\n")
+    std.text.join([if line.kind is .Blank { "" } else { "${plain_text.padded(line.time, 8)} ${plain_text.padded(line.kind.sign(), 1)} ${line.text}" } for line in story.take(true)], "\n")
 }
 
 test "people read a log as a story" {

@@ -39,9 +39,9 @@ priv fn run_in_terminal(sandboxed: std.sys.Command, user: UserTerminal, signals:
     defer {
         // macOS gives the name of this terminal to the next one that the user opens, so first nothing may be left that is
         // allowed to use it.
-        if !is_linux() { recorder.has_leftovers = !end_session(leader, recorder.run) }
+        if !platform.is_linux() { recorder.has_leftovers = !end_session(leader, recorder.run) }
         let _ = pty.Pty.kill_and_close(move command)
-        if is_linux() { recorder.has_leftovers = !end_session(leader, recorder.run) }
+        if platform.is_linux() { recorder.has_leftovers = !end_session(leader, recorder.run) }
     }
     connect_terminals(input, user.output, mut command, signals, mut recorder)?
 }
@@ -148,7 +148,7 @@ priv fn terminal_status(status: pty.ExitStatus) -> u8 {
 priv fn variables(entries: Vec<str>) -> Vec<(str, str)> {
     let pairs: Vec<(str, str)> = []
     for entry in entries {
-        let (name, given) = split_value(entry)
+        let (name, given) = plain_text.split_value(entry)
         if given is .Some(value) { pairs.push((name, value.clone())) }
     }
     pairs

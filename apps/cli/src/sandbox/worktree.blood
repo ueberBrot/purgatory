@@ -40,7 +40,7 @@ priv fn worktree_repository(project: str, hidden: Vec<str>) -> git.Repo needs { 
     for place in places {
         let kind = std.sys.Fs.lstat(place)?.kind
         let is_of_project = lies_in(project, place)? || (lies_in(place, project)? && !(is_inside && lies_in(place, common)?))
-        let is_out_of_reach = NOT_OF_THE_DISK.any() { folder => lies_at(place, folder) && !lies_at(project, folder) }
+        let is_out_of_reach = NOT_OF_THE_DISK.any() { folder => platform.lies_at(place, folder) && !platform.lies_at(project, folder) }
         if is_of_project || is_out_of_reach || !(kind is .File || kind is .Dir) { fail .HistoryElsewhere(project.clone()) }
     }
     places.push(common)
@@ -74,7 +74,7 @@ priv fn copy_repository(repository: git.Repo, to: str) needs { std.sys.Fs, std.o
     for (name, place) in shared_places(repository)? { clone_entry(place, "$to/$name")? }
     for name in OWN_IN_SHARED {
         // Through a link, this would lead out of the copy.
-        let is_safe = folders_down_to(folder_of(name)).all() { above => is_real_folder("$to/$above") }
+        let is_safe = platform.folders_down_to(platform.folder_of(name)).all() { above => is_real_folder("$to/$above") }
         if is_safe && std.sys.Fs.exists("$to/$name")? { std.sys.Fs.remove_tree("$to/$name")? }
     }
     clone_over(repository.git_dir, to)?

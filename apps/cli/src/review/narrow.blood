@@ -7,8 +7,8 @@ pub fn Sandbox.narrowed(box: Sandbox, review: Review, only: Vec<str>) -> Review 
     for path in only {
         let place = box.place_in_project(path)? ?? fail .NothingChanged { id: box.id.clone(), path: path.clone() }
         // What was accepted before is no mistake.
-        let is_known = place.is_empty() || (review.changes.any() { change => lies_at(change.path, place) })
-            || (box.settled.keys_view().any() { at => lies_at(at, place) })
+        let is_known = place.is_empty() || (review.changes.any() { change => platform.lies_at(change.path, place) })
+            || (box.settled.keys_view().any() { at => platform.lies_at(at, place) })
         if !is_known { fail .NothingChanged { id: box.id.clone(), path: path.clone() } }
         wanted.push(place)
     }
@@ -22,7 +22,7 @@ priv fn Sandbox.place_in_project(box: Sandbox, path: str) -> Option<str> needs {
     if is_whole {
         // A link can lead to the project. One inside of it is an entry like any other, which a command may have replaced.
         let project = std.sys.Fs.lstat(box.original)?.file_id()
-        let above = [folder.clone() for folder in folders_down_to(path) if is_folder_with(folder, project)]
+        let above = [folder.clone() for folder in platform.folders_down_to(path) if is_folder_with(folder, project)]
         inner = path[(above.get_cloned(0) ?? return .None).len()..path.len()].clone()
     }
     let place = std.text.join([part.clone() for part in inner.split("/") if !part.is_empty() && part != "."], "/")
@@ -39,9 +39,9 @@ pub fn Review.only(review: Review, wanted: Vec<str>) -> Review {
     let chosen: Set<str> = Set.new()
     let folders: Set<str> = Set.new()
     for change in review.changes {
-        if !lies_at_any(change.path, wanted) { continue }
+        if !platform.lies_at_any(change.path, wanted) { continue }
         chosen.insert(change.path.clone())
-        for folder in folders_down_to(folder_of(change.path)) { folders.insert(folder.clone()) }
+        for folder in platform.folders_down_to(platform.folder_of(change.path)) { folders.insert(folder.clone()) }
     }
     for change in review.changes {
         if folders.contains(change.path) && is_dir(change.after) && !change.is_open_before() { chosen.insert(change.path.clone()) }
@@ -52,13 +52,13 @@ pub fn Review.only(review: Review, wanted: Vec<str>) -> Review {
     let old = [change.replaces.clone() for change in renamed]
     let new = [change.path.clone() for change in renamed]
     for change in review.changes {
-        if lies_at_any(change.path, new) || (change.after.is_none() && lies_at_any(change.path, old)) { chosen.insert(change.path.clone()) }
+        if platform.lies_at_any(change.path, new) || (change.after.is_none() && platform.lies_at_any(change.path, old)) { chosen.insert(change.path.clone()) }
     }
     let changes = [change.clone() for change in review.changes if chosen.contains(change.path)]
-    let conflicts = [path.clone() for path in review.conflicts if chosen.contains(path) || lies_at_any(path, wanted) || takes_place_of(changes, path)]
+    let conflicts = [path.clone() for path in review.conflicts if chosen.contains(path) || platform.lies_at_any(path, wanted) || takes_place_of(changes, path)]
     Review {
         clashes: [path.clone() for path in review.clashes if conflicts.contains(path)],
-        left_out: [path.clone() for path in review.left_out if lies_at_any(path, wanted)],
+        left_out: [path.clone() for path in review.left_out if platform.lies_at_any(path, wanted)],
         in_the_way: [path.clone() for path in review.in_the_way if takes_place_of(changes, path)],
         conflicts,
         changes,

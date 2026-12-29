@@ -118,7 +118,7 @@ priv fn help_request(topic: Vec<str>) -> Request fails { Misuse } {
 }
 
 priv fn unknown_command(command: str) -> Misuse {
-    misuse("There is no command '$command'.${suggestion(command, [name.clone() for name in COMMANDS])}", "'purgatory help' shows all commands. To run a program: purgatory run ${shell_word(command)}")
+    misuse("There is no command '$command'.${suggestion(command, [name.clone() for name in COMMANDS])}", "'purgatory help' shows all commands. To run a program: purgatory run ${plain_text.shell_word(command)}")
 }
 
 /// Whether the user wants to read about Purgatory, and not about the command to run, which begins at the first word that is
@@ -159,7 +159,7 @@ priv fn parse_launch(args: Vec<str>, usage: str) -> (Launch, bool, LogWish) fail
 
 /// Reads the option at `at`, and answers the place of the next one.
 priv fn parse_option(mut launch: Launch, args: Vec<str>, at: u64) -> u64 fails { Misuse } {
-    let (option, joined) = split_value(args[at])
+    let (option, joined) = plain_text.split_value(args[at])
     if args[at] == "--macos-certificates" {
         launch.macos_certificates = true
         return at + 1
@@ -298,7 +298,7 @@ priv fn parse_server_options(args: Vec<str>) -> ServerOptions fails { Misuse } {
     let log = LogWish {}
     let at: u64 = 0
     while at < args.len() {
-        let (option, joined) = split_value(args[at])
+        let (option, joined) = plain_text.split_value(args[at])
         if option == "--project" {
             let folder = joined ?? args.get_cloned(at + 1) ?? fail misuse("--project needs a folder.", "Type it like this: --project ~/code/my-project")
             server.project = .Some(folder.clone())
@@ -330,7 +330,7 @@ priv fn parse_server_options(args: Vec<str>) -> ServerOptions fails { Misuse } {
 /// `[--theme NAME]`
 priv fn parse_look(args: Vec<str>) -> Option<Look> fails { Misuse } {
     if args.is_empty() { return .None }
-    let (option, joined) = split_value(args[0])
+    let (option, joined) = plain_text.split_value(args[0])
     if option != "--theme" { fail unknown_option(args[0], ["--theme"]) }
     let name = joined ?? args.get_cloned(1) ?? ""
     if args.len() > if joined.is_some() { 1 } else { 2 } { fail misuse("'purgatory ui' takes one theme.", "Type it like this: purgatory ui --theme blood") }
@@ -355,7 +355,7 @@ priv fn parse_accept(args: Vec<str>) -> Request fails { Misuse } {
     let branch = take_value(mut rest, "--branch", "--branch needs a name.", "purgatory accept --branch feat/login")?
     let (id, paths, given) = parse_changes(rest, if branch.is_some() { ["--merge", "--digest", "--only-tip"] } else { ["--merge", "--branch", "--digest"] })?
     let .Some(name) = branch else { return .Accept { id, paths, merge: given.contains("--merge"), digest } }
-    if !paths.is_empty() { fail misuse("A branch takes everything in the sandbox, not single files.", "Leave out ${shell_word(paths[0])}, or --branch.") }
+    if !paths.is_empty() { fail misuse("A branch takes everything in the sandbox, not single files.", "Leave out ${plain_text.shell_word(paths[0])}, or --branch.") }
     if given.contains("--merge") { fail misuse("--branch needs no --merge.", "Leave out --merge. A branch that has other commits is merged anyway, if both fit together.") }
     .AcceptIntoBranch { id, branch: name, digest, only_tip: given.contains("--only-tip") }
 }
@@ -363,8 +363,8 @@ priv fn parse_accept(args: Vec<str>) -> Request fails { Misuse } {
 /// Takes `option` and its value out of the arguments, if it is there before a `--`. It can be there only once.
 priv fn take_value(mut args: Vec<str>, option: str, problem: str, example: str) -> Option<str> fails { Misuse } {
     let end = args.find_index({ arg => arg == "--" }) ?? args.len()
-    let at = args.slice(0, end).find_index({ arg => split_value(arg).0 == option }) ?? return .None
-    let (_, joined) = split_value(args[at])
+    let at = args.slice(0, end).find_index({ arg => plain_text.split_value(arg).0 == option }) ?? return .None
+    let (_, joined) = plain_text.split_value(args[at])
     let value = (joined ?? args.get_cloned(at + 1) ?? "").clone()
     if value.is_empty() || (joined.is_none() && value.starts_with("-")) { fail misuse(problem, "Type it like this: $example") }
     let rest = args.slice(0, at)

@@ -36,13 +36,13 @@ priv fn windows_drives(list: str) -> Vec<str> {
         if words.len() < 5 || !WINDOWS_KINDS.any({ known => known == kind }) { continue }
         let point = without_codes(words[4])
         // WSL's own drivers for graphics cards come from Windows, too.
-        if point != "/" && !lies_at_any(point, FOR_EVERYBODY.to_vec()) { drives.push(point) }
+        if point != "/" && !platform.lies_at_any(point, FOR_EVERYBODY.to_vec()) { drives.push(point) }
     }
     drives
 }
 
 /// Whether this Linux runs in WSL. Elsewhere, such file systems hold the user's own files, for example in a virtual machine.
-priv fn is_wsl() -> bool needs { std.sys.Fs } { is_there("/run/WSL") || text_at("/proc/sys/kernel/osrelease").lower().contains("microsoft") }
+priv fn is_wsl() -> bool needs { std.sys.Fs } { platform.is_there("/run/WSL") || platform.text_at("/proc/sys/kernel/osrelease").lower().contains("microsoft") }
 
 priv fn without_codes(word: str) -> str { word.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\") }
 
@@ -55,7 +55,7 @@ priv fn ways_to(path: str, mounts: Vec<Mount>, with_parts: bool) -> Vec<str> {
             if inner.point == path || rest_below(path, inner.point).is_none() { continue }
             let others = inner.ways(mounts, true)
             // No secret is there, and programs need it.
-            if others.any({ way => lies_at_any(way, FOR_EVERYBODY.to_vec()) }) { continue }
+            if others.any({ way => platform.lies_at_any(way, FOR_EVERYBODY.to_vec()) }) { continue }
             for way in others { if !ways.contains(way) { ways.push(way.clone()) } }
         }
     }

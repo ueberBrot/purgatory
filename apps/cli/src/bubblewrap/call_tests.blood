@@ -39,7 +39,7 @@ priv fn shows_the_rest(mut t: std.Tape, at: str) -> bool needs { std.sys.Fs, std
 
 test "bubblewrap shows everything but what is hidden" (seed: u64) {
     // Seatbelt has rules of its own.
-    if !is_linux() { return }
+    if !platform.is_linux() { return }
     provide { std.sys.Host } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -128,7 +128,7 @@ const RENAME_SOCKETS: str = """
 
 test "a socket is hidden, whatever its name was when it was made" {
     // On macOS, a command can use no socket outside of the copy.
-    if !is_linux() { return }
+    if !platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -153,7 +153,7 @@ const ASK_FOR_SOCKETS: str = """
 
 test "a command gets only sockets that stay in its own network" {
     // Seatbelt has rules of its own.
-    if !is_linux() { return }
+    if !platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
@@ -168,7 +168,7 @@ const ASK_FOR_KEYS: str = "my $$call = `uname -m` =~ /x86/ ? 250 : 219; print sy
 
 test "a command can't ask for the keys that the kernel keeps for the user" {
     // macOS has no such keyrings.
-    if !is_linux() { return }
+    if !platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()

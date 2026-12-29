@@ -26,10 +26,10 @@ priv fn is_running(box: Sandbox) -> bool needs { std.sys.Fs } {
         std.sys.IoError { .. } => return false
     }
     defer std.sys.Fs.close_quiet(move lock)
-    if is_linux() {
+    if platform.is_linux() {
         // Here, one kind of lock knows nothing of the other, so this is the kernel's list.
         let .Some(entry) = (try std.sys.Fs.stat_fd(lock)).ok() else { return false }
-        return text_at("/proc/locks").lines().any() { line => line.contains(" FLOCK ") && line.contains(":${entry.inode} ") }
+        return platform.text_at("/proc/locks").lines().any() { line => line.contains(" FLOCK ") && line.contains(":${entry.inode} ") }
     }
     try { std.sys.Fs.lock(lock, .RangeTestExclusive { start: 0, len: 1 })?; false } catch {
         std.sys.IoError { kind, .. } => kind is .WouldBlock

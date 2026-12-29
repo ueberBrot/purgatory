@@ -9,7 +9,7 @@ priv fn show_dashboard(home: str, look: Look) needs { Machine } fails { Error } 
     defer std.sync.Channel.release(move messages)
     let wishes = std.sync.Channel.new<Wish>(0)
     defer std.sync.Channel.release(move wishes)
-    let here = real_folder(".") ?? ""
+    let here = platform.real_folder(".") ?? ""
     let dashboard = Dashboard { home: home.clone(), here, look }
     let status = scope {
         let waker = wakes.waker()
@@ -296,7 +296,7 @@ priv fn draw_file(mut v: tui.View<Message>, file: FileRow, counts: Option<view F
     v.text(letter, tui.TextOptions { bold: true, ..written(colors.of_letter(letter)) })
     // The note goes before the path is cut to nothing.
     let free = width.saturating_sub(NOT_THE_PATH + if note.is_empty() { 0 } else { note.len() + 1 })
-    let path = ui.tokens.fit_with(shown_path(file.path), std.num.max(free, 12), .Middle, v.width_method)
+    let path = ui.tokens.fit_with(plain_text.shown_path(file.path), std.num.max(free, 12), .Middle, v.width_method)
     let name_at = path.len()
     while name_at > 0 && path.byte(name_at - 1) != '/' { name_at -= 1 }
     v.row(height: .fixed(1)) { v =>
@@ -318,7 +318,7 @@ priv fn draw_diff(mut v: tui.View<Message>, dashboard: Dashboard, layout: Layout
     let rows = dashboard.diff_rows.len()
     let has_focus = dashboard.focus is .Diff
     let at_end = position(entry.diff_top, page, rows)
-    draw_pane(mut v, layout.diff, layout, colors, has_focus, shown_path(file.path), at_end) { v =>
+    draw_pane(mut v, layout.diff, layout, colors, has_focus, plain_text.shown_path(file.path), at_end) { v =>
         if entry.diff() is .Some(diff) {
             let digits = digits_in(diff)
             for i in entry.diff_top..std.num.min(entry.diff_top + page, rows) {

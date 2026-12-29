@@ -1,10 +1,9 @@
-namespace purgatory
+namespace plain_text
 
 test "text from the sandbox can't steer the terminal" {
     let hostile = "ok\n\t\u{1b}[2K\r\u{9b}31m\u{202e}\u{200b}\u{feff}é😀\u{7f}"
     let shown = "ok\n\t<U+001B>[2K<U+000D><U+009B>31m<U+202E><U+200B><U+FEFF>é😀<U+007F>"
     assert visible(std.bytes.of_str(hostile)) == shown
-    assert Error.InTheWay(["a\u{1b}[2K\nb"]).trouble().problem.ends_with("\n  \"a\\033[2K\\012b\"")
 }
 
 test "no letter hides from the reader" {
@@ -42,13 +41,6 @@ test "nothing hidden gets into a message through a name" {
         let name = std.text.join([hidden[t.pick(10)].clone() for _ in t.vec(8, { mut t => t.draw<u8>() })], "")
         let shown = named(name)
         visible(std.bytes.of_str(shown)) == shown && !shown.contains("\n") && !shown.contains("\t")
-    }
-}
-
-test "the command that a hint names takes every path" {
-    let cases: Vec<(Vec<str>, str)> = [([], ""), (["a", "b c"], " a 'b c'"), (["a", "--notes"], " -- a --notes")]
-    for (only, expected) in cases {
-        assert Error.OriginalChanged { id: "ab12", paths: ["a"], only: only.clone() }.trouble().fix.ends_with("purgatory accept --merge ab12$expected")
     }
 }
 

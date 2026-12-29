@@ -40,14 +40,14 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             return 0
         }
         .McpConfig(server) => {
-            print_line(mcp_settings(own_path()?, with_whole_path(server)?))?
+            print_line(mcp_settings(platform.own_path()?, with_whole_path(server)?))?
             let hint = if server.project.is_some() { "" } else { " If it doesn't start the server in the project, add --project FOLDER." }
             say("Paste this into the agent's MCP settings.$hint")
             return 0
         }
         _ => {}
     }
-    let home = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? return failed(trouble_of("The variable HOME is not set.", "Set it to your home folder: export HOME=${if is_linux() { "/home" } else { "/Users" }}/YOU")))?
+    let home = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? return failed(trouble_of("The variable HOME is not set.", "Set it to your home folder: export HOME=${if platform.is_linux() { "/home" } else { "/Users" }}/YOU")))?
     // Hold stop signals before the sandbox log becomes visible, so an early stop prevents automatic acceptance.
     // On Linux, a signal goes to any thread that doesn't hold it back, and a thread learns that from the one that starts it.
     // So this comes before there are others.
@@ -59,7 +59,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
         .Uninstall(purge) => uninstall_and_report(home, purge)?,
         .Run { launch, accept, log } => {
             let box = new_sandbox(home, log)?
-            say("Sandbox ${box.id} is a copy of ${named(box.original)}")
+            say("Sandbox ${box.id} is a copy of ${plain_text.named(box.original)}")
             let outcome = run_and_report(box, home, launch, mut held) catch {
                 e => {
                     // Mostly the command didn't even start, and then nobody needs the copy.
@@ -87,7 +87,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             let now = std.sys.Clock.wall()
             let ink = ink_for(1)
             for box in boxes {
-                print_line(if json { json_line(box.described()) } else { "${ink.paint(STRONG, box.id)}  ${ink.paint(QUIET, padded(age_of(box.copy_began, now.ns), 10))}  ${named(box.original)}" })?
+                print_line(if json { json_line(box.described()) } else { "${ink.paint(STRONG, box.id)}  ${ink.paint(QUIET, plain_text.padded(age_of(box.copy_began, now.ns), 10))}  ${plain_text.named(box.original)}" })?
             }
             if boxes.is_empty() && !json { say("No sandboxes. 'purgatory run' makes one.") }
         }
@@ -95,10 +95,10 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             let purgatory = purgatory_folder(home)?
             let config = read_config(purgatory)?
             let file = config_file(purgatory)?
-            say(if file is .Some(path) { "Your settings, from ${named(path)}:" } else { "These are the defaults. To change them, make a settings file: purgatory config init" })
+            say(if file is .Some(path) { "Your settings, from ${plain_text.named(path)}:" } else { "These are the defaults. To change them, make a settings file: purgatory config init" })
             print_line(shown_config(config))?
         }
-        .MakeConfig { json } => say("Made ${named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
+        .MakeConfig { json } => say("Made ${plain_text.named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
         .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
         .Diff { id, paths, only_list, format } => print_diff(find_sandbox(home, ".", id)?, home, paths, only_list, format)?,
         .Accept { id, paths, merge, digest } => return accept_and_report(sandbox_to_accept(home, ".", id)?, home, paths, merge, digest)?,
@@ -116,7 +116,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
                 // Whatever is wrong with the history, the sandbox can go.
                 let commits = if (try history_of(box, home)).ok() is .Some(history) { history.commits.clone() } else { [] }
                 discard_and_log(box)?
-                let lost = if commits.is_empty() { "" } else { ", with ${counted(commits.len(), "commit")}: ${few_of([commit.subject.clone() for commit in commits])}" }
+                let lost = if commits.is_empty() { "" } else { ", with ${plain_text.counted(commits.len(), "commit")}: ${plain_text.few_of([commit.subject.clone() for commit in commits])}" }
                 say("Discarded sandbox ${box.id}$lost.")
             }
         }
@@ -134,9 +134,9 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
 }
 
 priv fn upgrade_and_report() needs { Machine } fails { Error, std.sys.IoError } {
-    let path = std.sys.Fs.resolve(own_path()?)?
+    let path = std.sys.Fs.resolve(platform.own_path()?)?
     let origin = install_origin(path)
-    if origin.upgrading() is .Some(command) { say("Running: ${shell_line(command)}") }
+    if origin.upgrading() is .Some(command) { say("Running: ${plain_text.shell_line(command)}") }
     upgrade(path, origin)?
     // The install script says by itself what it did.
     if origin is .File { return }
@@ -147,10 +147,10 @@ priv fn upgrade_and_report() needs { Machine } fails { Error, std.sys.IoError } 
 
 /// The program goes last, so that this can run again when something else goes wrong.
 priv fn uninstall_and_report(home: str, purge: bool) needs { Machine } fails { Error, std.sys.IoError } {
-    let path = std.sys.Fs.resolve(own_path()?)?
+    let path = std.sys.Fs.resolve(platform.own_path()?)?
     let origin = install_origin(path)
     if origin is .Package { fail .NotForAll { path, doing: "Remove" } }
-    let has_data = is_there("$home/.purgatory")
+    let has_data = platform.is_there("$home/.purgatory")
     if has_data && purge {
         let count = list_sandboxes(home)?.len()
         delete_everything(home)?
@@ -165,10 +165,10 @@ priv fn uninstall_and_report(home: str, purge: bool) needs { Machine } fails { E
         if was_there { say("${client.title()} no longer uses Purgatory.") }
     }
     if origin.removing() is .Some(command) {
-        say("Running: ${shell_line(command)}")
+        say("Running: ${plain_text.shell_line(command)}")
         run_in_view(command)?
     } else { std.sys.Fs.remove(path)? }
-    say("Removed Purgatory $VERSION from ${named(path)}.")
+    say("Removed Purgatory $VERSION from ${plain_text.named(path)}.")
     if has_data && !purge { say("Your sandboxes, logs and settings are still in ~/.purgatory. If you don't need them: rm -rf ~/.purgatory") }
 }
 
@@ -214,7 +214,7 @@ priv fn set_up_agents(agents: Vec<McpClient>, server: ServerOptions) -> u8 needs
 /// The agent starts the server somewhere else, so a relative path would lead to another folder there.
 priv fn with_whole_path(server: ServerOptions) -> ServerOptions needs { std.sys.Fs } fails { Error } {
     let .Some(folder) = server.project else { return server.clone() }
-    let whole = real_folder(folder) ?? fail .NotAFolder(folder.clone())
+    let whole = platform.real_folder(folder) ?? fail .NotAFolder(folder.clone())
     ServerOptions { project: .Some(whole), ..server.clone() }
 }
 
@@ -230,7 +230,7 @@ priv fn run_and_report(box: Sandbox, home: str, launch: Launch, mut held: Vec<st
         say_trouble(trouble_of("--auth ssh does nothing, because the project has no remote with SSH.", "See them with 'git remote -v'. To change one: git remote set-url origin git@example.com:me/project.git"), false)
     }
     if launch.ssh.is_some() && std.sys.Env.var("GIT_SSH_COMMAND").is_none() && projects_git_setting(box.original, "core.sshCommand")? is .Some(wanted) {
-        say_trouble(trouble_of("--auth ssh doesn't use the project's own core.sshCommand, because whoever made the project could have set it.", "If you trust it, give it for this one command: GIT_SSH_COMMAND=${shell_word(wanted)} purgatory run --auth ssh ..."), false)
+        say_trouble(trouble_of("--auth ssh doesn't use the project's own core.sshCommand, because whoever made the project could have set it.", "If you trust it, give it for this one command: GIT_SSH_COMMAND=${plain_text.shell_word(wanted)} purgatory run --auth ssh ..."), false)
     }
     let terminal: Option<UserTerminal> = if is_interactive { .Some(UserTerminal {}) } else { .None }
     let outcome = exec_until_stopped(box, home, Launch { terminal, ..launch.clone() }, held)?
@@ -249,8 +249,8 @@ priv fn accept_and_report(box: Sandbox, home: str, only: Vec<str>, merge: bool, 
     let review = accept_sandbox(box, home, reading_of(digest), merge, only)?
     let stays = review.keeps_sandbox(only)
     say_problem(log_event(box, .Accepted { changes: review.changes.len(), stays }))
-    say("Accepted ${counted(review.changes.len(), "change")} into ${named(box.original)}")
-    if !review.left_out.is_empty() { say("Not copied: ${few_of(review.left_out)}") }
+    say("Accepted ${plain_text.counted(review.changes.len(), "change")} into ${plain_text.named(box.original)}")
+    if !review.left_out.is_empty() { say("Not copied: ${plain_text.few_of(review.left_out)}") }
     if stays { say_what_changed((try read_record(box.root)).ok() ?? fail .UnknownSandbox(box.id.clone()), home)? }
     0
 }
@@ -276,9 +276,9 @@ priv fn say_what_changed(box: Sandbox, home: str, hurry: bool = false) needs { M
     if review.changes.is_empty() && review.left_out.is_empty() {
         say("${if review.history.is_empty() { "Nothing" } else { "No files" }} to review. To delete the copy: purgatory discard ${box.id}", hurry)
     } else {
-        say("${counted(review.changes.len(), "change")} to review: purgatory diff ${box.id}, or purgatory ui", hurry)
+        say("${plain_text.counted(review.changes.len(), "change")} to review: purgatory diff ${box.id}, or purgatory ui", hurry)
         say("Then: purgatory accept ${box.id}, or purgatory discard ${box.id}", hurry)
-        if !review.left_out.is_empty() { say("Accept won't copy ${few_of(review.left_out)}", hurry) }
+        if !review.left_out.is_empty() { say("Accept won't copy ${plain_text.few_of(review.left_out)}", hurry) }
     }
     for sentence in about_commits(review, box.id) { say(sentence, hurry) }
 }
@@ -314,15 +314,15 @@ priv fn print_diff(box: Sandbox, home: str, only: Vec<str>, only_list: bool, for
     for change in review.changes {
         let patch = patch_of(box, change)?
         if patch.view_of().starts_with(NOT_IN_PATCH) { missing.push(change.path.clone()) }
-        if to_terminal { std.sys.Stdio.write_out(colored(visible(patch), ink))? } else { std.sys.Stdio.write_out(patch)? }
+        if to_terminal { std.sys.Stdio.write_out(colored(plain_text.visible(patch), ink))? } else { std.sys.Stdio.write_out(patch)? }
     }
     // One may have begun meanwhile.
     if is_running(box) { box.note_shown(whole, review, format is .Digest)? }
-    if !missing.is_empty() && !to_terminal { say("Not in the patch, because it only holds text up to 4 MB: ${few_of(missing)}") }
+    if !missing.is_empty() && !to_terminal { say("Not in the patch, because it only holds text up to 4 MB: ${plain_text.few_of(missing)}") }
 }
 
 /// Tells the user something, beside the output of the command.
-priv fn say(text: str, hurry: bool = false) needs { std.os.Libc, std.sys.Env, std.sys.Stdio } { write_note("${ink_for(2).paint(QUIET, "purgatory:")} ${visible(std.bytes.of_str(text))}", hurry) }
+priv fn say(text: str, hurry: bool = false) needs { std.os.Libc, std.sys.Env, std.sys.Stdio } { write_note("${ink_for(2).paint(QUIET, "purgatory:")} ${plain_text.visible(std.bytes.of_str(text))}", hurry) }
 
 /// In a `hurry`, a note is lost when nobody reads it. Purgatory was told to stop, and must not wait forever to say something.
 priv fn write_note(line: str, hurry: bool) needs { std.os.Libc, std.sys.Stdio } {
@@ -346,7 +346,7 @@ priv fn say_trouble(trouble: Trouble, is_failure: bool, hurry: bool = false) nee
     let ink = ink_for(2)
     let name = ink.paint("$STRONG;${if is_failure { BAD } else { WARNING }}", "purgatory:")
     for (label, text) in [(name, trouble.problem.clone()), (ink.paint("$STRONG;$GOOD", "   fix:"), trouble.fix.clone())] {
-        let shown = std.text.replace(visible(std.bytes.of_str(text)), "\n", "\n        ")
+        let shown = std.text.replace(plain_text.visible(std.bytes.of_str(text)), "\n", "\n        ")
         write_note("$label $shown", hurry)
     }
 }

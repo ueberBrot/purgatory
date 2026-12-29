@@ -129,7 +129,7 @@ priv fn list_logs(home: str, purgatory: str, ids: Vec<str>) needs { std.os.Libc,
             }
             entries = tail.read()?
         }
-        logs.push((began, "${ink.paint(STRONG, shown_path(id))}  ${ink.paint(QUIET, padded(age_of(began, now.ns), 11))}  ${ink.paint(if state == "accepted" { GOOD } else if state == "open" { "" } else { QUIET }, padded(state, 9))}  ${padded(counted(commands, "command"), 11)}  ${shown_path(project)}"))
+        logs.push((began, "${ink.paint(STRONG, plain_text.shown_path(id))}  ${ink.paint(QUIET, plain_text.padded(age_of(began, now.ns), 11))}  ${ink.paint(if state == "accepted" { GOOD } else if state == "open" { "" } else { QUIET }, plain_text.padded(state, 9))}  ${plain_text.padded(plain_text.counted(commands, "command"), 11)}  ${plain_text.shown_path(project)}"))
     }
     logs.sort_by() { a, b => b.0.cmp(a.0) }
     for (_, line) in logs { print_line(line)? }

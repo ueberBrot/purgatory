@@ -73,7 +73,7 @@ priv fn create_sandbox(project: str, home: str, log: LogSettings = LogSettings {
     needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     need_bubblewrap()?
-    let original = real_folder(project) ?? fail .NotAFolder(project.clone())
+    let original = platform.real_folder(project) ?? fail .NotAFolder(project.clone())
     let purgatory = purgatory_folder(home)?
     if lies_in(original, purgatory)? || lies_in(purgatory, original)? { fail .OverlapsSandboxes(original) }
     let secrets = secret_paths(home)
@@ -120,7 +120,7 @@ priv fn copy_project(empty: Sandbox, repository: Option<git.Repo>, purgatory: st
     needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     let box = empty.clone()
-    let_file_times_pass()
+    platform.let_file_times_pass()
     std.sys.Fs.create_dir_mode(box.home(), PRIVATE)?
     // Before the copy: a folder that changes places right now counts as replaced then.
     let inodes = folder_inodes(box.original, purgatory)?
@@ -130,7 +130,7 @@ priv fn copy_project(empty: Sandbox, repository: Option<git.Repo>, purgatory: st
     // The two folders around the copy are its time stamps, on the same clock as the files in it.
     box.copy_began = std.sys.Fs.lstat(box.home())?.changed.ns
     box.copy_ended = std.sys.Fs.lstat(box.temp())?.changed.ns
-    let_file_times_pass()
+    platform.let_file_times_pass()
     let left_out = remove_secrets(box, secrets)?
     box.removed = left_out.clone()
     box.removed.append_move(remove_env_files(box, repository.is_some())?)
@@ -157,7 +157,7 @@ priv fn clone_base(box: Sandbox, inodes: Map<str, u64>) needs { std.sys.Fs, std.
     let apart: Set<str> = Set.new()
     for path in inodes.keys_view() {
         if !path.ends_with("/node_modules/") { continue }
-        for folder in folders_down_to(path[0..path.len() - "/node_modules/".len()].clone()) { apart.insert(folder.clone()) }
+        for folder in platform.folders_down_to(path[0..path.len() - "/node_modules/".len()].clone()) { apart.insert(folder.clone()) }
     }
     let made: Vec<str> = []
     let folders: Vec<str> = [""]
@@ -183,7 +183,7 @@ priv fn clone_base(box: Sandbox, inodes: Map<str, u64>) needs { std.sys.Fs, std.
 /// Git's own folders are left out, as in a review. Fails when a folder is on another file system than `~/.purgatory`: from
 /// there, an accept couldn't put files in place in one step.
 priv fn folder_inodes(root: str, purgatory: str) -> Map<str, u64> needs { std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError } {
-    if mount_between(text_at("/proc/self/mountinfo"), root, purgatory) is .Some(place) { fail .OtherVolume(place) }
+    if mount_between(platform.text_at("/proc/self/mountinfo"), root, purgatory) is .Some(place) { fail .OtherVolume(place) }
     let system = std.sys.Fs.lstat(purgatory)?.dev
     let inodes: Map<str, u64> = Map.new()
     let folders: Vec<str> = [""]
@@ -237,7 +237,7 @@ const PRIVATE: u32 = 0o700
 
 /// Where every sandbox lives, with links resolved.
 priv fn purgatory_folder(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let folder = kernel_path(std.sys.Fs.resolve("$home/.purgatory")?)
+    let folder = platform.kernel_path(std.sys.Fs.resolve("$home/.purgatory")?)
     make_shared_folder(folder)?
     folder
 }
@@ -294,13 +294,13 @@ priv fn remove_secrets(box: Sandbox, secrets: Vec<str>) -> Vec<str> needs { std.
     let removed: Vec<str> = []
     for place in secrets {
         // Without links on the way. The list also has the place that such a path leads to.
-        let folder = std.sys.Fs.resolve(folder_of(place)) ?? continue
+        let folder = std.sys.Fs.resolve(platform.folder_of(place)) ?? continue
         let whole = "$folder/${std.path.file_name(place) ?? continue}"
-        if folder != folder_of(place) || !is_in_reach(whole)? { continue }
+        if folder != platform.folder_of(place) || !is_in_reach(whole)? { continue }
         let path = path_in(whole, box.original)? ?? continue
         let copy = "${box.project()}/$path"
         // The copy has the same folders. This makes sure that nothing outside of it goes.
-        if !std.sys.Fs.exists(copy)? || std.sys.Fs.resolve(folder_of(copy))? != folder_of(copy) { continue }
+        if !std.sys.Fs.exists(copy)? || std.sys.Fs.resolve(platform.folder_of(copy))? != platform.folder_of(copy) { continue }
         if std.sys.Fs.lstat(copy)?.kind is .Dir { std.sys.Fs.remove_tree(copy)? } else { std.sys.Fs.remove(copy)? }
         removed.push(path)
     }

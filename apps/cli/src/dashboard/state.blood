@@ -398,7 +398,7 @@ priv fn Dashboard.tell_news(mut dashboard: Dashboard, intro: str, key: str) {
     let entry = dashboard.at.chosen
     let news = dashboard.entries[entry].news() ?? []
     dashboard.entries[entry].seen = dashboard.entries[entry].review.clone()
-    let what = if news.is_empty() { intro.clone() } else { "Changed since you looked: ${few_of(news, SHORT_NAME)}." }
+    let what = if news.is_empty() { intro.clone() } else { "Changed since you looked: ${plain_text.few_of(news, SHORT_NAME)}." }
     dashboard.note = "$what Press $key again to go on."
 }
 

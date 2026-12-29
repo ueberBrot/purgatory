@@ -216,7 +216,7 @@ priv fn Dashboard.learn_outcome(mut dashboard: Dashboard, wish: Wish, trouble: s
     let stays = (wish is .Accept { review, only, .. } && review.keeps_sandbox(only)) || (wish is .Branch { review, .. } && review.keeps_sandbox([]))
     let (box, title, done) = match wish {
         .Accept { box, review, only } => {
-            let changes = if !only.is_empty() { named(only[0]) } else { counted(review.changes.len(), "change") }
+            let changes = if !only.is_empty() { plain_text.named(only[0]) } else { plain_text.counted(review.changes.len(), "change") }
             (box.clone(), "Not accepted", "Accepted $changes into ${project_path(box.original, dashboard.home)}")
         }
         .Branch { box, .. } => (box.clone(), "Not accepted", "Made the branch ${box.own_branch()} in ${project_path(box.original, dashboard.home)}"),

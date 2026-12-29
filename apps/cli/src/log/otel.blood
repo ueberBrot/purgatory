@@ -5,12 +5,12 @@ pub fn LogEntry.otel_line(entry: LogEntry) -> str {
     let (name, body, is_warning) = match entry.event {
         .Created(project) => ("created", project.clone(), false),
         .FileChanged { path, edited } => ("file_changed", "${if edited { "edited" } else { "wrote" }} $path", false),
-        .Started { command, .. } => ("started", shell_line(command), false),
+        .Started { command, .. } => ("started", plain_text.shell_line(command), false),
         .Output { text, .. } => ("output", text.clone(), false),
         .Blocked(host) => ("blocked", "blocked $host", true),
         .Ssh { call, refused } => ("ssh", if refused { "refused ssh $call" } else { "ssh $call" }, refused),
         .Ended { status, blocked, .. } => ("ended", "exit status $status", status != 0 || !blocked.is_empty()),
-        .Accepted { changes, .. } => ("accepted", "accepted ${counted(changes, "change")}", false),
+        .Accepted { changes, .. } => ("accepted", "accepted ${plain_text.counted(changes, "change")}", false),
         .Discarded => ("discarded", "discarded", false),
     }
     let record = OtelRecord {

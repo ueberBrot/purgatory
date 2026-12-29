@@ -153,7 +153,7 @@ priv fn FileDiff.compare_lines(mut shown: FileDiff, a: [u8], b: [u8], tells_miss
 const NO_NEWLINE: str = "No newline at the end of the file."
 
 priv fn FileDiff.push_gap(mut shown: FileDiff, count: u64) {
-    if count > 0 { shown.lines.push(DiffLine { kind: .Gap, text: counted(count, "unchanged line") }) }
+    if count > 0 { shown.lines.push(DiffLine { kind: .Gap, text: plain_text.counted(count, "unchanged line") }) }
 }
 
 /// Where each line starts, and where the last one ends.
@@ -171,7 +171,7 @@ priv fn lacks_newline(bytes: [u8], starts: Vec<u64>, line: u64) -> bool { bytes[
 priv fn line_text(bytes: [u8], starts: Vec<u64>, line: u64) -> str {
     let end = starts[line + 1]
     if bytes[end - 1] == '\n' { end -= 1 }
-    std.text.replace(visible(bytes[starts[line]..end]), "\t", "    ")
+    std.text.replace(plain_text.visible(bytes[starts[line]..end]), "\t", "    ")
 }
 
 /// How many added lines may stand before the one that replaces a removed line.

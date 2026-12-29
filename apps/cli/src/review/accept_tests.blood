@@ -123,7 +123,7 @@ test "an env file whose folder became something else stops the accept before it 
         assert std.sys.Fs.read_text("$home/work/app/file")? == "original\n" && !std.sys.Fs.exists("$home/work/aaa")?
 
         // On macOS, the volume takes these for one folder.
-        if is_linux() { return }
+        if platform.is_linux() { return }
         let renamed = create_sandbox("$home/work", home)?
         run_script(renamed, home, "mv app App", [])?
         assert review_sandbox(renamed)?.in_the_way == ["app/sub/.env"]
@@ -285,7 +285,7 @@ test "an accept brings nothing that changed after the review" {
 
 test "a file that a command locked arrives, and can be changed again" {
     // Linux lets only an administrator do this.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
@@ -388,13 +388,13 @@ test "a new folder inherits what its parent in the original gives to new folders
         defer temp.close_quiet()
         put_file("$home/work/shared/file", "original\n")?
         // Its group on Linux, and a rule about it on macOS.
-        let rule: Vec<str> = if is_linux() { ["/bin/chmod", "g+s"] } else { ["/bin/chmod", "+a", "everyone deny delete_child,directory_inherit"] }
+        let rule: Vec<str> = if platform.is_linux() { ["/bin/chmod", "g+s"] } else { ["/bin/chmod", "+a", "everyone deny delete_child,directory_inherit"] }
         rule.push("$home/work/shared")
         run_program(rule)?
         let box = create_sandbox("$home/work", home)?
         run_script(box, home, "mkdir -p shared/new/below", [])?
         accept_sandbox(box, home)?
-        let shown = run_program(["/bin/ls", if is_linux() { "-ld" } else { "-led" }, "$home/work/shared/new/below"])?.stdout
-        assert if is_linux() { shown[4..7].contains("s") } else { shown.contains("inherited deny") }
+        let shown = run_program(["/bin/ls", if platform.is_linux() { "-ld" } else { "-led" }, "$home/work/shared/new/below"])?.stdout
+        assert if platform.is_linux() { shown[4..7].contains("s") } else { shown.contains("inherited deny") }
     }
 }

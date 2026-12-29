@@ -62,7 +62,7 @@ pub fn LogEntry.line(entry: LogEntry) -> str {
 /// The value as JSON on one line. A terminal can't mistake anything in it: what `is_hidden` is an escape there, which means
 /// the same to a program.
 priv fn json_line<T: std.Json>(value: T) -> str {
-    with_hidden(std.json.encode(value)) { char, _before => .Some(json_escape(char)) }
+    plain_text.with_hidden(std.json.encode(value)) { char, _before => .Some(json_escape(char)) }
 }
 
 /// Beyond U+FFFF, JSON needs the two halves of UTF-16.

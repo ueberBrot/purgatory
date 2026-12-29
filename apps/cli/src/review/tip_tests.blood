@@ -49,7 +49,7 @@ test "a branch takes what git keeps in another form than the folder" {
             // The program of Git LFS, as far as it matters here.
             shell_in(box.project(), "git config filter.lfs.smudge \"cat > /dev/null; echo 'content of a big file'\"; git config filter.lfs.clean 'cat > /dev/null; git show media:big.bin'; git merge -q --no-edit media 2>&1")?
             shell_in(box.project(), "git rm -q --cached forgotten; echo forgotten > .gitignore; git add .gitignore; git commit -qm forget; echo 2 > a")?
-            assert text_at("${box.project()}/big.bin") == content
+            assert platform.text_at("${box.project()}/big.bin") == content
             assert branch_refusal(box, home, "feat")? == ""
             assert shell_in(work, "git ls-tree -r --name-only feat | tr '\\n' ' '; git show feat:a feat:lines; git show feat:big.bin | head -c 7; git ls-tree feat run link | cut -c 1-6")?
                 == ".gitattributes .gitignore a big.bin lines link run 2\none\ntwo\nversion120000\n100755\n"
@@ -90,7 +90,7 @@ test "a branch deletes nothing that the review shows as there, or doesn't name" 
             let why = branch_refusal(box, home, "feat")?
             assert (why.clone(), why.contains(reason)) == (why.clone(), true)
         }
-        if !is_linux() {
+        if !platform.is_linux() {
             // The folder spells it in another way than git.
             let box = create_sandbox(work, home)?
             shell_in(box.project(), "mv keep Keep; git update-index --force-remove keep; printf 'keep\\nKeep\\n' > .gitignore; git add .gitignore; git commit -qm three; echo 2 > Keep")?

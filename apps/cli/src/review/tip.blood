@@ -38,13 +38,13 @@ pub fn Sandbox.require_patch(box: Sandbox, covered: Set<str>, path: str) fails {
 pub fn Sandbox.refuse_unlike(box: Sandbox, place: str, review: Review, named: Set<str>, ignored: Set<str>, covered: Option<Set<str>>)
     needs { FolderReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError }
 {
-    let first = text_at(box.known_commits()).lines().get_cloned(0) ?? ""
+    let first = platform.text_at(box.known_commits()).lines().get_cloned(0) ?? ""
     let words = box.ask_outside(TIP_CHANGES, [place.clone(), first], "")?.split("\0")
     let copy = Side.of(box.project())
     let compared: Set<str> = Set.new()
     let there = set_of([change.path.clone() for change in review.changes if change.after.is_some() && !is_dir(change.after)])
     let respelled = Respelled {}
-    if !is_linux() {
+    if !platform.is_linux() {
         for i in 0..words.len() / 2 {
             if !(words[2 * i].contains(" $NO_ENTRY ")) && (try std.sys.Fs.lstat(box.in_copy(words[2 * i + 1]))).ok() is .Some(file) { respelled.held.insert(file.inode) }
         }
@@ -76,7 +76,7 @@ priv fn Sandbox.refuse_missing(box: Sandbox, place: str, review: Review, compare
         if compared.contains(change.path) || (!change.replaces.is_empty() && compared.contains(change.replaces)) { continue }
         // Git has no folders.
         if is_dir(change.after) || (change.after.is_none() && is_dir(change.before)) || ignored.contains(change.path) { continue }
-        if !(folders_down_to(folder_of(change.path)).any() { folder => ignored.contains(folder) }) { left.push(change.clone()) }
+        if !(platform.folders_down_to(platform.folder_of(change.path)).any() { folder => ignored.contains(folder) }) { left.push(change.clone()) }
     }
     if left.is_empty() { return }
     let files: Map<str, TipEntry> = Map.new()
@@ -103,7 +103,7 @@ priv fn Sandbox.refuse_missing(box: Sandbox, place: str, review: Review, compare
 /// it as a character of its own.
 priv fn Sandbox.entries_by_file(box: Sandbox, files: Map<str, TipEntry>, paths: Vec<str>) -> Map<u64, TipEntry> needs { std.sys.Fs } {
     let found: Map<u64, TipEntry> = Map.new()
-    if is_linux() || paths.is_empty() { return found }
+    if platform.is_linux() || paths.is_empty() { return found }
     let wanted = set_of([std.text.ascii_lower_str(path) for path in paths])
     let has_accents = paths.any() { path => !std.bytes.is_ascii(std.bytes.of_str(path)) }
     for path in files.keys() {
@@ -117,7 +117,7 @@ priv fn Sandbox.entries_by_file(box: Sandbox, files: Map<str, TipEntry>, paths: 
 /// Whether the folder still has a file that the last commit deletes, and nobody was told. Whoever makes git forget a file, but
 /// keeps it, does so in a commit that names it. But where the review shows what is in the file now, nobody expects that it goes.
 priv fn Sandbox.keeps(box: Sandbox, path: str, now: Option<std.sys.Stat>, respelled: Respelled, named: Set<str>, there: Set<str>) -> bool needs { std.sys.Fs } {
-    let found = if now.is_none() && !is_linux() { (try std.sys.Fs.lstat(box.in_copy(path))).ok() } else { now }
+    let found = if now.is_none() && !platform.is_linux() { (try std.sys.Fs.lstat(box.in_copy(path))).ok() } else { now }
     let .Some(file) = found else { return false }
     if file.kind is .Dir { return false }
     if there.contains(path) { return true }
@@ -143,7 +143,7 @@ priv fn Sandbox.reason_against(box: Sandbox, place: str, path: str, now: Option<
 {
     if box.never_takes(path) || (entry.mode == LINK_ENTRY && leads_to_purgatory(path)) { return "hold a file that Purgatory never copies back," }
     // Git can know a file under another spelling than the volume, which takes both for one.
-    let found = if now.is_none() && !is_linux() { (try std.sys.Fs.lstat(box.in_copy(path))).ok() } else { now }
+    let found = if now.is_none() && !platform.is_linux() { (try std.sys.Fs.lstat(box.in_copy(path))).ok() } else { now }
     let .Some(there) = found else { return "hold a file that isn't in the folder of the sandbox," }
     if box.is_in_commit(place, path, there, entry, before)? { "" } else { "hold something else than the folder of the sandbox at" }
 }
@@ -156,7 +156,7 @@ priv fn Sandbox.is_in_commit(box: Sandbox, place: str, path: str, there: std.sys
     let at = box.in_copy(path)
     let is_long = entry.hash.len() == 64
     if there.kind is .Symlink {
-        let target = seen_target(at, there)? ?? return false
+        let target = platform.seen_target(at, there)? ?? return false
         let hash = GitHash.of(is_long)
         hash.add(std.bytes.of_str("blob ${target.len()}\0$target"))
         return entry.mode == LINK_ENTRY && hash.text() == entry.hash
@@ -193,7 +193,7 @@ priv fn GitHash.text(mut hash: GitHash) -> str { if hash.is_long { std.enc.hex_s
 /// The hash of a file, and how many of its lines end with a carriage return. With a `length`, it is the one of git, which
 /// begins with that. It can leave those carriage returns out.
 priv fn hash_of(path: str, length: Option<u64>, is_long: bool, without_returns: bool = false) -> (str, u64) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let file = open_file(path)?
+    let file = platform.open_file(path)?
     defer std.sys.Fs.close_quiet(move file)
     let hash = GitHash.of(is_long)
     if length is .Some(count) { hash.add(std.bytes.of_str("blob $count\0")) }

@@ -130,7 +130,7 @@ test "a link in a folder with secrets doesn't hide what everybody needs" {
 
 test "the original is recorded under the path that Seatbelt sees" {
     // Elsewhere, a folder has one spelling.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -143,7 +143,7 @@ test "the original is recorded under the path that Seatbelt sees" {
 }
 
 test "a secret is hidden under every spelling of its path" {
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -215,7 +215,7 @@ test "a project on another volume is refused" {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
         std.sys.Fs.make_dir_all("$at/home")?
-        if is_linux() {
+        if platform.is_linux() {
             // This one is in memory.
             let elsewhere = std.r#test.TempDir.new_in("/dev/shm", "purgatory")?
             defer elsewhere.close_quiet()

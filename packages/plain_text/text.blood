@@ -1,8 +1,8 @@
-namespace purgatory
+namespace plain_text
 
 /// Text from a sandbox for a terminal. Without this, a file could hide its own changes with cursor movements, with
 /// letters that run from right to left, or with letters that nobody sees.
-priv fn visible(bytes: [u8]) -> str {
+pub fn visible(bytes: [u8]) -> str {
     with_hidden(std.text.from_utf8_lossy(bytes)) { char, before =>
         // After a symbol, this one only asks for the colored picture.
         if char == '\n' || char == '\t' || (char == 0xFE0F && is_symbol(before)) { return .None }
@@ -12,7 +12,7 @@ priv fn visible(bytes: [u8]) -> str {
 
 /// The text with something else in place of each letter that `is_hidden`, unless `other` leaves that one alone. It also gets
 /// the letter before. Copies plain text in one go, because a log can be long.
-priv fn with_hidden(text: str, other: fn(u32, u32) -> Option<str>) -> str {
+pub fn with_hidden(text: str, other: fn(u32, u32) -> Option<str>) -> str {
     let bytes = std.bytes.of_str(text)
     let plain = end_of_run(bytes, 0, true)
     if plain == bytes.len() { return text.clone() }
@@ -32,7 +32,7 @@ priv fn with_hidden(text: str, other: fn(u32, u32) -> Option<str>) -> str {
 }
 
 /// Where the visible ASCII that begins at `from` ends, or whatever is none.
-priv fn end_of_run(bytes: [u8], from: u64, is_plain: bool) -> u64 {
+pub fn end_of_run(bytes: [u8], from: u64, is_plain: bool) -> u64 {
     let end = from
     while end < bytes.len() && (bytes[end] >= 32 && bytes[end] < 127) == is_plain { end += 1 }
     end
@@ -58,12 +58,12 @@ const HIDDEN: [(u32, u32); 17] = [
 priv fn is_symbol(char: u32) -> bool { (char >= 0x2190 && char <= 0x2BFF) || (char >= 0x1F000 && char <= 0x1FAFF) }
 
 /// A path from a sandbox on one line. Unlike `quoted`, it keeps letters such as ü.
-priv fn shown_path(path: str) -> str {
+pub fn shown_path(path: str) -> str {
     std.text.replace(std.text.replace(visible(std.bytes.of_str(path)), "\n", "<U+000A>"), "\t", "<U+0009>")
 }
 
 /// "a", "a and b", or "a, b and 7 more". A path that is wider than `width` loses its middle.
-priv fn few_of(paths: Vec<str>, width: u64 = std.u64.MAX) -> str {
+pub fn few_of(paths: Vec<str>, width: u64 = std.u64.MAX) -> str {
     let shown = [ui.tokens.fit_with(shown_path(path), width, .Middle, .Unicode) for path in paths.slice(0, std.num.min(paths.len(), 2))]
     if paths.len() == 1 { return shown[0].clone() }
     let last = if paths.len() == 2 { shown[1].clone() } else { "${paths.len() - 2} more" }
@@ -73,12 +73,12 @@ priv fn few_of(paths: Vec<str>, width: u64 = std.u64.MAX) -> str {
 
 /// A path in a message: as it is, with letters such as ü. When something in it is hidden or could be mistaken, as git
 /// writes it.
-priv fn named(path: str) -> str {
+pub fn named(path: str) -> str {
     if shown_path(path) == path && !path.contains("\"") && !path.contains("\\") { path.clone() } else { quoted(path) }
 }
 
 /// A path as git writes it: in quotes with escapes when it holds anything but plain, visible ASCII.
-priv fn quoted(path: str) -> str {
+pub fn quoted(path: str) -> str {
     let escaped = ""
     for i in 0..path.len() {
         let byte = path.byte(i)
@@ -94,9 +94,9 @@ priv fn quoted(path: str) -> str {
 }
 
 /// The command as one could type it into a shell.
-priv fn shell_line(command: Vec<str>) -> str { std.text.join([shell_word(word) for word in command], " ") }
+pub fn shell_line(command: Vec<str>) -> str { std.text.join([shell_word(word) for word in command], " ") }
 
-priv fn shell_word(word: str) -> str {
+pub fn shell_word(word: str) -> str {
     let is_plain = !word.is_empty()
     for i in 0..word.len() {
         let byte = word.byte(i)
@@ -107,14 +107,14 @@ priv fn shell_word(word: str) -> str {
 }
 
 /// "1 file", "2 files"
-priv fn counted(count: u64, thing: str) -> str { if count == 1 { "1 $thing" } else { "$count ${thing}s" } }
+pub fn counted(count: u64, thing: str) -> str { if count == 1 { "1 $thing" } else { "$count ${thing}s" } }
 
-priv fn padded(text: str, width: u64) -> str {
+pub fn padded(text: str, width: u64) -> str {
     "$text${std.text.repeat(" ", width.saturating_sub(text.len()))}"
 }
 
 /// `name=value` in its two parts.
-priv fn split_value(text: str) -> (str, Option<str>) {
+pub fn split_value(text: str) -> (str, Option<str>) {
     let end = text.find("=") ?? return (text.clone(), .None)
     (text[0..end].clone(), .Some(text[end + 1..text.len()].clone()))
 }

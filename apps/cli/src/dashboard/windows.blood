@@ -168,19 +168,19 @@ priv fn draw_wish(mut v: tui.View<Message>, dashboard: Dashboard, wish: Wish, co
             let review = if is_part { whole.only(only) } else { whole.clone() }
             let merges = !review.conflicts.is_empty()
             let title = if is_busy { "Accepting…" } else if merges { "Merge both sides?" } else if is_part { "Accept only this?" } else { "Accept these changes?" }
-            let name = if is_part { ui.tokens.fit_with(named(only[0]), SHORT_NAME, .Middle, .Unicode) } else { "" }
+            let name = if is_part { ui.tokens.fit_with(plain_text.named(only[0]), SHORT_NAME, .Middle, .Unicode) } else { "" }
             let what = if !is_part { tally(review) } else if review.changes.len() == 1 { name } else { "$name, ${tally(review)}," }
             draw_frame(mut v, dashboard, colors, title, colors.accent) { v =>
                 draw_lines(mut v, dashboard, "$what will go into", colors)
                 draw_project(mut v, dashboard, box, colors)
                 if merges {
-                    let theirs = "${few_of(review.conflicts, SHORT_NAME)} changed there since the copy."
+                    let theirs = "${plain_text.few_of(review.conflicts, SHORT_NAME)} changed there since the copy."
                     draw_lines(mut v, dashboard, "$theirs Your changes stay.", colors)
                 }
-                let beside: Vec<str> = if is_part { [change.path.clone() for change in review.changes if change.deletes() && !lies_at_any(change.path, only)] } else { [] }
-                if !beside.is_empty() { draw_lines(mut v, dashboard, "Deleted there to make place: ${few_of(beside, SHORT_NAME)}.", colors) }
+                let beside: Vec<str> = if is_part { [change.path.clone() for change in review.changes if change.deletes() && !platform.lies_at_any(change.path, only)] } else { [] }
+                if !beside.is_empty() { draw_lines(mut v, dashboard, "Deleted there to make place: ${plain_text.few_of(beside, SHORT_NAME)}.", colors) }
                 if !review.left_out.is_empty() {
-                    draw_lines(mut v, dashboard, "Not copied: ${few_of(review.left_out, SHORT_NAME)}.", colors)
+                    draw_lines(mut v, dashboard, "Not copied: ${plain_text.few_of(review.left_out, SHORT_NAME)}.", colors)
                 }
                 let after = if is_part { "The sandbox stays, with its other changes." } else if review.keeps_sandbox(only) {
                     "The sandbox stays, with the commits that accept leaves there."
@@ -193,13 +193,13 @@ priv fn draw_wish(mut v: tui.View<Message>, dashboard: Dashboard, wish: Wish, co
             draw_frame(mut v, dashboard, colors, if is_busy { "Making the branch…" } else { "Accept into a branch?" }, colors.accent) { v =>
                 let parts: Vec<str> = []
                 let commits = review.history.count_taken()
-                if commits > 0 { parts.push(counted(commits, "commit")) }
+                if commits > 0 { parts.push(plain_text.counted(commits, "commit")) }
                 if !review.changes.is_empty() { parts.push(tally(review)) }
                 draw_lines(mut v, dashboard, "${std.text.join(parts, " with ")} will go into a branch of", colors)
                 draw_project(mut v, dashboard, box, colors)
                 if dashboard.place_of(box.id) is .Some(i) && !dashboard.entries[i].about_hidden.is_empty() { draw_lines(mut v, dashboard, dashboard.entries[i].about_hidden, colors) }
                 draw_lines(mut v, dashboard, "The branch is ${box.own_branch()}. Your files stay as they are.", colors)
-                if !review.left_out.is_empty() { draw_lines(mut v, dashboard, "Not copied: ${few_of(review.left_out, SHORT_NAME)}.", colors) }
+                if !review.left_out.is_empty() { draw_lines(mut v, dashboard, "Not copied: ${plain_text.few_of(review.left_out, SHORT_NAME)}.", colors) }
                 let after = if review.keeps_sandbox([]) { "The sandbox stays, with the commits of its other branches." } else { "The sandbox is deleted afterwards." }
                 if dashboard.rows >= SPACED_ROWS { v.text(after, written(colors.theme.quiet)) }
                 if !is_busy { draw_answers(mut v, dashboard, "y/enter", "accept", colors) }
@@ -228,9 +228,9 @@ priv fn loss_of(dashboard: Dashboard, box: Sandbox) -> str {
     if dashboard.place_of(box.id) is .Some(i) && dashboard.entries[i].review is .Some(review) {
         let parts: Vec<str> = []
         if !review.changes.is_empty() { parts.push(tally(review)) }
-        if !review.history.commits.is_empty() { parts.push(counted(review.history.commits.len(), "commit")) }
+        if !review.history.commits.is_empty() { parts.push(plain_text.counted(review.history.commits.len(), "commit")) }
         // No accept brings these, so this is the last time that anybody sees them.
-        let left_out = if review.left_out.is_empty() { "" } else { few_of(review.left_out, SHORT_NAME) }
+        let left_out = if review.left_out.is_empty() { "" } else { plain_text.few_of(review.left_out, SHORT_NAME) }
         let unread = if review.history.is_unknown { " So may commits, because the git history can't be read." } else { "" }
         if !parts.is_empty() {
             let also = if left_out.is_empty() { "" } else { ", and so will $left_out" }

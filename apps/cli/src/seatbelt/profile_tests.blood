@@ -26,7 +26,7 @@ const USE_FOLDERS: str = """
 
 test "every folder stays under its own rules, whatever its name contains" (seed: u64) {
     // Seatbelt gets rules as text, and bubblewrap as whole arguments.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { std.sys.Host } {
         let rng = std.rand.seeded(seed)
         let (temp, outside) = temp_folder()?
@@ -68,7 +68,7 @@ const LOOK_UP_KEYCHAIN: str = """
 
 test "the data protection Keychain is out of reach" {
     // Only macOS has it.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { std.sys.Host } {
         let look_up: Vec<str> = ["/usr/bin/osascript", "-l", "JavaScript", "-e", LOOK_UP_KEYCHAIN]
         assert run_program(look_up)?.stdout == "0\n"

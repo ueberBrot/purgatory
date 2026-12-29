@@ -51,7 +51,7 @@ pub fn Review.shown_paths(review: Review) -> Set<str> {
 
 /// On macOS, git stores an accent as a part of its letter, and the folder can have it as a character of its own. Both name one file.
 priv fn Review.names_respelled(review: Review, box: Sandbox) -> Vec<str> needs { std.sys.Fs } {
-    if is_linux() { return [] }
+    if platform.is_linux() { return [] }
     let known: Set<u64> = Set.new()
     for change in review.changes { if !std.bytes.is_ascii(std.bytes.of_str(change.path)) && change.after is .Some(after) { known.insert(after.inode) } }
     if known.is_empty() { return [] }
@@ -99,7 +99,7 @@ priv fn about_commits(review: Review, id: str) -> Vec<str> {
     let history = review.history
     let (taken, left, hidden) = (history.taken(), history.left_behind(), review.hidden_files())
     if !taken.is_empty() {
-        sentences.push("Accept brings the changes of ${counted(taken.len(), "commit")}. To bring the ${if taken.len() == 1 { "commit itself" } else { "commits themselves" }}: purgatory accept $id --branch NAME")
+        sentences.push("Accept brings the changes of ${plain_text.counted(taken.len(), "commit")}. To bring the ${if taken.len() == 1 { "commit itself" } else { "commits themselves" }}: purgatory accept $id --branch NAME")
     }
     if !hidden.is_empty() { sentences.push("${about_hidden(hidden)} To see them: purgatory diff $id") }
     if !left.is_empty() { sentences.push(about_left(left, id)) }
@@ -110,13 +110,13 @@ priv fn about_commits(review: Review, id: str) -> Vec<str> {
 }
 
 priv fn about_hidden(hidden: Vec<str>, width: u64 = std.u64.MAX) -> str {
-    "The commits also hold ${few_of(hidden, width)}, which the changes don't show, but a branch would get."
+    "The commits also hold ${plain_text.few_of(hidden, width)}, which the changes don't show, but a branch would get."
 }
 
 priv fn about_left(left: Vec<Commit>, id: str) -> str {
     let places = places_of(left)
-    let next = if places[0].starts_with("stash@") { "stash pop" } else { "merge ${shell_word(places[0])}" }
-    "Accept leaves ${counted(left.len(), "commit")} in the sandbox: ${few_of(places)}. To bring the changes too: purgatory exec $id git $next"
+    let next = if places[0].starts_with("stash@") { "stash pop" } else { "merge ${plain_text.shell_word(places[0])}" }
+    "Accept leaves ${plain_text.counted(left.len(), "commit")} in the sandbox: ${plain_text.few_of(places)}. To bring the changes too: purgatory exec $id git $next"
 }
 
 /// Every commit that the project had when it was copied, or that an accept took since then: the tips of its branches and
@@ -180,7 +180,7 @@ const LONGEST_GIT_TEXT: u64 = 67_108_864
 
 /// What a file of the repository holds, and nothing when there is none. None for one that is too long.
 priv fn short_text(repository: str, name: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
-    let file = (try open_file("$repository/$name")).ok() ?? return .Some("")
+    let file = (try platform.open_file("$repository/$name")).ok() ?? return .Some("")
     defer std.sys.Fs.close_quiet(move file)
     .Some(std.text.from_utf8_lossy((try std.sys.Fs.read_regular_bounded_fd(file, LONGEST_GIT_TEXT)).ok()?))
 }
@@ -191,7 +191,7 @@ priv fn is_commit_name(word: str) -> bool { (word.len() == 40 || word.len() == 6
 /// Counts these commits as known from now on, because an accept brought them, or their changes. See `ONLY_FILES`.
 pub fn Sandbox.know_commits(box: Sandbox, commits: Vec<Commit>, mark: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if commits.is_empty() { return }
-    let known = text_at(box.known_commits())
+    let known = platform.text_at(box.known_commits())
     for commit in commits { known.push("$mark${commit.hash}\n") }
     std.sys.Fs.write_atomic(box.known_commits(), known)?
     box.forget_shown([], commits)?
@@ -229,7 +229,7 @@ const MOST_COMMITS: u64 = 20_000
 priv fn history_of(box: Sandbox, home: str) -> History needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
     if !box.has_touched_history()? { return History {} }
     if !std.sys.Fs.exists(box.known_commits())? { return History { is_unknown: true } }
-    let known = text_at(box.known_commits()).replace(ONLY_FILES, "")
+    let known = platform.text_at(box.known_commits()).replace(ONLY_FILES, "")
     let without_known = std.text.join(["^$name\n" for name in known.lines()], "")
     let printed = ask_git(box, home, NEW_COMMITS, without_known)? ?? return History { is_unknown: true }
     let old = set_of(known.lines())

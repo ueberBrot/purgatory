@@ -84,7 +84,7 @@ test "a command reaches the hosts that it may reach, and nothing else" {
 
 test "other programs of this computer can't use the proxy of a command" {
     // Elsewhere, they can't reach it.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -226,7 +226,7 @@ test "a command answers on the port that it may listen on, and on no other" {
         scope {
             let asking = fork { (try run_program(["/bin/sh", "-c", ask.clone(), "sh", "$open", "$closed", box.project()])).ok() }
             let ran: Option<Outcome> = try exec_in_sandbox(box, "$at/home", Launch { command, allow, listen: [open, taken, PROXY_PORT] })
-            let blocked: Vec<Refusal> = if is_linux() { [.PortTaken(taken)] } else { [] }
+            let blocked: Vec<Refusal> = if platform.is_linux() { [.PortTaken(taken)] } else { [] }
             assert ran == .Some(Outcome { status: 0, blocked })
             let answers = std.tasks.Task.join_ok(move asking).map({ move output => output.stdout })
             assert answers == .Some("from $open\nfree\n")
@@ -236,7 +236,7 @@ test "a command answers on the port that it may listen on, and on no other" {
 
 test "a port is free again when its server is gone, even with more clients than Purgatory serves at once" {
     // Elsewhere, the command itself has the port.
-    if !is_linux() { return }
+    if !platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -282,7 +282,7 @@ test "tests that start a server on any free port need all local ports" {
         let some: Vec<NetworkRule> = [.LocalPort(3000)]
         let all: Vec<NetworkRule> = [.LocalPorts]
         // On Linux, a command's own ports are nobody else's.
-        for (allow, outcome) in [(some, if is_linux() { "connected" } else { "refused" }), (all, "connected")] {
+        for (allow, outcome) in [(some, if platform.is_linux() { "connected" } else { "refused" }), (all, "connected")] {
             exec_in_sandbox(box, "$at/home", Launch { command: command.clone(), allow: allow.clone() })?
             assert std.sys.Fs.read_text("${box.home()}/output")? == outcome
         }

@@ -4,7 +4,7 @@ namespace purgatory
 priv fn summary(box: Sandbox, review: Review, ink: Ink = Ink {}) -> str {
     let has_files = !(review.changes.is_empty() && review.conflicts.is_empty() && review.in_the_way.is_empty() && review.left_out.is_empty())
     let text = if has_files { "${ink.paint(STRONG, "Changes in sandbox ${box.id}:")}\n" } else { "No ${if review.history.is_empty() { "changes" } else { "changed files" }} in sandbox ${box.id}.\n" }
-    for change in review.changes { text.push("  ${ink.paint(change.ansi_color(), change.letter())} ${named(change.path)}${ink.paint(QUIET, detail(change))}\n") }
+    for change in review.changes { text.push("  ${ink.paint(change.ansi_color(), change.letter())} ${plain_text.named(change.path)}${ink.paint(QUIET, detail(change))}\n") }
     push_paths(mut text, ink, "Never copied back:", review.left_out)
     push_paths(mut text, ink, "Changed on both sides in ways that don't fit together, so accept will refuse:", review.clashes)
     push_paths(mut text, ink, "Changed in the original since the copy, so accept needs --merge:", review.needs_merge())
@@ -30,8 +30,8 @@ priv fn push_commits(mut text: str, ink: Ink, title: str, commits: Vec<Commit>, 
             continue
         }
         let Commit { hash, place, subject, .. } = commits[i]
-        text.push("  ${ink.paint(QUIET, hash[0..std.num.min(hash.len(), 9)].clone())} ${if place.is_empty() { "" } else { "${shown_path(place)}: " }}${shown_path(subject)}\n")
-        if !hidden.is_empty() { text.push("    also holds ${std.text.join([named(path) for path in hidden], ", ")}, which the changes above don't show\n") }
+        text.push("  ${ink.paint(QUIET, hash[0..std.num.min(hash.len(), 9)].clone())} ${if place.is_empty() { "" } else { "${plain_text.shown_path(place)}: " }}${plain_text.shown_path(subject)}\n")
+        if !hidden.is_empty() { text.push("    also holds ${std.text.join([plain_text.named(path) for path in hidden], ", ")}, which the changes above don't show\n") }
     }
     if more > 0 { text.push("  and $more more\n") }
 }
@@ -102,7 +102,7 @@ priv fn review_report(box: Sandbox, review: Review, with_patches: bool, was_runn
             if bytes.view_of().starts_with(NOT_IN_PATCH) || bytes.len() > room || patch.len() > room {
                 report.not_shown = .Some(true)
                 let target = box.new_target(change)?
-                if !target.is_empty() { report.note = "${report.note}, to ${named(target)}" }
+                if !target.is_empty() { report.note = "${report.note}, to ${plain_text.named(target)}" }
             } else {
                 room -= patch.len()
                 report.patch = patch
@@ -130,7 +130,7 @@ priv fn Change.kind(change: Change) -> str {
 priv fn push_paths(mut text: str, ink: Ink, title: str, paths: Vec<str>) {
     if paths.is_empty() { return }
     text.push("${ink.paint(WARNING, title)}\n")
-    for path in paths { text.push("  ${named(path)}\n") }
+    for path in paths { text.push("  ${plain_text.named(path)}\n") }
 }
 
 priv fn detail(change: Change) -> str {

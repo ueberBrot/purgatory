@@ -82,7 +82,7 @@ pub fn Sandbox.prepare(box: Sandbox, review: Review, merged: Merge, mut prepared
             set_mode(place, file.mode)?
             file.inode == after.inode && is_still(copy, after)?
         } else if after.kind is .Symlink {
-            let target = seen_target(copy, after)?
+            let target = platform.seen_target(copy, after)?
             if target is .Some(to) { std.sys.Fs.symlink(to, place)? }
             target.is_some()
         } else { clone_reviewed(copy, place, after)? }
@@ -195,7 +195,7 @@ pub fn Sandbox.copy_mode(box: Sandbox, change: Change) needs { std.sys.Fs } fail
 
 /// Whether `path` is a folder in `root`, and so is everything above it.
 priv fn has_folder(root: str, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let at = without_links(root)
+    let at = platform.without_links(root)
     for name in path.split("/") {
         at.push("/$name")
         if !std.sys.Fs.exists(at)? || !(std.sys.Fs.lstat(at)?.kind is .Dir) { return false }

@@ -2,7 +2,7 @@ namespace purgatory
 
 test "a process of the run is found by its number, also when another one had that before" {
     // Elsewhere, bubblewrap ends all of them.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -30,7 +30,7 @@ test "a process of the run is found by its number, also when another one had tha
 }
 
 test "what outlived its command is ended later, and then nothing tells of it any more" {
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()

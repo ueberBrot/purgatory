@@ -50,7 +50,7 @@ priv fn make_gates() -> Gates needs { std.sys.Env, std.sys.Fs, std.sys.Random, s
     let folder = "/tmp/purgatory-${random_id()?}"
     std.sys.Fs.create_dir_mode(folder, PRIVATE)?
     // The program that runs Purgatory's tests isn't Purgatory.
-    let purgatory = if std.sys.Env.var(TESTED_PROGRAM) is .Some(path) { path } else { own_path()? }
+    let purgatory = if std.sys.Env.var(TESTED_PROGRAM) is .Some(path) { path } else { platform.own_path()? }
     Gates { folder, purgatory }
 }
 
@@ -74,7 +74,7 @@ const TAKE_ERRORS_BACK: str = "exec 2>&3 3>&-; exec \"$$@\""
 /// Why bubblewrap couldn't make the sandbox. None when it stands.
 pub fn Gates.problem(gates: Gates, started: std.os.Fd) -> Option<str> needs { std.sys.Fs, std.sys.Net } {
     if has_client(started) { return .None }
-    let said = text_at(gates.complaints()).trim().clone()
+    let said = platform.text_at(gates.complaints()).trim().clone()
     if said.is_empty() { .None } else { .Some(said) }
 }
 

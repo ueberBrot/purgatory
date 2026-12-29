@@ -117,8 +117,8 @@ test "a command gets the sandbox's folders and three host variables" {
         let entries = command_environment(Sandbox { id: "box", root: "/box", original: "/work" }, [], ProxyAddress { port: 8080 })
         let own = [entry.clone() for entry in entries if !entry.contains("8080") && !entry.starts_with("SSL_CERT_FILE=")]
         own.sort()
-        assert entries.len() - own.len() == if is_linux() { 4 } else { 5 }
-        assert is_linux() || entries.contains("SSL_CERT_FILE=/etc/ssl/cert.pem")
+        assert entries.len() - own.len() == if platform.is_linux() { 4 } else { 5 }
+        assert platform.is_linux() || entries.contains("SSL_CERT_FILE=/etc/ssl/cert.pem")
         assert own == [
             "CLAUDE_CODE_TMPDIR=/box/tmp",
             "GIT_CONFIG_COUNT=2",
@@ -169,19 +169,19 @@ test "Claude Code only calls the hosts that it needs, unless the whole internet 
 }
 
 test "the variables of a command don't stay on the disk" {
-    if !is_linux() { return }
+    if !platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
         let box = put_sandbox(home, ["file"])?
         let look = "for i in $$(seq 200); do [ -e $GATES/environment ] || { echo \"$$TOKEN\" > seen; exit; }; sleep 0.05; done"
         assert exec_in_sandbox(box, home, Launch { command: ["/bin/sh", "-c", look], env: ["TOKEN=x"] })?.status == 0
-        assert text_at("${box.project()}/seen") == "x\n"
+        assert platform.text_at("${box.project()}/seen") == "x\n"
     }
 }
 
 test "a command finds Apple's git without the detour, but after the user's own" {
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { std.sys.MemFs } {
         assert with_apple_git("/opt/bin:/usr/bin:/bin") == "/opt/bin:/usr/bin:/bin"
         let (chosen, small) = ("/var/db/xcode_select_link/usr/libexec/git-core", "/Library/Developer/CommandLineTools/usr/libexec/git-core")
@@ -198,14 +198,14 @@ test "a command finds Apple's git without the detour, but after the user's own" 
 }
 
 test "Apple's git doesn't complain in a sandbox" {
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
         let box = put_sandbox(home, ["file"])?
         let script = "PATH=\"$$1\"; git --version > said 2>&1"
         exec_in_sandbox(box, home, Launch { command: ["/bin/sh", "-c", script, "sh", with_apple_git("/usr/bin:/bin")] })?
-        let said = text_at("${box.project()}/said")
+        let said = platform.text_at("${box.project()}/said")
         assert said.starts_with("git version") && !said.contains("cache")
     }
 }
@@ -280,7 +280,7 @@ test "what a command asks for in its environment doesn't change the programs tha
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
         let box = put_sandbox(at, ["sub/file"])?
-        if !is_linux() {
+        if !platform.is_linux() {
             // macOS itself keeps such variables from its own programs, unless its System Integrity Protection is off.
             let library = "DYLD_INSERT_LIBRARIES=./sub/file"
             let launch = Launch { command: ["/bin/echo", "said"], env: [library.clone(), "A=b"] }
@@ -306,7 +306,7 @@ test "what a command asks for in its environment doesn't change the programs tha
 
 test "a script of Purgatory can't use the user's terminal" {
     // On macOS, the profile keeps it away.
-    if !is_linux() { return }
+    if !platform.is_linux() { return }
     provide { Machine } {
         // The sixth word is the session, which has the number of its first process.
         let ask = std.sys.Command { args: ["-c", "echo $$$$; cut -d ' ' -f 6 /proc/$$$$/stat"], ..std.sys.command("/bin/sh") }
@@ -334,7 +334,7 @@ test "a script of Purgatory starts again only when it never began" {
 const NO_PROCESS: i32 = 1_000_000
 
 test "a process that starts a sandbox of its own is no part of another run" {
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (seen, others): (u64, u64) = (0, 0)
         scope {

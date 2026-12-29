@@ -3,7 +3,7 @@ namespace purgatory
 /// Clones a file, or a folder with everything in it, to a place where nothing is yet. On macOS, one call for a whole tree
 /// is about ten times as fast as a call per file.
 priv fn clone_entry(from: str, to: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Error, std.sys.IoError } {
-    if is_linux() { return copy_entry(from, to)? }
+    if platform.is_linux() { return copy_entry(from, to)? }
     let fd = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     clone_open(fd, from, to)?
@@ -18,9 +18,9 @@ priv fn clone_open(source: std.os.Fd, from: str, to: str) needs { std.os.Libc } 
 /// from one open file, since a process that outlived its run could swap the names. A command can lock its files on macOS,
 /// and nobody could move or replace a clone that is locked, too.
 priv fn clone_reviewed(from: str, to: str, seen: std.sys.Stat) -> bool needs { FolderReading, std.sys.Fs, std.os.Libc } fails { Error, std.sys.IoError } {
-    let source = open_file(from)?
+    let source = platform.open_file(from)?
     defer std.sys.Fs.close_quiet(move source)
-    if is_linux() { copy_open(source, from, to, seen)? } else {
+    if platform.is_linux() { copy_open(source, from, to, seen)? } else {
         clone_open(source, from, to)?
         unlock_file(to)?
     }
