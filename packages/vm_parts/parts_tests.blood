@@ -1,0 +1,147 @@
+namespace vm_parts
+
+/// A part like the library, in an archive that has this in its first file.
+priv fn made_part(at: str, content: str) -> Part needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$at/source/thing/lib")?
+    std.sys.write_text("$at/source/thing/lib/a.1.dylib", content)?
+    std.sys.write_text("$at/source/thing/LICENSE", "free")?
+    let packed = std.sys.Process.run_status(std.sys.Command { args: ["-c", "-z", "-f", "$at/part.tgz", "-C", "$at/source", "thing"], ..std.sys.command("/usr/bin/tar") })?
+    assert packed.status == .Code(0)
+    let bytes = std.sys.Fs.read("$at/part.tgz")?
+    Part {
+        kind: .Library, name: "thing", version: "1", from: "a test", license: "none", url: "file://$at/part.tgz", bytes: bytes.len(), installed_bytes: 1000,
+        sum: std.enc.hex_str(std.crypto.sha256(bytes)), unpacking: .Files([("thing/lib/a.1.dylib", LIBRARY_FILE), ("thing/LICENSE", "LICENSE")]), unpacked_length: content.len(),
+    }
+}
+
+test "a part arrives whole, once, and leaves nothing beside it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let at = temp.path()
+        let part = made_part(at, "the library")?
+        let stages: Vec<Stage> = []
+        fetch_parts([part.clone()], "$at/vm", { progress =>
+            if !stages.contains(progress.stage) { stages.push(progress.stage) }
+            true
+        })?
+        assert stages == [Stage.Downloading, Stage.Checking, Stage.Unpacking]
+        assert part.is_there("$at/vm") && std.sys.Fs.read_text("$at/vm/thing-1/$LIBRARY_FILE")? == "the library"
+        assert [entry.name.clone() for entry in std.sys.Fs.list("$at/vm/downloads")?] == ["lock"]
+        let names = [entry.name.clone() for entry in std.sys.Fs.list("$at/vm/thing-1")?]
+        assert names.len() == 2 && names.contains("LICENSE")
+        // Without its source, it could not come again.
+        std.sys.Fs.remove("$at/part.tgz")?
+        fetch_parts([part], "$at/vm", { _progress => true })?
+    }
+}
+
+test "a download goes on where it stopped, and only the right file counts" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let at = temp.path()
+        let part = made_part(at, "the library")?
+        let half = "$at/vm/downloads/${part.sum[0..16]}"
+        std.sys.Fs.make_dir_all("$at/vm/downloads")?
+        let bytes = std.sys.Fs.read("$at/part.tgz")?
+        std.sys.Fs.write(half, bytes[0..20].to_vec())?
+        let least = part.bytes
+        fetch_parts([part.clone()], "$at/vm", { progress =>
+            if progress.stage == .Downloading { least = std.num.min(least, progress.done) }
+            true
+        })?
+        assert least >= 20 && part.is_there("$at/vm")
+
+        // What came before can be damaged, or the server can have something else.
+        std.sys.Fs.remove_tree("$at/vm/thing-1")?
+        std.sys.write_text(half, "something else, but")?
+        assert problem_of(part, "$at/vm", true)? is .Some(.WrongSum { .. })
+        assert !part.is_there("$at/vm") && !platform.is_there(half) && !platform.is_there("$half.new")
+        fetch_parts([part.clone()], "$at/vm", { _progress => true })?
+        assert part.is_there("$at/vm")
+    }
+}
+
+/// Why the part didn't come.
+priv fn problem_of(part: Part, folder: str, goes_on: bool) -> Option<Problem> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    try { fetch_parts([part.clone()], folder, { _progress => goes_on })?; .None } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        problem => .Some(problem),
+    }
+}
+
+test "whatever goes wrong is named, and leaves no half of a part" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let at = temp.path()
+        let part = made_part(at, "the library")?
+        assert problem_of(part, "$at/vm", false)? == .Some(.Cancelled)
+        assert problem_of(Part { sum: "0".repeat(64), ..part.clone() }, "$at/vm", true)? is .Some(.WrongSum { .. })
+        assert problem_of(Part { url: "file://$at/none.tgz", bytes: part.bytes + 1, ..part.clone() }, "$at/vm", true)? is .Some(.NotDownloaded { reason, .. }) && reason.contains("curl")
+        assert problem_of(Part { url: "http://127.0.0.1:1/", bytes: part.bytes + 1, ..part.clone() }, "$at/vm", true)? is .Some(.NotDownloaded { reason, .. }) && reason.contains("rotocol")
+        assert problem_of(Part { installed_bytes: 1_000_000_000_000_000_000, ..part.clone() }, "$at/vm", true)? is .Some(.NoRoom { .. })
+        assert problem_of(Part { unpacking: .Files([("thing/none", "none")]), ..part.clone() }, "$at/vm", true)? is .Some(.NotUnpacked { .. })
+        assert !part.is_there("$at/vm")
+
+        // Another Purgatory gets parts right now, and this one is told to stop.
+        let lock = std.sys.Fs.open("$at/vm/downloads/lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move lock)
+        std.sys.Fs.lock(lock, .Exclusive)?
+        assert problem_of(part, "$at/vm", false)? == .Some(.Cancelled)
+        std.sys.Fs.lock(lock, .Unlock)?
+        assert problem_of(part, "$at/vm", true)?.is_none() && part.is_there("$at/vm")
+    }
+}
+
+test "a whole archive stays beside its files, and a server gives the key for it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let at = temp.path()
+        std.sys.write_text("$at/key.json", "{\"token\": \"abc\", \"expires_in\": 300}")?
+        let part = Part { unpacking: .Whole, key: .From("file://$at/key.json"), ..made_part(at, "the library")? }
+        assert key_for(part) == .Some("abc") && key_for(Part { key: .From("file://$at/none"), ..part.clone() }).is_none()
+        fetch_parts([part.clone()], "$at/vm", { _progress => true })?
+        assert std.sys.Fs.read_text("$at/vm/thing-1/$ROOT_FOLDER/thing/lib/a.1.dylib")? == "the library"
+        assert length_of("$at/vm/thing-1/$ROOT_ARCHIVE") == part.bytes
+        assert [entry.name.clone() for entry in std.sys.Fs.list("$at/vm/downloads")?] == ["lock"]
+    }
+}
+
+test "a plan uses what is there, prefers Homebrew, and stands for exactly what it says" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let at = temp.path()
+        let parts: Vec<Part> = [library(), kernel(), system()]
+        let (vm, brew) = ("$at/vm", "$at/brew")
+        let bare = plan_of(parts, vm, brew, false)
+        assert bare.library == .Download && bare.downloads == parts && !bare.is_ready()
+        assert bare.bytes() == 46_806_514 && bare.room() > 200_000_000
+
+        std.sys.Fs.make_dir_all("$brew/bin")?
+        std.sys.write_text("$brew/bin/brew", "")?
+        let with_brew = plan_of(parts, vm, brew, false)
+        assert with_brew.library == .Homebrew { command: ["$brew/bin/brew", "install", "libkrun"] } && with_brew.downloads == parts.slice(1, 3)
+        assert plan_of(parts, vm, brew, true) == bare
+        assert with_brew.digest() != bare.digest() && bare.digest() == plan_of(parts, vm, brew, true).digest()
+
+        // Version 1 has other names, so it doesn't count.
+        std.sys.Fs.make_dir_all("$brew/opt/libkrun/lib")?
+        std.sys.write_text("$brew/opt/libkrun/lib/libkrun.1.dylib", "")?
+        assert plan_of(parts, vm, brew, false) == with_brew
+        for name in ["libkrun.2.dylib", "libkrun_init.0.dylib"] { std.sys.write_text("$brew/opt/libkrun/lib/$name", "")? }
+        for part in parts { if part.kind != .Library { std.sys.Fs.make_dir_all(part.place(vm))? } }
+        let ready = plan_of(parts, vm, brew, false)
+        assert ready.is_ready() && ready.library == .There { folder: "$brew/opt/libkrun/lib" }
+        std.sys.Fs.remove_tree(brew)?
+        std.sys.Fs.make_dir_all(library().place(vm))?
+        assert plan_of(parts, vm, brew, false).library == .There { folder: library().place(vm) }
+    }
+}
+
+test "a size is short, and never nothing" {
+    for (bytes, text) in [(1u64, "1 KB"), (2_602_755, "3 MB"), (215_169_452, "215 MB"), (1_251_704_832, "1.2 GB")] { assert size_text(bytes) == text }
+}

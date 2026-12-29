@@ -1,5 +1,5 @@
 Workspace {
-    members: ["apps/cli", "packages/gateway", "packages/plain_text", "packages/platform"]
+    members: ["apps/cli", "packages/gateway", "packages/plain_text", "packages/platform", "packages/vm_parts"]
     toolchain: "0.0.26"
     grants: [
         Grant { via: ["git", "walk"], caps: [.Env, .Fs], allow_ffi: true }
