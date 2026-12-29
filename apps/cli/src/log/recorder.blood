@@ -69,7 +69,7 @@ pub fn Recorder.keep_up(mut recorder: Recorder) needs { std.sys.Clock, std.sys.F
     if cut < recorder.waiting.len() { recorder.log_waiting(cut) }
 }
 
-pub fn Recorder.end(mut recorder: Recorder, status: u8, blocked: Vec<Refusal>) needs { std.sys.Clock, std.sys.Fs } {
+pub fn Recorder.end(mut recorder: Recorder, status: u8, blocked: Vec<gateway.Refusal>) needs { std.sys.Clock, std.sys.Fs } {
     for _ in 0..2 {
         recorder.change_stream()
         recorder.log_waiting(0)

@@ -12,7 +12,7 @@ pub struct Launch {
     /// Extra variables: `NAME=VALUE`, or `NAME` for the value that Purgatory itself has.
     pub env: Vec<str> = []
     /// The proxy refuses every other host, and says so.
-    pub allow: Vec<NetworkRule> = []
+    pub allow: Vec<gateway.NetworkRule> = []
     /// The local ports that it may listen on.
     pub listen: Vec<u16> = []
     /// See `SandboxRules`.
@@ -34,7 +34,7 @@ pub struct Outcome {
     /// The exit status: 128 plus the number when a signal ended the command or Purgatory.
     pub status: u8
     /// What it couldn't reach, because nothing allowed it.
-    pub blocked: Vec<Refusal> = []
+    pub blocked: Vec<gateway.Refusal> = []
     /// Why the log of the sandbox lacks something.
     pub log_problem: Option<Error> = .None
     /// Whether a signal told Purgatory to stop, so that nobody may read any more what it says.
@@ -52,7 +52,7 @@ const ABOUT_LEFTOVERS: str = "A process of a command kept starting new ones, so 
 priv fn exec_until_stopped(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>) -> Outcome
     needs { Machine } fails { Error, std.sys.IoError }
 {
-    let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
+    let blocked = std.sync.Mutex.new<Vec<gateway.Refusal>>([])
     let begun: Option<Recorder> = .None
     let failure = PURGATORY_FAILED
     // The log names the end only when nothing holds the sandbox any more, because who follows it can accept at once. It
@@ -88,7 +88,7 @@ priv fn exec_until_stopped(box: Sandbox, home: str, launch: Launch, held: Vec<st
 }
 
 /// Runs the command and answers its exit status. `begun` gets the recorder once the log names the command.
-priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>, blocked: std.sync.Mutex<Vec<Refusal>>, mut begun: Option<Recorder>) -> u8
+priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, mut begun: Option<Recorder>) -> u8
     needs { Machine } fails { Error, std.sys.IoError }
 {
     // Purgatory may have been killed before it could do this.
@@ -102,16 +102,16 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     // On macOS, the command reaches the host's ports by itself.
     let (connect, listen) = if platform.is_linux() { launch.ports() } else { (Vec.new<u16>(), Vec.new<u16>()) }
     let inner_port = proxy_port_beside(connect, listen)
-    let proxy = listen_at(if gates is .Some(own) { .Socket(own.outward(inner_port)) } else { .Port(0) })?
+    let proxy = gateway.listen_at(if gates is .Some(own) { .Socket(own.outward(inner_port)) } else { .Port(0) })?
     defer std.sys.Net.close_quiet(move proxy)
-    let address = if gates.is_some() { ProxyAddress { port: inner_port } } else { ProxyAddress { port: std.sys.Net.local_port(proxy)?, key: new_proxy_key()? } }
+    let address = if gates.is_some() { gateway.ProxyAddress { port: inner_port } } else { gateway.ProxyAddress { port: std.sys.Net.local_port(proxy)?, key: gateway.new_proxy_key()? } }
     let listeners = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with(move listeners) { move listener => std.sys.Net.close_quiet(move listener) }
     if gates is .Some(own) { own.open(connect, listen, mut listeners)? }
     let door: Option<SshDoor> = if launch.ssh.is_some() { .Some(SshDoor { remotes: box.spelled_remotes()?, ..make_ssh_door(gates)? }) } else { .None }
     defer { if door is .Some(SshDoor { folder: .Some(folder), .. }) { let _ = try std.sys.Fs.remove_tree(folder) } }
     let ssh_socket = if door is .Some(own) { own.socket.clone() } else { "" }
-    if door.is_some() { listeners.push_linear(listen_at(.Socket(ssh_socket))?) }
+    if door.is_some() { listeners.push_linear(gateway.listen_at(.Socket(ssh_socket))?) }
     let access = launch.ssh ?? .Fetch
     let recorder = Recorder.new(box, launch)?
     announce(box, .Started)
@@ -121,16 +121,36 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
         let serving = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         serving.push_linear(fork { serve_proxy(proxy, address.key, launch.allow, blocked, box, run) })
         if gates.is_some() { serving.push_linear(fork { delete_environment(gates, listeners[0]) }) }
-        for i in 0..connect.len() { serving.push_linear(fork { forward(listeners[1 + i], .Port(connect[i])) }) }
-        for i in 0..listen.len() { serving.push_linear(fork { call_in(listen[i], listeners[1 + connect.len() + listen.len() + i], listeners[1 + connect.len() + i], blocked) }) }
+        for i in 0..connect.len() { serving.push_linear(fork { gateway.forward(listeners[1 + i], .Port(connect[i])) }) }
+        for i in 0..listen.len() { serving.push_linear(fork { gateway.call_in(listen[i], listeners[1 + connect.len() + listen.len() + i], listeners[1 + connect.len() + i], blocked) }) }
         if launch.ssh.is_some() { serving.push_linear(fork { serve_ssh(listeners[listeners.len() - 1], box, access, run) }) }
         defer Vec.drain_with(move serving) { move task => std.tasks.Task.cancel(move task) }
         run_until_it_starts(box, home, launch, held, gates, address, door, listeners, mut recorder)?
     }
 }
 
+/// The proxy of a command, until its task is cancelled. The log of this `run` names a host that it `blocked` before the
+/// command hears of it.
+priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<gateway.NetworkRule>, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, box: Sandbox, run: str)
+    needs { gateway.NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+{
+    gateway.serve_each(.Clients(listener.borrow().raw_fd())) { client =>
+        gateway.serve_proxy_client(client, key, allowed) { refusal => report_refusal(box, run, blocked, refusal) }
+    }
+}
+
+/// A refusal without a verified host (for example a non-HTTPS connection) still matters to a live subscriber.
+priv fn report_refusal(box: Sandbox, run: str, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, reason: gateway.Refusal)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs }
+{
+    if !reason.is_block() || !gateway.note_blocked(blocked, reason) { return }
+    if reason.host() is .Some(host) {
+        let _ = log_event(box, .Blocked { host }, run)
+    } else { announce(box, .Denied) }
+}
+
 /// Runs the command, and answers its exit status.
-priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>, gates: Option<Gates>, proxy: ProxyAddress, door: Option<SshDoor>, listeners: Vec<std.os.Fd>, mut recorder: Recorder) -> u8
+priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, listeners: Vec<std.os.Fd>, mut recorder: Recorder) -> u8
     needs { Machine } fails { Error, std.sys.IoError }
 {
     let tries: u64 = 1
@@ -196,7 +216,7 @@ const WITHOUT_READING: str = """
     """
 
 /// The call that starts the command in the sandbox, with this proxy.
-priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, gates: Option<Gates>, proxy: ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
+priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
     needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError }
 {
     let cwd = std.path.normalize(std.path.join(box.project(), launch.cwd))

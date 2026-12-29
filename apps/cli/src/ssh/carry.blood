@@ -3,19 +3,19 @@ namespace purgatory
 /// Answers git in the sandbox with the user's ssh, until its task is cancelled.
 priv fn serve_ssh(listener: std.os.Fd, box: Sandbox, access: SshAccess, run: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
     let refused = std.sync.Mutex.new<Set<str>>(Set.new())
-    serve_each(.Clients(listener.borrow().raw_fd())) { client => answer_git(client, box, access, refused, run) }
+    gateway.serve_each(.Clients(listener.borrow().raw_fd())) { client => answer_git(client, box, access, refused, run) }
     let _ = std.sync.Mutex.into_inner(move refused)
 }
 
 /// Answers one call. The log names those that were `refused`, each once, and no more than a few.
 priv fn answer_git(client: std.os.Fd, box: Sandbox, access: SshAccess, refused: std.sync.Mutex<Set<str>>, run: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } {
-    let refusal: Option<Trouble> = try {
+    let refusal: Option<plain_text.Trouble> = try {
         let early = std.bytes.Bytes.new()
         let words = read_ssh_words(client, mut early)?
         let call = box.ssh_call(words, access) catch {
             SshRefusal { trouble } => {
                 let call = beginning_of(plain_text.shell_line(words.slice(1, words.len())))
-                let is_new = refused.with { mut known => known.len() < MOST_REPORTED && known.insert(call.clone()) }
+                let is_new = refused.with { mut known => known.len() < gateway.MOST_REPORTED && known.insert(call.clone()) }
                 if is_new { let _ = log_event(box, .Ssh { call, refused: true }, run) }
                 fail SshRefusal { trouble }
             }
@@ -51,7 +51,7 @@ priv fn beginning_of(call: str) -> str {
 
 /// The words of a call. What came behind them goes into `rest`.
 priv fn read_ssh_words(client: std.os.Fd, mut rest: std.bytes.Bytes) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { SshRefusal, std.sys.IoError } {
-    let waiter = Waiter.new()?
+    let waiter = gateway.Waiter.new()?
     defer waiter.close()
     waiter.watch(client, .Client)?
     loop {
@@ -62,7 +62,7 @@ priv fn read_ssh_words(client: std.os.Fd, mut rest: std.bytes.Bytes) -> Vec<str>
             return words
         }
         if rest.len() > LONGEST_SSH_CALL { fail refuse_ssh("This call of ssh is too long.", "Use git as usual.") }
-        if when_ready(try std.sys.Net.recv_upto(client, mut rest, MOVED_AT_ONCE))? is .Some(read) {
+        if when_ready(try std.sys.Net.recv_upto(client, mut rest, gateway.MOVED_AT_ONCE))? is .Some(read) {
             if read == 0 { fail std.sys.IoError { kind: .BrokenPipe, path: "ssh" } }
         } else if !waiter.wait(.None) { fail std.sys.IoError { kind: .BrokenPipe, path: "ssh" } }
     }
@@ -94,7 +94,7 @@ priv fn carry_ssh(client: std.os.Fd, box: Sandbox, call: SshCall, early: std.byt
     let line = SshLine { up: early.clone(), down: std.bytes.Bytes.new(), guard: PushGuard.new(box, call) }
     // Whoever sent the last bytes will mostly send the next ones, so that is the side to wait for.
     let (awaits_git, is_quiet) = (true, false)
-    while !is_cancelled() {
+    while !gateway.is_cancelled() {
         if is_quiet && (awaits_git || !line.down.is_empty()) { line.wait_for_git(client) }
         let went_up = line.send_up(client, mut child)?
         let ended = child.try_wait()?
@@ -110,13 +110,11 @@ priv fn carry_ssh(client: std.os.Fd, box: Sandbox, call: SshCall, early: std.byt
     }
 }
 
-priv fn is_cancelled() -> bool needs { std.tasks.Tasks } { scope { std.tasks.scope_token().is_cancelled() } }
-
 priv fn SshLine.patience(line: SshLine) -> u64 { if line.up.is_empty() { SSH_CHECK_MS } else { SSH_FULL_CHECK_MS } }
 
 /// Waits a little until git takes more or says more.
 pub fn SshLine.wait_for_git(line: SshLine, client: std.os.Fd) needs { std.os.Libc } {
-    let wanted = if line.down.is_empty() { 0i16 } else { CAN_WRITE } | if line.up_ended || line.up.len() >= MOVED_AT_ONCE { 0i16 } else { CAN_READ }
+    let wanted = if line.down.is_empty() { 0i16 } else { CAN_WRITE } | if line.up_ended || line.up.len() >= gateway.MOVED_AT_ONCE { 0i16 } else { CAN_READ }
     let _ = std.os.term_poll(if wanted == 0 { -1 } else { client.borrow().raw_fd() }, wanted, line.patience().to_i32())
 }
 
@@ -126,8 +124,8 @@ pub fn SshLine.send_up(mut line: SshLine, client: std.os.Fd, mut child: std.sys.
 {
     let has_moved = false
     // What waits for the guard can be longer.
-    if (line.up.len() < MOVED_AT_ONCE || !line.guard.lets_out(line.up)?) && !line.up_ended {
-        if when_ready(try std.sys.Net.recv_upto(client, mut line.up, MOVED_AT_ONCE))? is .Some(read) {
+    if (line.up.len() < gateway.MOVED_AT_ONCE || !line.guard.lets_out(line.up)?) && !line.up_ended {
+        if when_ready(try std.sys.Net.recv_upto(client, mut line.up, gateway.MOVED_AT_ONCE))? is .Some(read) {
             line.up_ended = read == 0
             has_moved = true
         }

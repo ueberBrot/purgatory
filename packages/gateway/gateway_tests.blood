@@ -1,4 +1,4 @@
-namespace purgatory
+namespace gateway
 
 test "a blocked host counts once, whatever the reasons, and what names none doesn't take its place" {
     let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
@@ -50,7 +50,7 @@ test "what lies beside this computer is told apart, whatever its address is" {
 }
 
 test "Purgatory knows the networks that this computer is in" {
-    provide { Machine } {
+    provide { NetworkReading, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } {
         let networks = neighborhood()?.networks
         for (text, expected) in [("127.0.0.1", true), ("127.9.9.9", true), ("128.0.0.1", false), ("1.1.1.1", false)] {
             let ip = std.sys.IpAddr.parse(text)?
@@ -72,13 +72,21 @@ test "Purgatory knows the networks that this computer is in" {
 }
 
 test "only the way to the internet is one that nobody has to name" {
-    provide { Machine } {
+    provide { NetworkReading, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } {
         let near = neighborhood()?
         for text in FAR_AWAY { assert !near.has_own_way(std.sys.IpAddr.parse(text)?) }
         // What this computer has for itself never goes that way.
         let loopback = std.sys.IpAddr.parse("127.0.0.1")?
         assert !near.ways_to(loopback).is_empty() && near.has_own_way(loopback)
     }
+}
+
+/// Waits until the task is cancelled. False when nobody does that.
+priv fn comes_to_an_end() -> bool needs { std.sys.Poll, std.tasks.Tasks } {
+    let waiter = Waiter.new() catch { std.sys.IoError { .. } => return false }
+    defer waiter.close()
+    let _ = waiter.wait(.Some(10))
+    is_cancelled()
 }
 
 /// Brings a few bytes to `server`, unless the task was cancelled.
@@ -91,7 +99,7 @@ priv fn send_late(server: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.task
 }
 
 test "nothing more goes through a tunnel after its run" {
-    provide { Machine } {
+    provide { NetworkReading, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } {
         let listener = listen_at(.Port(0))?
         defer std.sys.Net.close_quiet(move listener)
         let waiter = Waiter.new()?
@@ -103,8 +111,7 @@ test "nothing more goes through a tunnel after its run" {
         let has_tried = std.sync.Atomic.new<i64>(0)
         scope {
             let tunnel = fork {
-                let is_over = comes_true(10_000) { is_cancelled() }
-                if is_over {
+                if comes_to_an_end() {
                     send_late(server)
                     has_tried.store(1, .Release)
                 }
@@ -207,7 +214,7 @@ test "only a host that can be allowed comes with that advice" {
 }
 
 test "the hosts that can be allowed come together" {
-    assert block_report([.NotAllowed("a.com")]) == [trouble_of("Blocked a.com.", "To allow it: --allow a.com")]
+    assert block_report([.NotAllowed("a.com")]) == [plain_text.trouble_of("Blocked a.com.", "To allow it: --allow a.com")]
     assert [trouble.problem.clone() for trouble in block_report([.NotAllowed("a.com"), .More])] == ["Blocked a.com.", "Blocked more than these."]
     let report = block_report([.NotAllowed("a.com"), .NotPublic("b.com"), .NotAllowed("c.com")])
     assert report.len() == 2 && report[0].problem.contains("b.com") && report[1].line() == "Blocked a.com, c.com. To allow them: --allow a.com --allow c.com"
@@ -225,7 +232,7 @@ test "every refusal has one answer for the command, and one way out for the user
         (.Routed("a.example"), "403 Forbidden", "Blocked a.example, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow a.example"),
         (.Unreachable { host: "a.example", reason: "it doesn't answer" }, "502 Bad Gateway", "a.example can't be reached: it doesn't answer.", "Check your network, and that the host is up."),
     ] {
-        assert refusal.trouble() == trouble_of(problem, fix)
+        assert refusal.trouble() == plain_text.trouble_of(problem, fix)
         let answer = refusal.answer()
         assert answer.starts_with("HTTP/1.1 $status\r\n") && answer.ends_with("\r\n\r\npurgatory: $problem $fix\n")
     }
@@ -234,7 +241,7 @@ test "every refusal has one answer for the command, and one way out for the user
         (Refusal.OtherHost { host: "a.example", name: "b.example" }, "Blocked b.example, which a connection to a.example asked for.", "To allow it: --allow b.example"),
         (.NotHttps("a.example"), "Closed a connection to a.example, because it isn't HTTPS or doesn't name its host.", "Use an https:// URL."),
     ] {
-        assert refusal.trouble() == trouble_of(problem, fix) && refusal.answer() == TLS_NO
+        assert refusal.trouble() == plain_text.trouble_of(problem, fix) && refusal.answer() == TLS_NO
     }
 }
 

@@ -1,7 +1,7 @@
-namespace purgatory
+namespace gateway
 
 /// A command that tries more hosts than this is told about the first ones.
-const MOST_REPORTED: u64 = 20
+pub const MOST_REPORTED: u64 = 20
 
 const PROXY_USER: str = "purgatory"
 
@@ -16,22 +16,13 @@ pub fn ProxyAddress.url(proxy: ProxyAddress) -> str {
     "http://${if proxy.key.is_empty() { "" } else { "$PROXY_USER:${proxy.key}@" }}127.0.0.1:${proxy.port}"
 }
 
-priv fn new_proxy_key() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+pub fn new_proxy_key() -> str needs { std.sys.Random } fails { std.sys.IoError } {
     try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { code } => fail std.sys.io_of(code, "getentropy") }
-}
-
-/// Serves HTTP proxy requests on `listener` until its task is cancelled. It only opens tunnels for TLS connections to the
-/// `allowed` hosts, passes on what goes through them unread, and notes once what it `blocked`. The log of this `run` names
-/// such a host before the command hears of it.
-priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<NetworkRule>, blocked: std.sync.Mutex<Vec<Refusal>>, box: Sandbox, run: str)
-    needs { NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
-{
-    serve_each(.Clients(listener.borrow().raw_fd())) { client => serve_proxy_client(client, key, allowed, blocked, box, run) }
 }
 
 /// Where connections come from: the clients of a listener, those that a server in the sandbox gets from outside, or the
 /// other end of these. See `call_in`.
-priv enum Source {
+pub enum Source {
     Clients(i32)
     /// Owns the listener, and closes it when the server is gone. Clients from before that stay connected.
     Visitors { listener: i32, server: i32 }
@@ -62,7 +53,7 @@ priv fn next_client(listener: std.os.Fd) -> Option<std.os.Fd> from {} needs { st
 }
 
 /// Whether somebody connected. Only for a listener that nobody serves.
-priv fn has_client(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+pub fn has_client(listener: std.os.Fd) -> bool needs { std.sys.Net } {
     let client = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => return false }
     std.sys.Net.close_quiet(move client)
     true
@@ -72,7 +63,7 @@ priv fn has_client(listener: std.os.Fd) -> bool needs { std.sys.Net } {
 const SERVED_AT_ONCE: i64 = 64
 
 /// Serves several connections at once, until there is no next one.
-priv fn serve_each(source: Source, serve: std.os.Fd -> ()) needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+pub fn serve_each(source: Source, serve: std.os.Fd -> ()) needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     let clients = std.sync.Channel.new<std.os.Fd>(1)
     // Clients that are served or wait for that.
     let busy = std.sync.Atomic.new<i64>(0)
@@ -101,8 +92,10 @@ priv fn serve_each(source: Source, serve: std.os.Fd -> ()) needs { std.os.Libc, 
     std.sync.Channel.close_drain(move clients) { move client => std.sys.Net.close_quiet(move client) }
 }
 
-priv fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, blocked: std.sync.Mutex<Vec<Refusal>>, box: Sandbox, run: str)
-    needs { NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+/// Serves a program that uses this as its HTTP proxy. It only opens tunnels for TLS connections to the `allowed` hosts, and
+/// passes on what goes through them unread. `report` gets the reason for a refusal before the client hears of it.
+pub fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, report: Refusal -> ())
+    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
 {
     let refusal: Option<Refusal> = try {
         serve_client(client, key, allowed)?
@@ -113,23 +106,13 @@ priv fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule
         refusal => .Some(refusal),
     }
     if refusal is .Some(reason) {
-        report_refusal(box, run, blocked, reason)
+        report(reason)
         std.sys.Net.send(client, reason.answer()) ?? ()
     }
 }
 
-/// A refusal without a verified host (for example a non-HTTPS connection) still matters to a live subscriber.
-priv fn report_refusal(box: Sandbox, run: str, blocked: std.sync.Mutex<Vec<Refusal>>, reason: Refusal)
-    needs { std.os.Libc, std.sys.Clock, std.sys.Fs }
-{
-    if !reason.is_block() || !note_blocked(blocked, reason) { return }
-    if reason.host() is .Some(host) {
-        let _ = log_event(box, .Blocked { host }, run)
-    } else { announce(box, .Denied) }
-}
-
 /// Whether it is noted for the first time. A host counts once, whatever the reasons were, and what names no host counts apart.
-priv fn note_blocked(blocked: std.sync.Mutex<Vec<Refusal>>, refusal: Refusal) -> bool {
+pub fn note_blocked(blocked: std.sync.Mutex<Vec<Refusal>>, refusal: Refusal) -> bool {
     blocked.with { mut refusals =>
         let host = refusal.host()
         if (refusals.any() { known => known == refusal || (host.is_some() && known.host() == host) }) { return false }

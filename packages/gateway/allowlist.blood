@@ -1,4 +1,4 @@
-namespace purgatory
+namespace gateway
 
 /// Something that a command may reach.
 @derive(Eq)
@@ -14,8 +14,8 @@ pub enum NetworkRule {
     LocalPorts
 }
 
-const CLAUDE_HOST: str = "api.anthropic.com"
-const GROUPS: [str; 7] = ["claude", "codex", "github", "npm", "python", "rust", "go"]
+pub const CLAUDE_HOST: str = "api.anthropic.com"
+pub const GROUPS: [str; 7] = ["claude", "codex", "github", "npm", "python", "rust", "go"]
 
 /// What a service, or the package manager of a language, needs. Empty when there is no such group.
 priv fn hosts_of(group: str) -> Vec<str> {
@@ -77,7 +77,7 @@ pub fn NetworkRule.covers(rule: NetworkRule, host: str) -> bool {
     }
 }
 
-priv fn parse_port(text: str) -> Option<u16> {
+pub fn parse_port(text: str) -> Option<u16> {
     let port = (try std.num.parse_u64(text)).ok()?
     if port == 0 || port > 65_535 { .None } else { .Some(port.to_u16()) }
 }

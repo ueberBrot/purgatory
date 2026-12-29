@@ -1,7 +1,7 @@
-namespace purgatory
+namespace gateway
 
 const CONNECT_SECONDS: u64 = 10
-const MOVED_AT_ONCE: u64 = 65_536
+pub const MOVED_AT_ONCE: u64 = 65_536
 
 /// A connection to the first address that answers. A name that leads to this machine or its network is refused, whatever the
 /// allowlist says about it. Most devices have a public address too, as with IPv6, so this looks where this computer is. One

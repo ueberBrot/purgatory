@@ -1,4 +1,4 @@
-namespace purgatory
+namespace gateway
 
 /// Where a command wants to go.
 @derive(Eq)
@@ -39,29 +39,29 @@ priv fn Refusal.status(refusal: Refusal) -> str {
 }
 
 /// The reason and the way out, for the command and for the user. Only a host that `--allow` accepts comes with that advice.
-pub fn Refusal.trouble(refusal: Refusal) -> Trouble {
+pub fn Refusal.trouble(refusal: Refusal) -> plain_text.Trouble {
     match refusal {
-        .Malformed => trouble_of("This proxy request can't be read.", "Use an https:// URL."),
-        .NotATunnel => trouble_of("Purgatory only lets HTTPS through.", "Use an https:// URL."),
+        .Malformed => plain_text.trouble_of("This proxy request can't be read.", "Use an https:// URL."),
+        .NotATunnel => plain_text.trouble_of("Purgatory only lets HTTPS through.", "Use an https:// URL."),
         // The command can write anything there, also what looks like advice from Purgatory.
-        .NotAName(host) => trouble_of("Blocked ${plain_text.quoted(host)}, because it is no full host name.", "Use a name such as example.com. IP addresses can't be allowed."),
-        .NotAllowed(host) => trouble_of("Blocked $host.", "To allow it: --allow ${group_of(host) ?? host}"),
-        .NotPublic(host) => trouble_of("Blocked $host, because it leads to this machine or its network.", "Use a public host. For a port on this machine: --allow localhost:PORT"),
-        .Routed(host) => trouble_of("Blocked $host, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow $host"),
-        .OtherHost { host, name } => trouble_of("Blocked $name, which a connection to $host asked for.", "To allow it: --allow ${group_of(name) ?? name}"),
-        .NotHttps(host) => trouble_of("Closed a connection to $host, because it isn't HTTPS or doesn't name its host.", "Use an https:// URL."),
-        .NoKey => trouble_of("This proxy is only for the command that Purgatory started it for.", "Use the address in HTTPS_PROXY, with its user and password."),
-        .More => trouble_of("Blocked more than these.", "See what the command does. Purgatory names only the first $MOST_REPORTED."),
-        .Unreachable { host, reason } => trouble_of("$host can't be reached: $reason.", "Check your network, and that the host is up."),
-        .PortTaken(port) => trouble_of("Port $port was taken, so only the command itself reached its server there.", "Stop what uses it, or let the server listen on another port with --listen PORT."),
+        .NotAName(host) => plain_text.trouble_of("Blocked ${plain_text.quoted(host)}, because it is no full host name.", "Use a name such as example.com. IP addresses can't be allowed."),
+        .NotAllowed(host) => plain_text.trouble_of("Blocked $host.", "To allow it: --allow ${group_of(host) ?? host}"),
+        .NotPublic(host) => plain_text.trouble_of("Blocked $host, because it leads to this machine or its network.", "Use a public host. For a port on this machine: --allow localhost:PORT"),
+        .Routed(host) => plain_text.trouble_of("Blocked $host, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow $host"),
+        .OtherHost { host, name } => plain_text.trouble_of("Blocked $name, which a connection to $host asked for.", "To allow it: --allow ${group_of(name) ?? name}"),
+        .NotHttps(host) => plain_text.trouble_of("Closed a connection to $host, because it isn't HTTPS or doesn't name its host.", "Use an https:// URL."),
+        .NoKey => plain_text.trouble_of("This proxy is only for the command that Purgatory started it for.", "Use the address in HTTPS_PROXY, with its user and password."),
+        .More => plain_text.trouble_of("Blocked more than these.", "See what the command does. Purgatory names only the first $MOST_REPORTED."),
+        .Unreachable { host, reason } => plain_text.trouble_of("$host can't be reached: $reason.", "Check your network, and that the host is up."),
+        .PortTaken(port) => plain_text.trouble_of("Port $port was taken, so only the command itself reached its server there.", "Stop what uses it, or let the server listen on another port with --listen PORT."),
     }
 }
 
 /// What to tell the user at the end. An agent can try a dozen hosts, so those that can be allowed come together.
-pub fn block_report(blocked: Vec<Refusal>) -> Vec<Trouble> {
+pub fn block_report(blocked: Vec<Refusal>) -> Vec<plain_text.Trouble> {
     let hosts: Vec<str> = []
     let options: Vec<str> = []
-    let report: Vec<Trouble> = []
+    let report: Vec<plain_text.Trouble> = []
     let has_more = false
     for refusal in blocked {
         if refusal is .More {
@@ -75,14 +75,14 @@ pub fn block_report(blocked: Vec<Refusal>) -> Vec<Trouble> {
         } else { report.push(refusal.trouble()) }
     }
     if !hosts.is_empty() {
-        report.push(trouble_of("Blocked ${std.text.join(hosts, ", ")}.", "To allow ${if hosts.len() == 1 { "it" } else { "them" }}: ${std.text.join(options, " ")}"))
+        report.push(plain_text.trouble_of("Blocked ${std.text.join(hosts, ", ")}.", "To allow ${if hosts.len() == 1 { "it" } else { "them" }}: ${std.text.join(options, " ")}"))
     }
     if has_more { report.push(Refusal.More.trouble()) }
     report
 }
 
 /// What the log keeps of the hosts that a command didn't get to. An old log has nothing about `not_public`.
-priv fn logged_refusal(host: str, not_public: Vec<str>) -> Refusal {
+pub fn logged_refusal(host: str, not_public: Vec<str>) -> Refusal {
     if full_host_name(host) != .Some(host.clone()) { return .NotAName(host.clone()) }
     if not_public.contains(host) { .NotPublic(host.clone()) } else { .NotAllowed(host.clone()) }
 }

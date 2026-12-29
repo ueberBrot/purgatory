@@ -57,9 +57,9 @@ priv struct ServerOptions {
 
 /// Why a command line makes no sense, and what to type instead.
 @derive(Eq)
-priv struct Misuse { trouble: Trouble }
+priv struct Misuse { trouble: plain_text.Trouble }
 
-priv fn misuse(problem: str, fix: str) -> Misuse { Misuse { trouble: trouble_of(problem, fix) } }
+priv fn misuse(problem: str, fix: str) -> Misuse { Misuse { trouble: plain_text.trouble_of(problem, fix) } }
 
 const COMMANDS: [str; 16] = ["run", "diff", "accept", "discard", "ui", "logs", "list", "create", "exec", "mcp", "config", "guide", "upgrade", "uninstall", "help", "version"]
 const LAUNCH_OPTIONS: [str; 6] = ["--allow", "--auth", "--cwd", "--env", "--listen", "--macos-certificates"]
@@ -176,15 +176,15 @@ priv fn parse_option(mut launch: Launch, args: Vec<str>, at: u64) -> u64 fails {
     let value = (joined ?? args.get_cloned(at + 1) ?? "--").clone()
     if joined.is_none() && value.starts_with("--") { fail misuse("$option needs a value.", "Type it like this: $option $example") }
     match option {
-        "--allow" => launch.allow.append_move(parse_network_rules(value) ?? fail misuse(
+        "--allow" => launch.allow.append_move(gateway.parse_network_rules(value) ?? fail misuse(
             "--allow can't take '$value'.",
-            "Name a host such as example.com or *.example.com, a group (${std.text.join([group.clone() for group in GROUPS], ", ")}), internet, localhost:3000, or localhost for every local port.",
+            "Name a host such as example.com or *.example.com, a group (${std.text.join([group.clone() for group in gateway.GROUPS], ", ")}), internet, localhost:3000, or localhost for every local port.",
         )),
         "--auth" => {
             match value {
                 "codex" => {
                     launch.codex_login = true
-                    launch.allow.append_move(parse_network_rules(value) ?? [])
+                    launch.allow.append_move(gateway.parse_network_rules(value) ?? [])
                 }
                 "ssh" => if launch.ssh.is_none() { launch.ssh = .Some(.Fetch) },
                 "ssh-push" => launch.ssh = .Some(.Push),
@@ -193,7 +193,7 @@ priv fn parse_option(mut launch: Launch, args: Vec<str>, at: u64) -> u64 fails {
         }
         "--cwd" => launch.cwd = value,
         "--env" => launch.env.push(value),
-        _ => launch.listen.push(parse_port(value) ?? fail misuse("--listen can't take '$value'.", "Give it a port from 1 to 65535, such as --listen 3000.")),
+        _ => launch.listen.push(gateway.parse_port(value) ?? fail misuse("--listen can't take '$value'.", "Give it a port from 1 to 65535, such as --listen 3000.")),
     }
     if joined.is_some() { at + 1 } else { at + 2 }
 }

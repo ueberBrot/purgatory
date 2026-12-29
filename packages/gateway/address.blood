@@ -1,4 +1,4 @@
-namespace purgatory
+namespace gateway
 
 /// Networks for special use, from IANA's registries and Azure's own service address.
 const CLOSED_NETWORKS: [str; 16] = [

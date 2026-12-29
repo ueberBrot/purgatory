@@ -59,10 +59,10 @@ priv fn make_gates() -> Gates needs { std.sys.Env, std.sys.Fs, std.sys.Random, s
 pub fn Gates.open(gates: Gates, connect: Vec<u16>, listen: Vec<u16>, mut listeners: Vec<std.os.Fd>)
     needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError }
 {
-    listeners.push_linear(listen_at(.Socket("${gates.folder}/$STARTED"))?)
-    for port in connect { listeners.push_linear(listen_at(.Socket(gates.outward(port)))?) }
-    for port in listen { listeners.push_linear(listen_at(.Socket(gates.inward(port)))?) }
-    for port in listen { listeners.push_linear(listen_at(.Socket(gates.server(port)))?) }
+    listeners.push_linear(gateway.listen_at(.Socket("${gates.folder}/$STARTED"))?)
+    for port in connect { listeners.push_linear(gateway.listen_at(.Socket(gates.outward(port)))?) }
+    for port in listen { listeners.push_linear(gateway.listen_at(.Socket(gates.inward(port)))?) }
+    for port in listen { listeners.push_linear(gateway.listen_at(.Socket(gates.server(port)))?) }
 }
 
 /// What bubblewrap says goes into this file, and what the command says doesn't.
@@ -73,7 +73,7 @@ const TAKE_ERRORS_BACK: str = "exec 2>&3 3>&-; exec \"$$@\""
 
 /// Why bubblewrap couldn't make the sandbox. None when it stands.
 pub fn Gates.problem(gates: Gates, started: std.os.Fd) -> Option<str> needs { std.sys.Fs, std.sys.Net } {
-    if has_client(started) { return .None }
+    if gateway.has_client(started) { return .None }
     let said = platform.text_at(gates.complaints()).trim().clone()
     if said.is_empty() { .None } else { .Some(said) }
 }
@@ -86,7 +86,7 @@ pub fn Gates.environment(gates: Gates) -> str { "${gates.folder}/environment" }
 /// only looks whether a client waits, and leaves it to `problem`.
 priv fn delete_environment(gates: Option<Gates>, started: std.os.Fd) needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
     let .Some(own) = gates else { return }
-    while !is_cancelled() {
+    while !gateway.is_cancelled() {
         if std.os.term_poll(started.borrow().raw_fd(), CAN_READ, START_CHECK_MS) > 0 {
             // Its folder goes with the run.
             std.sys.Fs.remove(own.environment()) ?? ()
@@ -114,19 +114,19 @@ priv fn run_inside(args: Vec<str>) -> u8 needs { Machine } fails { std.sys.IoErr
     let gates = args[1].split(",")
     let listeners = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with(move listeners) { move listener => std.sys.Net.close_quiet(move listener) }
-    let outward = [port for port in [parse_port(gate) ?? 0 for gate in gates] if port != 0]
-    for port in outward { listeners.push_linear(listen_at(.Port(port))?) }
+    let outward = [port for port in [gateway.parse_port(gate) ?? 0 for gate in gates] if port != 0]
+    for port in outward { listeners.push_linear(gateway.listen_at(.Port(port))?) }
     // Ctrl-C comes here, too, but it is for the command.
     let signals = watch_stops()?
     defer signals.close()?
     let ended = scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..outward.len() { tasks.push_linear(fork { forward(listeners[i], .Socket("$GATES/${outward[i]}")) }) }
+        for i in 0..outward.len() { tasks.push_linear(fork { gateway.forward(listeners[i], .Socket("$GATES/${outward[i]}")) }) }
         for gate in gates {
             if !gate.starts_with("to-") { continue }
-            let port = parse_port(gate[3..gate.len()]) ?? continue
-            tasks.push_linear(fork { answer_calls(.Socket("$GATES/$gate"), port) })
-            tasks.push_linear(fork { tell_of_servers("$GATES/at-$port", port) })
+            let port = gateway.parse_port(gate[3..gate.len()]) ?? continue
+            tasks.push_linear(fork { gateway.answer_calls(.Socket("$GATES/$gate"), port) })
+            tasks.push_linear(fork { gateway.tell_of_servers("$GATES/at-$port", port) })
         }
         let ended = try run_to_end(args.slice(2, args.len()), env)
         Vec.drain_with(move tasks) { move task => std.tasks.Task.cancel(move task) }

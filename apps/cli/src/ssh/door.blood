@@ -57,7 +57,7 @@ priv fn push_piece(mut into: std.bytes.Bytes, kind: u8, content: [u8]) {
 priv fn run_as_ssh(args: Vec<str>) -> u8 needs { Machine } fails { std.sys.IoError } {
     let outside = std.os.unix_connect_nonblocking(args.get_cloned(1) ?? "") catch { std.os.Errno { code } => fail std.sys.io_of(code, "ssh") }
     defer std.sys.Net.close_quiet(move outside)
-    let waiter = Waiter.new()?
+    let waiter = gateway.Waiter.new()?
     defer waiter.close()
     waiter.watch(outside, .Server)?
     let input = std.os.from_raw(0)
@@ -74,7 +74,7 @@ priv fn run_as_ssh(args: Vec<str>) -> u8 needs { Machine } fails { std.sys.IoErr
     loop {
         let has_moved = false
         if up.is_empty() && !input_ended && std.os.term_poll(0, CAN_READ, 0) != 0 {
-            let read = up.read_from_borrowed_fd_upto(input.borrow(), MOVED_AT_ONCE) catch { std.os.Errno { code } => fail std.sys.io_of(code, "ssh") }
+            let read = up.read_from_borrowed_fd_upto(input.borrow(), gateway.MOVED_AT_ONCE) catch { std.os.Errno { code } => fail std.sys.io_of(code, "ssh") }
             if read == 0 {
                 input_ended = true
                 std.sys.Net.shutdown_write(outside)?
@@ -86,7 +86,7 @@ priv fn run_as_ssh(args: Vec<str>) -> u8 needs { Machine } fails { std.sys.IoErr
             up.consume(sent)
             has_moved = has_moved || sent > 0
         }
-        if when_ready(try std.sys.Net.recv_upto(outside, mut down, MOVED_AT_ONCE))? is .Some(read) {
+        if when_ready(try std.sys.Net.recv_upto(outside, mut down, gateway.MOVED_AT_ONCE))? is .Some(read) {
             // Purgatory ended before it could say how ssh did.
             if read == 0 { return PURGATORY_FAILED }
             has_moved = true

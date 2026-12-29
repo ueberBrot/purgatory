@@ -1,4 +1,4 @@
-namespace purgatory
+namespace gateway
 
 /// How long the first message of a TLS connection may be. Those of today's programs have less than 2 KB.
 const LONGEST_HELLO: u64 = 16_384

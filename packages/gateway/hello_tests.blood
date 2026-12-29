@@ -1,4 +1,4 @@
-namespace purgatory
+namespace gateway
 
 /// Bytes with their length in front.
 priv fn with_length(bytes: std.bytes.Bytes) -> std.bytes.Bytes {

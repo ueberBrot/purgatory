@@ -88,8 +88,8 @@ pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
             let end = "${ending(status)} after ${duration(ms)}"
             let kind = if status == 0 { LogLineKind.Good } else { LogLineKind.Bad }
             if story.run == of.run { story.add(kind, end) } else { story.note(kind, at, "$end: ${story.command(of.run)}") }
-            for trouble in block_report([logged_refusal(host, not_public) for host in blocked]) { story.add(.Warning, trouble.line()) }
-            if more_blocked == .Some(true) { story.add(.Warning, Refusal.More.trouble().line()) }
+            for trouble in gateway.block_report([gateway.logged_refusal(host, not_public) for host in blocked]) { story.add(.Warning, trouble.line()) }
+            if more_blocked == .Some(true) { story.add(.Warning, gateway.Refusal.More.trouble().line()) }
             if left_out is .Some(bytes) { story.add(.Warning, "The log is too long to take the last ${size_of(bytes)} of output") }
             story.run = ""
         }

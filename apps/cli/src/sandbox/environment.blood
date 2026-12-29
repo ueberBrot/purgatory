@@ -28,7 +28,7 @@ priv fn with_apple_git(path: str) -> str needs { std.sys.Fs } {
 /// The whole environment of a command, as `NAME=VALUE`. Everything else on the host may be a secret, so a command gets
 /// more only when the user `asked` for it: `NAME=VALUE`, or `NAME` for the host's value. The host's own home, temp folder
 /// and proxy are out of reach, so for those `NAME` changes nothing.
-priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: ProxyAddress, allow: Vec<NetworkRule> = [], ssh: Option<SshDoor> = .None) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyAddress, allow: Vec<gateway.NetworkRule> = [], ssh: Option<SshDoor> = .None) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let values: Map<str, str> = Map.new()
     values.insert("HOME", box.home())
     for name in TEMP_VARIABLES { values.insert(name.clone(), box.temp()) }
@@ -49,7 +49,7 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: ProxyAddress, 
         values.insert("GIT_CONFIG_KEY_$i", git_settings[i].0.clone())
         values.insert("GIT_CONFIG_VALUE_$i", git_settings[i].1.clone())
     }
-    if allow.contains(.Host(CLAUDE_HOST)) && !allow.contains(.Internet) {
+    if allow.contains(.Host(gateway.CLAUDE_HOST)) && !allow.contains(.Internet) {
         for name in QUIET_CLAUDE { values.insert(name.clone(), "1") }
     }
     // The macOS service that checks certificates is out of reach, because it fetches addresses outside the sandbox.
