@@ -48,11 +48,12 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
         _ => {}
     }
     let home = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? return failed(trouble_of("The variable HOME is not set.", "Set it to your home folder: export HOME=${if is_linux() { "/home" } else { "/Users" }}/YOU")))?
+    // Hold stop signals before the sandbox log becomes visible, so an early stop prevents automatic acceptance.
     // On Linux, a signal goes to any thread that doesn't hold it back, and a thread learns that from the one that starts it.
     // So this comes before there are others.
     let held = Vec.new_linear<std.sys.SignalWatcher>()
     defer Vec.drain_with(move held) { move watcher => let _ = try watcher.close() }
-    if is_linux() && request is .Run | .Exec { held.push_linear(watch_stops()?) }
+    if request is .Run | .Exec { held.push_linear(watch_stops()?) }
     match request {
         .Upgrade => upgrade_and_report()?,
         .Uninstall(purge) => uninstall_and_report(home, purge)?,
