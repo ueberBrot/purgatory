@@ -35,7 +35,7 @@ priv fn find_sandbox(home: str, project: str, id: Option<str>) -> Sandbox
         let named = [box.clone() for box in boxes if box.id == known]
         return named.pop() ?? fail .UnknownSandbox(wanted.clone())
     }
-    let original = real_folder(project) ?? fail .NotAFolder(project.clone())
+    let original = platform.real_folder(project) ?? fail .NotAFolder(project.clone())
     let own = sandboxes_around(boxes, original)
     if own.len() > 1 { fail .SeveralSandboxes([box.id.clone() for box in own]) }
     own.pop() ?? fail .NoSandbox(original)
@@ -49,7 +49,7 @@ priv fn sandbox_to_accept(home: str, project: str, id: Option<str>) -> Sandbox
     let box = find_sandbox(home, project, id)?
     let .Some(word) = id else { return box }
     if word == box.id { return box }
-    let .Some(folder) = real_folder(project) else { return box }
+    let .Some(folder) = platform.real_folder(project) else { return box }
     for near in sandboxes_around(list_sandboxes(home)?, folder) {
         // Paths count from the top of the project, but who is in a folder of it can mean a file there.
         let below = "${folder[near.original.len()..folder.len()]}/$word"
@@ -87,5 +87,5 @@ priv fn age_of(then: i64, now: i64) -> str {
     if minutes < 1 { return "just now" }
     if minutes < 60 { return "$minutes min ago" }
     if minutes < 24 * 60 { return "${minutes / 60} h ago" }
-    "${counted((minutes / 60 / 24).to_u64(), "day")} ago"
+    "${plain_text.counted((minutes / 60 / 24).to_u64(), "day")} ago"
 }

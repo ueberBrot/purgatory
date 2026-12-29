@@ -54,7 +54,7 @@ priv fn server_args(server: ServerOptions) -> Vec<str> {
 priv fn add_to_agent(client: McpClient, server: ServerOptions) needs { std.os.Libc, std.sys.Process } fails { Error, std.sys.IoError } {
     // Only Claude Code refuses to replace one.
     if client is .Claude { let _ = run_agent(client, client.removing())? }
-    let added = run_agent(client, client.adding(own_path()?, server))?
+    let added = run_agent(client, client.adding(platform.own_path()?, server))?
     if added.status != .Code(0) { fail .AgentFailed { title: client.title(), output: "${added.stderr}${added.stdout}" } }
 }
 

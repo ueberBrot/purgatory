@@ -47,7 +47,7 @@ pub fn Recorder.new(box: Sandbox, launch: Launch) -> Recorder needs { std.sys.Cl
         cwd: launch.cwd.clone(),
         allow: [rule.text() for rule in launch.allow],
         listen: launch.listen.clone(),
-        env: [split_value(entry).0.clone() for entry in launch.env],
+        env: [plain_text.split_value(entry).0.clone() for entry in launch.env],
     })
     recorder
 }

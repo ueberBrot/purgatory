@@ -33,7 +33,7 @@ priv fn end_session(leader: i32, run: str) -> bool needs { SessionReading, std.s
     let deadline = std.sys.Clock.now() + LONGEST_ENDING_NS
     let others: Set<i32> = Set.new()
     while std.sys.Clock.now() < deadline {
-        if is_linux() {
+        if platform.is_linux() {
             // The first process of a bubblewrap sandbox stays in this group, and it only ends after all others in there.
             if std.sys.ProcSys.kill(-leader, 9) != 0 { return true }
             let left = linux_session(leader)
@@ -76,10 +76,10 @@ priv fn note_leftovers(box: Sandbox, leader: i32, run: str) needs { std.sys.Fs, 
 /// Answers whether something that outlived its command still runs. On macOS, it first tries once more to end that.
 pub fn Sandbox.ends_leftovers(box: Sandbox) -> bool needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(box.leftovers_file())? { return false }
-    for line in text_at(box.leftovers_file()).lines() {
+    for line in platform.text_at(box.leftovers_file()).lines() {
         let words = line.split(" ")
         let leader = (try std.num.parse_u64(words[0])).ok() ?? continue
-        let is_over = if is_linux() { linux_session(leader.to_i32()).is_empty() } else { end_session(NO_LEADER, words.get_cloned(1) ?? continue) }
+        let is_over = if platform.is_linux() { linux_session(leader.to_i32()).is_empty() } else { end_session(NO_LEADER, words.get_cloned(1) ?? continue) }
         if !is_over { return true }
     }
     std.sys.Fs.remove(box.leftovers_file())?

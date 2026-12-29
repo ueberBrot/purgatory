@@ -36,7 +36,7 @@ const DETAILS_AT_ONCE: u64 = 65_536
 priv fn entries_of(folder: str) -> Map<str, std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     // Written out, so that the compiler leaves out what only macOS has.
     if std.os.target() is .Linux { return listed_entries(folder)? }
-    let fd = std.sys.Fs.open(without_links(folder), .ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(platform.without_links(folder), .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     let entries = Map.new()
     let details = std.bytes.Bytes.zeroed(DETAILS_AT_ONCE)
@@ -56,9 +56,9 @@ priv fn entries_of(folder: str) -> Map<str, std.sys.Stat> needs { FolderReading,
 
 /// The same with a call per entry, since Linux has no other.
 priv fn listed_entries(folder: str) -> Map<str, std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let held = folder_by_steps(folder)?
+    let held = platform.folder_by_steps(folder)?
     defer held.close_quiet()
-    let found = names_in("${path_of_open(held)}/.") catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: folder.clone() } }
+    let found = names_in("${platform.path_of_open(held)}/.") catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: folder.clone() } }
     let entries = Map.new()
     for name in found {
         let details = std.sys.stat_meta(held.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {

@@ -76,7 +76,7 @@ priv fn wanted_ssh_call(words: Vec<str>, fetches: Vec<SshRemote>, pushes: Vec<Ss
         let call = SshCall { remote: remote.clone(), pushes: is_push, protocol: if !is_push && (words[0] == "version=1" || words[0] == "version=2") { words[0].clone() } else { "" } }
         if call.remote.host == host && call.remote.port == port && call.command() == command { return call }
     }
-    let known = if remotes.is_empty() { "The project has none with SSH." } else { "The project has ${few_of([remote.shown() for remote in remotes])}." }
+    let known = if remotes.is_empty() { "The project has none with SSH." } else { "The project has ${plain_text.few_of([remote.shown() for remote in remotes])}." }
     fail refuse_ssh("In the sandbox, git reaches only the SSH remotes that the project itself has.", "$known The user can add one there with git remote add, and then make a new sandbox.")
 }
 

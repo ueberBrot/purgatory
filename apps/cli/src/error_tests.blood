@@ -1,0 +1,12 @@
+namespace purgatory
+
+test "the command that a hint names takes every path" {
+    let cases: Vec<(Vec<str>, str)> = [([], ""), (["a", "b c"], " a 'b c'"), (["a", "--notes"], " -- a --notes")]
+    for (only, expected) in cases {
+        assert Error.OriginalChanged { id: "ab12", paths: ["a"], only: only.clone() }.trouble().fix.ends_with("purgatory accept --merge ab12$expected")
+    }
+}
+
+test "a message shows a hostile name in quotes" {
+    assert Error.InTheWay(["a\u{1b}[2K\nb"]).trouble().problem.ends_with("\n  \"a\\033[2K\\012b\"")
+}

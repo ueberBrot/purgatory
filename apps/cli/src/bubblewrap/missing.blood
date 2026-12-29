@@ -18,14 +18,14 @@ const APPARMOR_RULES: str = "sudo apt-get install -y apparmor-profiles && sudo c
 
 /// Without bubblewrap, a sandbox on Linux is only a copy.
 priv fn need_bubblewrap() needs { std.sys.Fs } fails { Error } {
-    if !is_linux() || is_there(BUBBLEWRAP) { return }
-    for (program, install) in INSTALLERS { if is_there(program) { fail .NoBubblewrap(install.clone()) } }
+    if !platform.is_linux() || platform.is_there(BUBBLEWRAP) { return }
+    for (program, install) in INSTALLERS { if platform.is_there(program) { fail .NoBubblewrap(install.clone()) } }
     fail .NoBubblewrap("Install the package bubblewrap, so that $BUBBLEWRAP is there.")
 }
 
 /// What lets bubblewrap start, when the system forbids it. It only names the call that failed.
 priv fn bubblewrap_fix() -> str needs { std.sys.Fs } {
-    if (CONTAINER_MARKS.any() { mark => is_there(mark) }) { return "Start this container with: $CONTAINER_OPTIONS" }
+    if (CONTAINER_MARKS.any() { mark => platform.is_there(mark) }) { return "Start this container with: $CONTAINER_OPTIONS" }
     if kernel_setting("kernel/apparmor_restrict_unprivileged_userns") == "1" { return "Let bubblewrap make sandboxes: $APPARMOR_RULES" }
     if kernel_setting("kernel/unprivileged_userns_clone") == "0" { return "Let programs make sandboxes: sudo sysctl -w kernel.unprivileged_userns_clone=1" }
     if kernel_setting("user/max_user_namespaces") == "0" { return "Let programs make sandboxes: sudo sysctl -w user.max_user_namespaces=15000" }
@@ -33,4 +33,4 @@ priv fn bubblewrap_fix() -> str needs { std.sys.Fs } {
 }
 
 /// Empty when this kernel doesn't have it.
-priv fn kernel_setting(name: str) -> str needs { std.sys.Fs } { text_at("/proc/sys/$name").trim().clone() }
+priv fn kernel_setting(name: str) -> str needs { std.sys.Fs } { platform.text_at("/proc/sys/$name").trim().clone() }

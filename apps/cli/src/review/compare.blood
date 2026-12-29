@@ -207,7 +207,7 @@ priv fn Review.add_folder_mode(mut review: Review, box: Sandbox, move entry: Cha
 
 /// Whether the place of `change` in the original is `path`, or on the way to it.
 pub fn Change.leads_to(change: Change, path: str) -> bool {
-    !change.is_folder_mode() && (path.starts_with("${change.path}/") || (!change.replaces.is_empty() && lies_at(path, change.replaces)))
+    !change.is_folder_mode() && (path.starts_with("${change.path}/") || (!change.replaces.is_empty() && platform.lies_at(path, change.replaces)))
 }
 
 /// The names in a folder of the original in lower case. They are only read when something is new in the copy.
@@ -284,7 +284,7 @@ priv fn Sandbox.is_as_copied(box: Sandbox, entry: Change) -> bool needs { std.sy
 /// Whether no accept brings this path, whatever is there: Purgatory itself, and the user's secrets and env files, which the copy
 /// left out.
 pub fn Sandbox.never_takes(box: Sandbox, path: str) -> bool {
-    is_purgatory_itself(path) || box.removed.any() { removed => lies_at(std.text.ascii_lower_str(path), std.text.ascii_lower_str(removed)) }
+    is_purgatory_itself(path) || box.removed.any() { removed => platform.lies_at(std.text.ascii_lower_str(path), std.text.ascii_lower_str(removed)) }
 }
 
 /// Whether an entry stays on its own side: git's own data, Purgatory itself, the user's env files, Finder's notes, sockets and
@@ -334,16 +334,16 @@ priv fn Sandbox.same_on_both_sides(box: Sandbox, entry: Change, folder: Folder) 
 /// Whether two files or links are the same: the kind, the mode of a file, and the content.
 priv fn same_entry(a: str, first: std.sys.Stat, b: str, second: std.sys.Stat) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if first.kind != second.kind { return false }
-    if first.kind is .Symlink { return link_target(a)? == link_target(b)? }
+    if first.kind is .Symlink { return platform.link_target(a)? == platform.link_target(b)? }
     first.kind is .File && has_same_mode(first, second) && first.len == second.len && same_bytes(a, b)?
 }
 
 const COMPARED_AT_ONCE: u64 = 1_048_576
 
 priv fn same_bytes(a: str, b: str) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let left = open_file(a)?
+    let left = platform.open_file(a)?
     defer std.sys.Fs.close_quiet(move left)
-    let right = open_file(b)?
+    let right = platform.open_file(b)?
     defer std.sys.Fs.close_quiet(move right)
     let from_left = std.bytes.Bytes.new()
     let from_right = std.bytes.Bytes.new()
@@ -358,8 +358,8 @@ priv fn same_bytes(a: str, b: str) -> bool needs { std.sys.Fs, std.os.Libc } fai
     }
 }
 
-pub fn Sandbox.in_original(box: Sandbox, path: str) -> str { without_links("${box.original}/$path") }
+pub fn Sandbox.in_original(box: Sandbox, path: str) -> str { platform.without_links("${box.original}/$path") }
 
-pub fn Sandbox.in_copy(box: Sandbox, path: str) -> str { without_links("${box.project()}/$path") }
+pub fn Sandbox.in_copy(box: Sandbox, path: str) -> str { platform.without_links("${box.project()}/$path") }
 
-pub fn Sandbox.in_base(box: Sandbox, path: str) -> str { without_links("${box.base()}/$path") }
+pub fn Sandbox.in_base(box: Sandbox, path: str) -> str { platform.without_links("${box.base()}/$path") }

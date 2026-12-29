@@ -29,14 +29,14 @@ priv fn patch_of(box: Sandbox, seen: Change) -> std.bytes.Bytes needs { std.sys.
     let (change, root) = box.own_change(seen)
     let patch = std.bytes.Bytes.new()
     if root == box.original && change.before is .Some(before) && box.moved(change.path, before) && !(before.kind is .Dir) {
-        patch.push_str("$NOT_IN_PATCH, because it also changed in the original: ${named(change.path)}\n")
+        patch.push_str("$NOT_IN_PATCH, because it also changed in the original: ${plain_text.named(change.path)}\n")
         return patch
     }
     let old = content_of(root, change.path, change.before)?
     let new = content_of(box.project(), change.path, change.after)?
     let both_files = change.before is .Some(before) && before.kind is .File && change.after is .Some(after) && after.kind is .File
     if both_files && old is .Some(a) && new is .Some(b) && (a.bytes.is_none() || b.bytes.is_none()) && a.len == b.len
-        && same_bytes(without_links("$root/${change.path}"), box.in_copy(change.path))?
+        && same_bytes(platform.without_links("$root/${change.path}"), box.in_copy(change.path))?
     {
         // Then only the mode can be new.
         old = .Some(Content { bytes: .Some(std.bytes.Bytes.new()), ..a.clone() })
@@ -45,7 +45,7 @@ priv fn patch_of(box: Sandbox, seen: Change) -> std.bytes.Bytes needs { std.sys.
     let is_whole = !(old is .Some(a) && a.bytes.is_none()) && !(new is .Some(b) && b.bytes.is_none())
     let target = box.new_target(change)?
     if !is_whole && !target.is_empty() {
-        patch.push_str("$NOT_IN_PATCH, because it was binary or longer than 4 MB: ${named(change.path)} is now a link to ${named(target)}\n")
+        patch.push_str("$NOT_IN_PATCH, because it was binary or longer than 4 MB: ${plain_text.named(change.path)} is now a link to ${plain_text.named(target)}\n")
     } else if is_whole && change.before is .Some(before) && change.after is .Some(after) && before.kind != after.kind {
         // Git, too, writes a file that became a link as a deletion and an addition. It refuses one without the other.
         push_patch(mut patch, change.path, old, .None)
@@ -64,8 +64,8 @@ pub fn Sandbox.new_target(box: Sandbox, change: Change) -> str needs { std.sys.F
 }
 
 priv fn push_patch(mut patch: std.bytes.Bytes, path: str, old: Option<Content>, new: Option<Content>) {
-    let from = quoted("a/$path")
-    let to = quoted("b/$path")
+    let from = plain_text.quoted("a/$path")
+    let to = plain_text.quoted("b/$path")
     let head = "diff --git $from $to\n"
     let has_new_mode = false
     let old_bytes: Option<std.bytes.Bytes> = .Some(std.bytes.Bytes.new())
@@ -99,7 +99,7 @@ priv fn push_patch(mut patch: std.bytes.Bytes, path: str, old: Option<Content>, 
             patch.push_bytes(diff.format_unified_raw(a, b, "${labels.0}$tab", "${labels.1}$tab", CONTEXT_LINES))
         }
         // Without its new mode, or the file would look as if it had arrived.
-        _ => patch.push_str("$NOT_IN_PATCH, because it is binary or longer than 4 MB: ${named(path)}\n"),
+        _ => patch.push_str("$NOT_IN_PATCH, because it is binary or longer than 4 MB: ${plain_text.named(path)}\n"),
     }
 }
 
@@ -109,17 +109,17 @@ priv fn content_of(root: str, path: str, entry: Option<std.sys.Stat>) -> Option<
     needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError }
 {
     let .Some(stat) = entry else { return .None }
-    let at = without_links("$root/$path")
+    let at = platform.without_links("$root/$path")
     match stat.kind {
         .Symlink => {
             let target = std.bytes.Bytes.new()
-            target.push_str(seen_target(at, stat)? ?? fail std.sys.IoError { kind: .NotFound, path: "$root/$path" })
+            target.push_str(platform.seen_target(at, stat)? ?? fail std.sys.IoError { kind: .NotFound, path: "$root/$path" })
             .Some(Content { mode: "120000", len: stat.len, bytes: .Some(target) })
         }
         .File => {
             let mode = if stat.mode & 0o100 == 0 { "100644" } else { "100755" }
             if stat.len > LONGEST_SHOWN { return .Some(Content { mode, len: stat.len, bytes: .None }) }
-            let file = open_file(at)?
+            let file = platform.open_file(at)?
             defer std.sys.Fs.close_quiet(move file)
             if std.sys.Fs.stat_fd(file)?.inode != stat.inode { fail std.sys.IoError { kind: .NotFound, path: "$root/$path" } }
             let bytes = std.sys.Fs.read_regular_bounded_fd(file, LONGEST_SHOWN)?

@@ -42,7 +42,7 @@ priv fn accept_into_branch(known: Sandbox, home: str, branch: str, read: Reading
     defer { let _ = try std.sys.Fs.remove_tree(place) }
     let tip = box.commit_rest(home, rest)?
     if box.ask_inside(home, PACK, [tip.clone()], tips)?.starts_with("nothing") { fail nothing_for_branch(box, rest) }
-    take_bundle(without_links("${box.temp()}/purgatory-branch/bundle"), "$place/bundle")?
+    take_bundle(platform.without_links("${box.temp()}/purgatory-branch/bundle"), "$place/bundle")?
     let commits = box.fetch_apart(place, tips)?
     let covered: Option<Set<str>> = if only_tip { .Some(review.shown_paths()) } else { .None }
     box.refuse_unseen(place, tips, commits, review.history.taken(), tip, rest, covered)?
@@ -94,9 +94,9 @@ pub fn Sandbox.own_branch(box: Sandbox) -> str { "purgatory/${box.id}" }
 
 /// What arrived in this branch, and what didn't, in whole sentences.
 priv fn about_landed(landed: Landed, branch: str, id: str) -> Vec<str> {
-    let word = shell_word(branch)
+    let word = plain_text.shell_word(branch)
     let sentences: Vec<str> = [
-        "${if landed.is_new { "Made the branch" } else { "Added to the branch" }} $word: ${counted(landed.commits, "commit")}. To read: git log -p HEAD..$word",
+        "${if landed.is_new { "Made the branch" } else { "Added to the branch" }} $word: ${plain_text.counted(landed.commits, "commit")}. To read: git log -p HEAD..$word",
         "Your files are as before. To bring the branch into them: git merge $word",
     ]
     sentences.append_move(landed.missing(id))
@@ -114,8 +114,8 @@ pub fn Landed.missing(landed: Landed, id: str) -> Vec<str> {
 
 priv fn not_in_branch(ignored: Vec<str>, left_out: Vec<str>) -> Vec<str> {
     let sentences: Vec<str> = []
-    if !ignored.is_empty() { sentences.push("Not in the branch, because git ignores it: ${few_of(ignored)}") }
-    if !left_out.is_empty() { sentences.push("Not copied: ${few_of(left_out)}") }
+    if !ignored.is_empty() { sentences.push("Not in the branch, because git ignores it: ${plain_text.few_of(ignored)}") }
+    if !left_out.is_empty() { sentences.push("Not copied: ${plain_text.few_of(left_out)}") }
     sentences
 }
 
@@ -249,13 +249,13 @@ priv fn lists_of_uncommitted(printed: str) -> Vec<Vec<str>> fails { Error } {
 priv fn Sandbox.uncommitted(box: Sandbox, home: str, review: Review) -> Uncommitted
     needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError }
 {
-    let lists = lists_of_uncommitted(box.ask_inside(home, UNCOMMITTED, [text_at(box.known_commits()).lines().get_cloned(0) ?? ""], "")?)?
+    let lists = lists_of_uncommitted(box.ask_inside(home, UNCOMMITTED, [platform.text_at(box.known_commits()).lines().get_cloned(0) ?? ""], "")?)?
     let committed = set_of(lists[2])
     let reviewed = set_of([change.path.clone() for change in review.changes])
 
     // Git doesn't answer about a path that something else than a folder leads to.
     let others = set_of([change.path.clone() for change in review.changes if change.after is .Some(after) && !(after.kind is .Dir)])
-    let paths = [path.clone() for path in reviewed.items() if !(folders_down_to(folder_of(path)).any() { folder => others.contains(folder) })]
+    let paths = [path.clone() for path in reviewed.items() if !(platform.folders_down_to(platform.folder_of(path)).any() { folder => others.contains(folder) })]
     let ignored = set_of(box.ask_inside(home, "git check-ignore -z --stdin || [ $$? = 1 ]", [], std.text.join(["$path\0" for path in paths], ""))?.split("\0"))
 
     let rest = Uncommitted {}
@@ -274,7 +274,7 @@ priv fn Sandbox.uncommitted(box: Sandbox, home: str, review: Review) -> Uncommit
     for record in lists[1] {
         let path = record[2..record.len()].clone()
         if box.never_takes(path) || is_finder_name(path) { continue }
-        if (folders_down_to(folder_of(path)).any() { folder => others.contains(folder) }) {
+        if (platform.folders_down_to(platform.folder_of(path)).any() { folder => others.contains(folder) }) {
             rest.gone.push(path)
             continue
         }
@@ -289,7 +289,7 @@ priv fn Sandbox.uncommitted(box: Sandbox, home: str, review: Review) -> Uncommit
     }
 
     // The folder says enough about what is in it.
-    rest.ignored = [path.clone() for path in paths if ignored.contains(path) && !(folders_down_to(folder_of(path)).any() { folder => ignored.contains(folder) })]
+    rest.ignored = [path.clone() for path in paths if ignored.contains(path) && !(platform.folders_down_to(platform.folder_of(path)).any() { folder => ignored.contains(folder) })]
     rest.ignored.sort()
     // A commit arrives as it is, also with Finder's notes in it.
     rest.left_out = [path.clone() for path in review.left_out if !committed.contains(path)]
@@ -396,7 +396,7 @@ priv fn Sandbox.refuse_unseen(box: Sandbox, place: str, tips: str, commits: Vec<
     let shown: Map<str, Set<str>> = Map.new()
     shown.insert(last.clone(), set_of(rest.paths()))
     for commit in reviewed { shown.insert(commit.hash.clone(), set_of(commit.files)) }
-    let recorded = text_at(box.known_commits()).lines()
+    let recorded = platform.text_at(box.known_commits()).lines()
     // The review named these before an accept brought their files. What is below them, it may not have seen.
     let brought = set_of([name[1..name.len()].clone() for name in recorded if name.starts_with(ONLY_FILES)])
     let known = std.text.join(["^$name\n" for name in tips.lines()], "")
@@ -414,7 +414,7 @@ priv fn Sandbox.refuse_unseen(box: Sandbox, place: str, tips: str, commits: Vec<
         let .Some(files) = shown.get_view(commit.hash) else { fail .UnfitCommits { id: box.id.clone(), reason: "include one that the review didn't show,", path: commit.hash.clone() } }
         for path in commit.files {
             // Where a folder became a file, all that was in the folder is gone. The user can have deleted it before.
-            if commit.hash == last && (folders_down_to(folder_of(path)).any() { folder => made.contains(folder) }) { continue }
+            if commit.hash == last && (platform.folders_down_to(platform.folder_of(path)).any() { folder => made.contains(folder) }) { continue }
             if !files.contains(path) { fail .UnfitCommits { id: box.id.clone(), reason: "hold a file that the review didn't show,", path: path.clone() } }
         }
     }

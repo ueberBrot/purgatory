@@ -63,13 +63,13 @@ pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
     }
     match event {
         .Created => story.note(.Note, at, "Copied the project"),
-        .FileChanged { path, edited } => story.note(.Note, at, "MCP ${if edited { "edited" } else { "wrote" }} ${named(path)}"),
+        .FileChanged { path, edited } => story.note(.Note, at, "MCP ${if edited { "edited" } else { "wrote" }} ${plain_text.named(path)}"),
         .Started { command, cwd, allow, listen, env } => {
-            let lines = shell_line(command).split("\n")
+            let lines = plain_text.shell_line(command).split("\n")
             story.commands.insert(of.run.clone(), shortened(lines[0]))
             story.note(.Command, at, "$$ ${lines[0]}")
             for line in lines.slice(1, lines.len()) { story.add(.Command, "  $line") }
-            if cwd != "." { story.add(.Detail, "In the folder ${named(cwd)}") }
+            if cwd != "." { story.add(.Detail, "In the folder ${plain_text.named(cwd)}") }
             if !allow.is_empty() { story.add(.Detail, "May reach ${std.text.join(allow, ", ")}") }
             if !listen.is_empty() { story.add(.Detail, "May serve on port ${std.text.join(["$port" for port in listen], ", ")}") }
             if !env.is_empty() { story.add(.Detail, "Got the variables ${std.text.join(env, ", ")}") }
@@ -82,7 +82,7 @@ pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
         .Blocked(_) => {},
         .Ssh { call, refused } => {
             story.go_on(of.run, at)
-            story.add(if refused { .Warning } else { .Detail }, "${if refused { "Refused ssh" } else { "Used your SSH:" }} ${shown_path(call)}")
+            story.add(if refused { .Warning } else { .Detail }, "${if refused { "Refused ssh" } else { "Used your SSH:" }} ${plain_text.shown_path(call)}")
         }
         .Ended { status, ms, blocked, not_public, more_blocked, left_out } => {
             let end = "${ending(status)} after ${duration(ms)}"
@@ -93,7 +93,7 @@ pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
             if left_out is .Some(bytes) { story.add(.Warning, "The log is too long to take the last ${size_of(bytes)} of output") }
             story.run = ""
         }
-        .Accepted { changes, stays, branch } => story.note(.Good, at, "Accepted ${counted(changes, "change")}${if branch is .Some(name) { " into the branch $name" } else { "" }}${if stays { ", and kept the sandbox" } else { "" }}"),
+        .Accepted { changes, stays, branch } => story.note(.Good, at, "Accepted ${plain_text.counted(changes, "change")}${if branch is .Some(name) { " into the branch $name" } else { "" }}${if stays { ", and kept the sandbox" } else { "" }}"),
         .Discarded => story.note(.Note, at, "Discarded the sandbox"),
     }
 }
@@ -158,7 +158,7 @@ priv fn Story.add_output(mut story: Story, text: str) {
 /// What a terminal would show of a line at the end: a carriage return begins it again, as progress bars do.
 priv fn as_shown(line: str, mut escape: ansi.Pending) -> str {
     // Nearly all lines are plain.
-    if escape is .None && end_of_run(std.bytes.of_str(line), 0, true) == line.len() { return line.clone() }
+    if escape is .None && plain_text.end_of_run(std.bytes.of_str(line), 0, true) == line.len() { return line.clone() }
     let plain = std.bytes.Bytes.new()
     ansi.strip_into(std.bytes.of_str(line), mut escape, .All, mut plain)
     let parts = [part.clone() for part in std.text.from_utf8_lossy(plain).split("\r") if !part.is_empty()]
@@ -175,7 +175,7 @@ priv fn log_rows(line: LogLine, cols: u64) -> Vec<LogRow> {
     let is_heading = line.kind is .Sandbox || line.kind is .Day
     let sign = line.kind.sign()
     let indent: u64 = if is_heading { 0 } else if sign.is_empty() { 10 } else { 12 }
-    let parts: Vec<str> = [visible(std.bytes.of_str(line.text))]
+    let parts: Vec<str> = [plain_text.visible(std.bytes.of_str(line.text))]
     if cols > indent + 20 { parts = wrapped(parts[0], cols - indent) }
     let rows: Vec<LogRow> = []
     for text in move parts {
@@ -183,7 +183,7 @@ priv fn log_rows(line: LogLine, cols: u64) -> Vec<LogRow> {
         let time = if is_first { line.time } else { "" }
         rows.push(LogRow {
             kind: line.kind,
-            time: if is_heading { "" } else { padded(time, 10) },
+            time: if is_heading { "" } else { plain_text.padded(time, 10) },
             // The bar beside the output goes on, other signs stand only once.
             sign: if sign.is_empty() { "" } else if is_first || line.kind is .Output { "$sign " } else { "  " },
             text,

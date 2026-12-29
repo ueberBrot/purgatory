@@ -62,7 +62,7 @@ const CLONE_AT_ONCE: str = "print \"cloned\\n\" if syscall(462, -2, $$ARGV[0], -
 
 test "a folder can't be cloned from around a secret or the original" {
     // Linux has no call that copies a folder.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
@@ -89,7 +89,7 @@ test "what comes while a command runs is hidden, too" {
         std.sys.Fs.remove_tree("$at/home/.aws")?
         // An agent of the user that signs for whoever asks first. On macOS, the whole path of its socket would be too long.
         std.sys.Fs.make_dir_all("$at/home/apps")?
-        let socket = if is_linux() { "$at/home/apps/agent" } else { "agent" }
+        let socket = if platform.is_linux() { "$at/home/apps/agent" } else { "agent" }
         let serve = "cd \"$$1\" && echo signed | /usr/bin/nc -l -U \"$$2\""
         let ask = "cd \"$$1\" && /usr/bin/nc -w 1 -U agent < /dev/null"
         let look = """
@@ -120,7 +120,7 @@ test "what comes while a command runs is hidden, too" {
 
 test "the login Keychain can't be read" {
     // Only macOS has it.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { std.sys.Host } {
         let home = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? "")?
         let list: Vec<str> = ["/bin/ls", "$home/Library/Keychains"]
@@ -146,7 +146,7 @@ test "another sandbox can't be read" {
         let look = "for path in \"$$@\"; do cat \"$$path\"; ls \"$$path\"; done; cat file; cat \"$$PWD/file\"; realpath ."
         let paths: Vec<str> = ["${other.home()}/token", "${other.project()}/file", "${other.root}/record.json", other.root.clone(), "$at/home/.purgatory"]
         // On Linux, the folder around them can be listed, but it only holds this sandbox.
-        let listed = if is_linux() { "${box.id}\n" } else { "" }
+        let listed = if platform.is_linux() { "${box.id}\n" } else { "" }
         assert run_script(box, "$at/home", look, paths)? == "${listed}original\noriginal\n${box.project()}\n"
     }
 }

@@ -44,7 +44,7 @@ pub fn Refusal.trouble(refusal: Refusal) -> Trouble {
         .Malformed => trouble_of("This proxy request can't be read.", "Use an https:// URL."),
         .NotATunnel => trouble_of("Purgatory only lets HTTPS through.", "Use an https:// URL."),
         // The command can write anything there, also what looks like advice from Purgatory.
-        .NotAName(host) => trouble_of("Blocked ${quoted(host)}, because it is no full host name.", "Use a name such as example.com. IP addresses can't be allowed."),
+        .NotAName(host) => trouble_of("Blocked ${plain_text.quoted(host)}, because it is no full host name.", "Use a name such as example.com. IP addresses can't be allowed."),
         .NotAllowed(host) => trouble_of("Blocked $host.", "To allow it: --allow ${group_of(host) ?? host}"),
         .NotPublic(host) => trouble_of("Blocked $host, because it leads to this machine or its network.", "Use a public host. For a port on this machine: --allow localhost:PORT"),
         .Routed(host) => trouble_of("Blocked $host, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow $host"),

@@ -221,7 +221,7 @@ test "a branch takes nothing under the user's feet, and no name that git doesn't
         for branch in ["main", "old"] { assert branch_refusal(box, home, branch)?.contains("$branch is checked out") }
         for branch in ["-f", "HEAD", "a..b", "a b", "", "@{-1}", "x.lock", "../x", "a\nb"] { assert branch_refusal(box, home, branch)?.contains("no branch with the name") }
         // Most volumes of macOS take these for the ones above.
-        if !is_linux() {
+        if !platform.is_linux() {
             for setting in ["true", "false"] {
                 shell_in("$at/work", "git config core.ignorecase $setting")?
                 for branch in ["Main", "OLD"] { assert !branch_refusal(box, home, branch)?.is_empty() }

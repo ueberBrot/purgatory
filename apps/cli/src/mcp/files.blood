@@ -118,7 +118,7 @@ priv fn portion(text: str, first: u64, most: Option<u64>) -> str {
     if text.is_empty() { return "[The file is empty.]" }
     let count = line_count(text)
     let skipped = std.num.max(first, 1) - 1
-    if skipped >= count { return "[The file has only ${counted(count, "line")}.]" }
+    if skipped >= count { return "[The file has only ${plain_text.counted(count, "line")}.]" }
     // Not once per line, because a file can have millions of them.
     let bytes = std.bytes.of_str(text)
     let start: u64 = 0

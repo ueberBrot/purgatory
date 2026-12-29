@@ -25,7 +25,7 @@ priv fn bubblewrap_call(rules: SandboxRules, command: Vec<str>) -> Vec<str> need
     for path in secrets { hidden.append_move(ways_to(path, mounts, true)) }
     for folder in NEW_FOLDERS { hidden.append_move(ways_to(folder, mounts, false)) }
     // Such a folder can be somewhere else, too, so that a new and empty one in its place doesn't hide it.
-    for folder in socket_folders()? { hidden.append_move(["$way/" for way in ways_to(folder, mounts, false) if !lies_at_any(way, NEW_FOLDERS.to_vec())]) }
+    for folder in socket_folders()? { hidden.append_move(["$way/" for way in ways_to(folder, mounts, false) if !platform.lies_at_any(way, NEW_FOLDERS.to_vec())]) }
     if is_wsl() { hidden.append_move(windows_drives(list)) }
     let call: Vec<str> = []
     if rules.sandboxes is .Some(folder) { call.append_move(["/bin/sh", "-c", OPEN_FILTER, "sh", call_filter(folder)?]) }
@@ -78,9 +78,9 @@ priv fn socket_folders() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoErro
     let named: Set<str> = Set.new()
     for line in kernel_list("/proc/net/unix")?.lines() {
         let at = line.find(" /") ?? continue
-        let folder = folder_of(line[at + 1..line.len()].clone())
+        let folder = platform.folder_of(line[at + 1..line.len()].clone())
         // Bubblewrap gets no path that isn't UTF-8, so the folder above has to be looked at.
-        while folder.contains("\u{FFFD}") { folder = folder_of(folder) }
+        while folder.contains("\u{FFFD}") { folder = platform.folder_of(folder) }
         named.insert(folder)
     }
     let folders: Vec<str> = []

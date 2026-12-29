@@ -126,14 +126,14 @@ priv fn PushGuard.allowed_change(mut guard: PushGuard, line: str, made: Map<str,
     }
     let (old, new, name) = (words[0].clone(), words[1].clone(), words[2].clone())
     let new_name = "Push to a new branch: git push origin HEAD:refs/heads/NEW-NAME"
-    if !name.starts_with("refs/heads/") { fail refuse_ssh("From the sandbox, git can push only branches, not ${named(name)}.", "The user can push it from the project.") }
-    let branch = named(name["refs/heads/".len()..name.len()].clone())
+    if !name.starts_with("refs/heads/") { fail refuse_ssh("From the sandbox, git can push only branches, not ${plain_text.named(name)}.", "The user can push it from the project.") }
+    let branch = plain_text.named(name["refs/heads/".len()..name.len()].clone())
     if is_no_hash(new) { fail refuse_ssh("From the sandbox, git can't delete the branch $branch.", "The user can delete it from the project.") }
     if is_no_hash(old) {
         if guard.has.contains(name) { fail refuse_ssh("The branch $branch is already there.", new_name) }
         if guard.spelled.is_none() { guard.spelled = .Some(SpelledNames.of(guard.has)) }
         if guard.spelled is .Some(names) && names.other_spelling(name) is .Some(other) {
-            fail refuse_ssh("The branch $branch is ${named(other.replace("refs/heads/", ""))} in another spelling, and some servers take one for the other.", new_name)
+            fail refuse_ssh("The branch $branch is ${plain_text.named(other.replace("refs/heads/", ""))} in another spelling, and some servers take one for the other.", new_name)
         }
     } else if made.get_cloned(name) != .Some(old) {
         // What nobody but this sandbox pushed can also be replaced, as after a rebase.
@@ -155,7 +155,7 @@ pub fn SpelledNames.of(names: Set<str>) -> SpelledNames {
     let known = SpelledNames {}
     let folders: Set<str> = Set.new()
     for name in names.items_view() {
-        for folder in folders_down_to(folder_of(name)) { folders.insert(folder.clone()) }
+        for folder in platform.folders_down_to(platform.folder_of(name)) { folders.insert(folder.clone()) }
         known.add(name, false)
     }
     for folder in folders.items_view() { known.add(folder, true) }
@@ -172,7 +172,7 @@ priv fn SpelledNames.add(mut known: SpelledNames, name: str, is_folder: bool) {
 
 /// A name on the server that a volume can take for this new one, or for a folder that it is in.
 pub fn SpelledNames.other_spelling(known: SpelledNames, name: str) -> Option<str> {
-    let wanted = folders_down_to(folder_of(name))
+    let wanted = platform.folders_down_to(platform.folder_of(name))
     wanted.push(name.clone())
     for part in wanted {
         let folded = folded_name(part)
@@ -188,7 +188,7 @@ pub fn SpelledNames.other_spelling(known: SpelledNames, name: str) -> Option<str
 priv fn folded_name(name: str) -> str {
     if name.is_ascii() { return std.text.lower(name) }
     let whole = ""
-    for char in with_hidden(name, { _char, _before => .Some("") }).chars() {
+    for char in plain_text.with_hidden(name, { _char, _before => .Some("") }).chars() {
         let known = SEVERAL_LETTERS.find_index() { pair => pair.0 == char }
         if known is .Some(i) { whole.push(SEVERAL_LETTERS[i].1) } else if (GREEK_WITH_IOTA.any() { range => char >= range.0 && char <= range.1 }) {
             // Whatever else is on that letter: two of these count as one, see `may_be_same_file`.

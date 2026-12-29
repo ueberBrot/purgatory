@@ -15,13 +15,13 @@ priv fn origin_of(box: Sandbox, now: i64, width: u64) -> str {
 /// The path of a project, with `~` for the user's home.
 priv fn project_path(path: str, home: str) -> str {
     if path == home { return "~" }
-    if path.starts_with("$home/") { "~${shown_path(path[home.len()..path.len()])}" } else { shown_path(path) }
+    if path.starts_with("$home/") { "~${plain_text.shown_path(path[home.len()..path.len()])}" } else { plain_text.shown_path(path) }
 }
 
 /// The cells that a name from the sandbox takes in a sentence. The list of files shows more of it.
 const SHORT_NAME: u64 = 40
 
-priv fn project_name(box: Sandbox) -> str { shown_path(std.path.file_name(box.original) ?? box.original) }
+priv fn project_name(box: Sandbox) -> str { plain_text.shown_path(std.path.file_name(box.original) ?? box.original) }
 
 pub fn Status.mark(status: Status) -> str {
     match status {
@@ -66,20 +66,20 @@ priv fn notices_on(entry: Entry) -> Vec<str> {
     if !entry.trouble.is_empty() { notices.push("${std.text.replace(entry.trouble, "\n\n", " ")} If the project is gone, discard this sandbox.") }
     if entry.review is .Some(review) {
         if entry.status() is .Diverged {
-            notices.push("${few_of(review.conflicts, SHORT_NAME)} changed in your project after it was copied. Press a to merge both sides.")
+            notices.push("${plain_text.few_of(review.conflicts, SHORT_NAME)} changed in your project after it was copied. Press a to merge both sides.")
         }
         if !review.clashes.is_empty() {
-            let paths = few_of(review.clashes, SHORT_NAME)
+            let paths = plain_text.few_of(review.clashes, SHORT_NAME)
             notices.push("$paths changed in your project too, in ways that don't fit together. Press a to read what to do.")
         }
         if !review.in_the_way.is_empty() {
             let is = if review.in_the_way.len() == 1 { "is" } else { "are" }
             let where = "$is only in your project, in a folder that the sandbox no longer has"
-            notices.push("${few_of(review.in_the_way, SHORT_NAME)} $where. Press a to read what to do.")
+            notices.push("${plain_text.few_of(review.in_the_way, SHORT_NAME)} $where. Press a to read what to do.")
         }
         if !review.left_out.is_empty() {
             let it = if review.left_out.len() == 1 { "it" } else { "them" }
-            let paths = few_of(review.left_out, SHORT_NAME)
+            let paths = plain_text.few_of(review.left_out, SHORT_NAME)
             notices.push("$paths will stay behind, because accept never copies $it. Copy $it yourself if you need $it.")
         }
         for sentence in entry.about_commits { notices.push(sentence.clone()) }
@@ -99,7 +99,7 @@ priv fn tally(review: Review) -> str {
     if total.changed > 0 { parts.push("${total.changed} changed") }
     if total.added > 0 { parts.push("${total.added} new") }
     if total.deleted > 0 { parts.push("${total.deleted} deleted") }
-    "${counted(review.changes.len(), "change")} (${std.text.join(parts, ", ")})"
+    "${plain_text.counted(review.changes.len(), "change")} (${std.text.join(parts, ", ")})"
 }
 
 /// `text` in lines of at most `width` cells.

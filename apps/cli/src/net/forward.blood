@@ -153,7 +153,7 @@ priv fn wait_for_server(port: u16, wanted: bool) -> bool needs { std.sys.Fs, std
 /// Whether something in this network listens on the port. Connecting would tell, too, but the server would see it.
 priv fn has_server(port: u16) -> bool needs { std.sys.Fs } {
     for list in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        for line in text_at(list).lines() { if is_listening(line, port) { return true } }
+        for line in platform.text_at(list).lines() { if is_listening(line, port) { return true } }
     }
     false
 }

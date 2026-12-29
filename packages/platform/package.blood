@@ -1,0 +1,6 @@
+Package {
+    name: "platform"
+    caps: [.Fs]
+    test_caps: [.Env]
+    ffi: Ffi {}
+}

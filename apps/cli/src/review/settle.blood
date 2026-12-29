@@ -18,7 +18,7 @@ pub struct Accepting {
 pub fn Sandbox.quiet_folders(box: Sandbox, review: Review) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let around: Set<str> = Set.new()
     for change in review.changes {
-        around.insert(folder_of(change.path))
+        around.insert(platform.folder_of(change.path))
         if change.is_folder_mode() { around.insert(change.path.clone()) }
     }
     let quiet: Vec<str> = []
@@ -128,7 +128,7 @@ pub fn Sandbox.settle(box: Sandbox, accepted: Accepting, quiet: Vec<str>, cleare
     save_record(next)?
     box.forget_shown(paths, [])?
     std.sys.Fs.remove_tree(box.arriving())?
-    let_file_times_pass()
+    platform.let_file_times_pass()
     next
 }
 
@@ -148,7 +148,7 @@ priv fn Sandbox.renew_base(box: Sandbox, arrived: Map<str, u16>, seen: Map<str, 
     // The folders to write into, which have to be open for that, with the modes that they get in the end.
     let modes: Map<str, u16> = Map.new()
     for path in known {
-        for folder in folders_down_to(path) {
+        for folder in platform.folders_down_to(path) {
             if modes.contains(folder) { continue }
             let .Some(then) = base.entry(folder)? else { break }
             if !(then.kind is .Dir) { break }
@@ -169,7 +169,7 @@ priv fn Sandbox.renew_base(box: Sandbox, arrived: Map<str, u16>, seen: Map<str, 
     for path in known {
         if !arrived.contains(path) { continue }
         let .Some(after) = copy.entry(path)? else { continue }
-        for folder in folders_down_to(if after.kind is .Dir { path.clone() } else { folder_of(path) }) {
+        for folder in platform.folders_down_to(if after.kind is .Dir { path.clone() } else { platform.folder_of(path) }) {
             if !inodes.copy.contains("$folder/") { inodes.copy.insert("$folder/", NOT_COPIED) }
             if modes.contains(folder) { continue }
             let place = "${box.base()}/$folder"
@@ -184,7 +184,7 @@ priv fn Sandbox.renew_base(box: Sandbox, arrived: Map<str, u16>, seen: Map<str, 
         match after.kind {
             .Dir => modes.insert(path.clone(), arrived.get_cloned(path) ?? after.mode),
             _ if !is_seen => {}
-            .Symlink => if seen_target(box.in_copy(path), after)? is .Some(to) { std.sys.Fs.symlink(to, place)? },
+            .Symlink => if platform.seen_target(box.in_copy(path), after)? is .Some(to) { std.sys.Fs.symlink(to, place)? },
             _ => if !clone_reviewed(box.in_copy(path), place, after)? { std.sys.Fs.remove(place)? }
         }
     }
@@ -200,7 +200,7 @@ pub struct Side { root: str, folders: Map<str, Map<str, std.sys.Stat>> = Map.new
 pub fn Side.of(root: str) -> Side { Side { root: root.clone() } }
 
 pub fn Side.entry(mut side: Side, path: str) -> Option<std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let folder = folder_of(path)
+    let folder = platform.folder_of(path)
     if !side.folders.contains(folder) {
         let is_there = folder.is_empty() || is_dir(side.entry(folder)?)
         side.folders.insert(folder.clone(), if is_there { entries_of("${side.root}/$folder")? } else { Map.new() })

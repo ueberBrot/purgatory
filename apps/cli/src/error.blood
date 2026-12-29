@@ -89,15 +89,15 @@ pub fn Error.trouble(e: Error) -> Trouble {
         .NoProgram(name) if name.contains(" ") => trouble_of("There is no program '$name'.", "For a line of shell, use: purgatory run sh -c '...'"),
         .NoProgram(name) => trouble_of("There is no program '$name'.", "Install it, or give its whole path. Aliases and functions of your shell don't work here."),
         .WindowsProgram(name) => trouble_of("'$name' is only on a drive of Windows, which no command can reach.", "Install it in WSL, too."),
-        .NotAProgram(name) => trouble_of("'$name' can't be run.", "It has to be a file that you may execute. For a script: chmod +x ${shell_word(name)}"),
+        .NotAProgram(name) => trouble_of("'$name' can't be run.", "It has to be a file that you may execute. For a script: chmod +x ${plain_text.shell_word(name)}"),
         .OverlapsSandboxes(path) => trouble_of("$path can't be copied, because it contains Purgatory's own folder or lies inside it.", "Go to the folder of a project first."),
         .HistoryElsewhere(path) => trouble_of(
             "The git history of $path lies outside of the folder, and Purgatory can't copy it. That works for worktrees, but not for submodules, worktrees with submodules, or a repository in a folder that commands can't read.",
-            "Work in a clone of its own: git clone ${shell_word(path)} NEW_FOLDER",
+            "Work in a clone of its own: git clone ${plain_text.shell_word(path)} NEW_FOLDER",
         ),
         .HoldsSecrets(path) => trouble_of("$path can't be copied, because it lies in a folder that commands can't read, such as ~/.ssh.", "Work on a copy of it that holds no secrets."),
         .OtherVolume(path) => trouble_of("$path can't be copied.",
-            if is_linux() { "The project and all folders in it have to be on the same file system as ~/.purgatory, and in the same mount. Move the project, or start Purgatory with a HOME beside it." }
+            if platform.is_linux() { "The project and all folders in it have to be on the same file system as ~/.purgatory, and in the same mount. Move the project, or start Purgatory with a HOME beside it." }
             else { "The project and all folders in it have to be on the same APFS volume as ~/.purgatory, and you need permission to read all of it." }),
         .UnreadableIndex(path) => trouble_of(
             "Git's index in $path can't be read. Without it, Purgatory can't tell which env files are secret.", "Run 'git status' there to see what is wrong with it.",
@@ -116,8 +116,8 @@ pub fn Error.trouble(e: Error) -> Trouble {
         .StillRunning(id) => trouble_of("A command is still running in sandbox $id.", "Wait until it ends, or stop it where you started it."),
         .ReviewOutdated(id) => trouble_of("Nothing was accepted, because sandbox $id or your project changed after you read the changes.", "Read the changes again, not only their list, then accept them."),
         .UnreviewedHistory(id) => trouble_of("Nothing was accepted. The branch would include earlier commits that the final diff doesn't show.", "Accept the reviewed files without a branch, or review each commit in sandbox $id before using purgatory accept $id --branch NAME from the command line."),
-        .NothingChanged { id, path } => trouble_of("Sandbox $id has no change at ${named(path)}.", "The list shows what changed. Its paths start at the project's own folder: purgatory diff --list $id"),
-        .NoRepository { id, path } => trouble_of("Only a project with a git repository in its folder can have branches, and ${named(path)} has none.", "Accept the changes as files: purgatory accept $id"),
+        .NothingChanged { id, path } => trouble_of("Sandbox $id has no change at ${plain_text.named(path)}.", "The list shows what changed. Its paths start at the project's own folder: purgatory diff --list $id"),
+        .NoRepository { id, path } => trouble_of("Only a project with a git repository in its folder can have branches, and ${plain_text.named(path)} has none.", "Accept the changes as files: purgatory accept $id"),
         .BadBranch(branch) => trouble_of("Git takes no branch with the name '$branch'.", "Choose a name such as feat/login."),
         .BranchInUse(branch) => trouble_of(
             "Nothing was accepted, because $branch is checked out, and Purgatory doesn't change files behind your back.",
@@ -132,7 +132,7 @@ pub fn Error.trouble(e: Error) -> Trouble {
             if ignored.is_empty() { "See what changed: purgatory diff --list $id" } else { "Accept the changes as files: purgatory accept $id" },
         ),
         .UnfitCommits { id, reason, path } => trouble_of(
-            "Nothing was accepted. The commits $reason ${named(path)}, and that can't go into a branch.",
+            "Nothing was accepted. The commits $reason ${plain_text.named(path)}, and that can't go into a branch.",
             "Accept the changes as files: purgatory accept $id. Or take that out of the commits in the sandbox.",
         ),
         .BranchConflict { branch, paths } => trouble_of(
@@ -142,29 +142,29 @@ pub fn Error.trouble(e: Error) -> Trouble {
         .GitFailed(reason) => trouble_of("Nothing was accepted, because git refused: $reason", "Remove the cause and try again, or accept the changes as files, without --branch."),
         .UnreadableRemotes(reason) => trouble_of("--auth ssh needs the remotes of the project, but git can't read them: $reason", "To see the same, run 'git remote -v' in the project. Remove the cause and try again."),
         .NoLog(id) => trouble_of("There is no log of sandbox $id.", "'purgatory logs' shows all logs."),
-        .BadLog { path, reason } => trouble_of("The log ${named(path)} can't be used: $reason.", "Check who owns the file and its folder, and that the disk isn't full. The sandbox works without its log."),
-        .BadConfig { path, line, problem, fix } => trouble_of("The settings can't be read. Line $line of ${named(path)}: $problem", fix),
-        .TwoConfigs(folder) => trouble_of("There are two settings files in ${named(folder)}.", "Keep purgatory.blood or purgatory.json, and delete the other one."),
-        .HasConfig(path) => trouble_of("You already have a settings file.", "Change it, or delete it to start again: ${named(path)}"),
+        .BadLog { path, reason } => trouble_of("The log ${plain_text.named(path)} can't be used: $reason.", "Check who owns the file and its folder, and that the disk isn't full. The sandbox works without its log."),
+        .BadConfig { path, line, problem, fix } => trouble_of("The settings can't be read. Line $line of ${plain_text.named(path)}: $problem", fix),
+        .TwoConfigs(folder) => trouble_of("There are two settings files in ${plain_text.named(folder)}.", "Keep purgatory.blood or purgatory.json, and delete the other one."),
+        .HasConfig(path) => trouble_of("You already have a settings file.", "Change it, or delete it to start again: ${plain_text.named(path)}"),
         .NoTerminal => trouble_of("The dashboard needs a terminal.", "In a script, use 'purgatory list', 'purgatory diff' and 'purgatory accept'."),
         .NoCodexLogin => trouble_of("There is no ChatGPT login in ~/.codex/auth.json.", "Sign in with 'codex login'. Purgatory can't use a login that Codex keeps in the Keychain or a keyring."),
         .CodexLoginExpired => trouble_of("Your Codex login has run out, or is about to.", "Start codex once outside of Purgatory, which renews it. Then try again."),
         .AgentMissing { title, program } => trouble_of("$title isn't installed: there is no '$program' in your PATH.", "Install it, or add its folder to your PATH."),
         .AgentFailed { title, output } => trouble_of("$title refused: ${output.trim()}", "Remove the cause and try again, or change its settings by hand: 'purgatory mcp config' prints what belongs there."),
-        .NotForAll { path, doing } => trouble_of("This Purgatory is part of a project, or of a package manager that it doesn't know: ${named(path)}", "$doing the package @ueberbrot/purgatory there, with what installed it."),
-        .Renamed(path) => trouble_of("Only a program with the name purgatory can be upgraded, and this one is ${named(path)}.", "Rename it, or install the latest release beside it: curl -fsSL $INSTALL_SCRIPT | sh"),
+        .NotForAll { path, doing } => trouble_of("This Purgatory is part of a project, or of a package manager that it doesn't know: ${plain_text.named(path)}", "$doing the package @ueberbrot/purgatory there, with what installed it."),
+        .Renamed(path) => trouble_of("Only a program with the name purgatory can be upgraded, and this one is ${plain_text.named(path)}.", "Rename it, or install the latest release beside it: curl -fsSL $INSTALL_SCRIPT | sh"),
         .NoInstallScript(reason) => trouble_of("The install script can't be downloaded: $reason", "Check your connection, then try again."),
         .InstallerFailed(program) => trouble_of(if program == "/usr/bin/env" { "Purgatory was not upgraded." } else { "$program failed." }, "What it printed above says why. Remove the cause, then try again."),
         .OriginalChanged { id, paths, only } => trouble_of(
-            "Nothing was accepted, because your project changed after it was copied:\n${indented(paths)}", "To keep both sides: purgatory accept --merge $id${if only.any({ path => path.starts_with("-") }) { " --" } else { "" }}${std.text.join([" ${shell_word(path)}" for path in only], "")}"
+            "Nothing was accepted, because your project changed after it was copied:\n${indented(paths)}", "To keep both sides: purgatory accept --merge $id${if only.any({ path => path.starts_with("-") }) { " --" } else { "" }}${std.text.join([" ${plain_text.shell_word(path)}" for path in only], "")}"
         ),
         .ChangedMeanwhile { id, path } => trouble_of(
-            "The accept stopped, because ${named(path)} changed in your project meanwhile. Purgatory left it as it is, but some of the other changes have arrived.",
+            "The accept stopped, because ${plain_text.named(path)} changed in your project meanwhile. Purgatory left it as it is, but some of the other changes have arrived.",
             "See what is left, then accept it: purgatory diff --list $id",
         ),
         .BothChanged { copy, paths } => trouble_of(
             "Nothing was accepted, because you and the sandbox changed these in ways that don't fit together:\n${indented(paths)}",
-            "Make them the same in your project and in the copy, then accept again. The copy is in ${named(copy)}",
+            "Make them the same in your project and in the copy, then accept again. The copy is in ${plain_text.named(copy)}",
         ),
         .InTheWay(paths) => trouble_of(
             "Nothing was accepted. These files are only in your project, and the sandbox no longer has a folder for them:\n${indented(paths)}",
@@ -174,17 +174,17 @@ pub fn Error.trouble(e: Error) -> Trouble {
 }
 
 /// A command can have chosen these paths, so they are quoted.
-priv fn indented(paths: Vec<str>) -> str { std.text.join(["  ${named(path)}" for path in paths], "\n") }
+priv fn indented(paths: Vec<str>) -> str { std.text.join(["  ${plain_text.named(path)}" for path in paths], "\n") }
 
 /// What to do when the system refuses something. `path` can also be the address of a port, or empty.
 priv fn system_trouble(kind: std.sys.IoKind, path: str) -> Trouble {
     // See `without_links`.
     let place = if path.starts_with("/.nofollow/") { path["/.nofollow".len()..path.len()].clone() } else { path.clone() }
-    let file = if place.is_empty() { "FILE" } else { shell_word(place) }
-    let problem = if place.is_empty() { "${kind.message()}." } else { "${named(place)}: ${kind.message()}." }
+    let file = if place.is_empty() { "FILE" } else { plain_text.shell_word(place) }
+    let problem = if place.is_empty() { "${kind.message()}." } else { "${plain_text.named(place)}: ${kind.message()}." }
     trouble_of(problem, match kind {
         .Denied => "Check who owns it and its permissions: ls -ld $file",
-        .NotPermitted => if is_linux() {
+        .NotPermitted => if platform.is_linux() {
             "It may be locked. If this shows an i, unlock it with 'sudo chattr -i': lsattr -d $file"
         } else {
             "macOS protects it. In System Settings, under Privacy & Security, let your terminal reach its folder. If this shows uchg, unlock it with 'chflags nouchg': ls -ldO $file"

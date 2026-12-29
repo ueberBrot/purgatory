@@ -31,7 +31,7 @@ pub fn Sandbox.note_shown(box: Sandbox, whole: Review, now: Review, to_program: 
 
 priv fn Sandbox.shown_marks(box: Sandbox, to_program: bool) -> Map<str, str> needs { std.sys.Fs } {
     let marks: Map<str, str> = Map.new()
-    for line in text_at(box.shown_file(to_program)).lines() {
+    for line in platform.text_at(box.shown_file(to_program)).lines() {
         if line.len() > KEY_LENGTH { marks.insert(line[0..KEY_LENGTH].clone(), line[KEY_LENGTH..line.len()].clone()) }
     }
     marks

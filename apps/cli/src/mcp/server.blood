@@ -198,7 +198,7 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
     std.sys.Poll.register_fd(mut poller, input.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { kind: .Invalid, .. } => return, _ => ? }
 
     let project = options.project ?? "."
-    let original = real_folder(project) ?? ""
+    let original = platform.real_folder(project) ?? ""
     let state = std.sync.Mutex.new<CallState>(CallState {
         original: original.clone(),
         home: std.sys.Env.var("HOME") ?? "/",
@@ -338,7 +338,7 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
 /// A connection, its reviews and its listener belong to the same project for their entire lifetime.
 priv fn same_project(path: str, original: str) -> bool needs { std.sys.Fs } {
     if original.is_empty() { return false }
-    if !is_linux() { return real_folder(path) is .Some(actual) && actual == original }
+    if !platform.is_linux() { return platform.real_folder(path) is .Some(actual) && actual == original }
     // Resolving and statting is enough after startup. Listing the whole project on each tick is expensive.
     (try std.sys.Fs.resolve(path)).ok() is .Some(actual) && actual == original && (try std.sys.Fs.stat(actual)).ok() is .Some(info) && info.kind is .Dir
 }

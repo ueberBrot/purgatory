@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const root = path.join(import.meta.dirname, "..");
@@ -24,9 +24,6 @@ put("apps/cli/package.blood", String.raw`\n    version: `);
 
 put("apps/cli/src/main.blood", "const VERSION: str = ");
 
-for (const name of readdirSync(path.join(root, "packages"))) {
-  put(
-    `packages/${name}/package.json`,
-    String.raw`"(?:version|@ueberbrot/purgatory-[\w-]+)": `
-  );
+for (const file of globSync("packages/*/package.json", { cwd: root })) {
+  put(file, String.raw`"(?:version|@ueberbrot/purgatory-[\w-]+)": `);
 }

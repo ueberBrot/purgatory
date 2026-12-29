@@ -206,7 +206,7 @@ test "reading the history gives the settings of the copy no more rights than a c
         set_mode("${box.project()}/run", 0o755)?
         shell_in(box.project(), "$ASK_FAR git config core.sshCommand \"$$PWD/run\"")?
         let _ = history_of(box, "$at/home")?
-        assert std.sys.Fs.exists("${box.project()}/ran")? && text_at("${box.project()}/got").is_empty()
+        assert std.sys.Fs.exists("${box.project()}/ran")? && platform.text_at("${box.project()}/got").is_empty()
         assert !std.sys.Fs.exists("$at/home/escaped")?
     }
 }
@@ -222,7 +222,7 @@ test "a program that git starts for a review can't change what an accept brings"
         let seen = review_with_history(box, "$at/home")?
         put_file("${box.home()}/armed", "")?
         let refused = try { accept_sandbox(box, "$at/home", .Whole(seen))?; false } catch { Error.ReviewOutdated(_) => true, _ => ? }
-        assert refused && text_at("${box.project()}/a") == "bad\n" && text_at("$at/work/a") == "1\n"
+        assert refused && platform.text_at("${box.project()}/a") == "bad\n" && platform.text_at("$at/work/a") == "1\n"
     }
 }
 

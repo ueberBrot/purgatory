@@ -14,7 +14,7 @@ priv fn answer_git(client: std.os.Fd, box: Sandbox, access: SshAccess, refused: 
         let words = read_ssh_words(client, mut early)?
         let call = box.ssh_call(words, access) catch {
             SshRefusal { trouble } => {
-                let call = beginning_of(shell_line(words.slice(1, words.len())))
+                let call = beginning_of(plain_text.shell_line(words.slice(1, words.len())))
                 let is_new = refused.with { mut known => known.len() < MOST_REPORTED && known.insert(call.clone()) }
                 if is_new { let _ = log_event(box, .Ssh { call, refused: true }, run) }
                 fail SshRefusal { trouble }

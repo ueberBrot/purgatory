@@ -128,7 +128,7 @@ test "a merge keeps what the user only spelled anew" {
 
 test "a new name that the volume takes for a file of the user stops a merge before it begins" {
     // Here, these are different names.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()

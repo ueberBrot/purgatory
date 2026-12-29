@@ -310,7 +310,7 @@ test "a new spelling is accepted, also when the user deleted the old one" {
 
 test "one of two names of a file stays when the other changes its case" {
     // Here, these are different names.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
@@ -326,7 +326,7 @@ test "one of two names of a file stays when the other changes its case" {
 
 test "a file in a folder whose case changed doesn't cost the others" {
     // Here, these are two folders.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
@@ -342,7 +342,7 @@ test "a file in a folder whose case changed doesn't cost the others" {
 
 test "a file goes in alone only if nobody changed what has to go for it" {
     // Here, these are two folders.
-    if is_linux() { return }
+    if platform.is_linux() { return }
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
@@ -550,7 +550,7 @@ test "what a process writes after the review doesn't count as accepted" {
         let accepting = Accepting {}
         accepting.paths.insert("a", std.sys.Fs.lstat("${box.project()}/a")?.changed.ns)
         put_file("${box.original}/a", "shown\n")?
-        let_file_times_pass()
+        platform.let_file_times_pass()
         put_file("${box.project()}/a", "later\n")?
         let next = box.settle(accepting, [], [])?
         let review = review_sandbox(next)?

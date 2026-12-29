@@ -19,7 +19,7 @@ test "the colors of a review change no letter" {
         assert summary(box, review, ink).contains("  \u{1b}[32mA\u{1b}[0m new\u{1b}[2m (mode 755)")
         assert without_colors(summary(box, review, ink)) == summary(box, review)
         for change in review.changes {
-            let patch = visible(patch_of(box, change)?)
+            let patch = plain_text.visible(patch_of(box, change)?)
             assert colored(patch, ink) != patch && without_colors(colored(patch, ink)) == patch && colored(patch, Ink {}) == patch
         }
     }

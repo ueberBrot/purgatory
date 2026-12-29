@@ -1,14 +1,16 @@
-namespace purgatory
+namespace platform
 
 test "a path has the spelling that macOS uses, whatever the user wrote" {
-    provide { Machine } {
-        let (temp, at) = temp_folder()?
+    if is_linux() { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
-        if is_linux() { return }
+        let at = std.sys.Fs.resolve(temp.path())?
+        std.sys.Fs.make_dir_all("$at/Folder")?
         // One letter is written in two ways here.
         let (apart, whole) = ("u\u{308}", "\u{fc}")
-        put_file("$at/Folder/File", "")?
-        put_file("$at/Folder/$apart", "")?
+        std.sys.write_text("$at/Folder/File", "")?
+        std.sys.write_text("$at/Folder/$apart", "")?
         std.sys.Fs.symlink("File", "$at/Folder/Link")?
         for (path, expected) in [("FOLDER/file", "Folder/File"), ("folder/LINK", "Folder/Link"), ("folder/$whole", "Folder/$apart"), ("folder/None", "Folder/None"), ("Folder", "Folder")] {
             assert kernel_path("$at/$path") == "$at/$expected"
