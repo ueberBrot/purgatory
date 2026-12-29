@@ -4,6 +4,38 @@ import { once } from "node:events";
 import { folderOf, holds, PurgatoryError, programOf } from "./call.ts";
 import type { PurgatoryProject } from "./call.ts";
 
+/**
+ * Why a command did not get to a host:
+ *
+ * - `not_allowed`: `allow` does not name it.
+ * - `not_a_name`: it is an IP address or a single word, which `allow` cannot name.
+ * - `not_public`: it leads to this machine or its network, so no `allow` helps.
+ * - `other_network`: it leads into another network, such as that of a VPN. Only an `allow` with exactly this host helps.
+ * - `not_https`: the connection was not HTTPS, or did not name its host.
+ * - `plain_http`: the command asked for an `http://` URL.
+ * - `no_address`: its address was not found.
+ * - `no_answer`: it did not answer.
+ * - `no_network`: Purgatory could not tell which addresses are in your own network.
+ * - `port_taken`: another program had this local port, which the command wanted to serve on.
+ */
+export type RefusalReason =
+  | "no_address"
+  | "no_answer"
+  | "no_network"
+  | "not_a_name"
+  | "not_allowed"
+  | "not_https"
+  | "not_public"
+  | "other_network"
+  | "plain_http"
+  | "port_taken";
+
+export interface RefusedHost {
+  /** For a local port, `localhost:3000`. */
+  host: string;
+  reason: RefusalReason;
+}
+
 interface OfSandbox {
   sandbox: string;
   /** In UTC, as in RFC 3339. */
@@ -43,6 +75,8 @@ export type PurgatoryEvent =
       event: "blocked";
       /** Comes as soon as the command asks for it, and once for each host. */
       host: string;
+      /** Missing in an old log. */
+      reason?: RefusalReason;
     })
   | (OfRun & {
       /** All hosts that were blocked while the command ran. */
@@ -56,6 +90,8 @@ export type PurgatoryEvent =
       ms: number;
       /** Those of `blocked` that lead to this machine or its network, so that no `allow` helps. */
       not_public?: string[];
+      /** Every host that the command did not get to, with the reason. Also allowed hosts that did not answer. */
+      refused?: RefusedHost[];
       /** The exit status. */
       status: number;
     })

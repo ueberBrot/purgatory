@@ -21,6 +21,8 @@ export type {
   EventOf,
   FollowOptions,
   PurgatoryEvent,
+  RefusalReason,
+  RefusedHost,
 } from "./events.ts";
 
 export { listSandboxes } from "./folders.ts";

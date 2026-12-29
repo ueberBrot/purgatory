@@ -77,9 +77,9 @@ pub fn Recorder.end(mut recorder: Recorder, status: u8, blocked: Vec<gateway.Ref
     let (hosts, not_public): (Vec<str>, Vec<str>) = ([], [])
     for refusal in blocked {
         if refusal is .NotPublic(host) { not_public.push(host.clone()) }
-        if refusal.host() is .Some(host) { hosts.push(host) }
+        if refusal.is_block() && refusal.host() is .Some(host) { hosts.push(host) }
     }
-    recorder.add(.Ended { status, ms: (std.sys.Clock.now() - recorder.began) / 1_000_000, blocked: hosts, not_public, more_blocked: if blocked.contains(.More) { .Some(true) } else { .None }, left_out: if recorder.left_out > 0 { .Some(recorder.left_out) } else { .None } })
+    recorder.add(.Ended { status, ms: (std.sys.Clock.now() - recorder.began) / 1_000_000, blocked: hosts, not_public, refused: [refused for refusal in blocked if refusal.refused() is .Some(refused)], more_blocked: if blocked.contains(.More) { .Some(true) } else { .None }, left_out: if recorder.left_out > 0 { .Some(recorder.left_out) } else { .None } })
     recorder.log.close()
 }
 

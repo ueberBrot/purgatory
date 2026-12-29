@@ -10,10 +10,10 @@ priv fn connect_to(wanted: Destination, named: bool, mut waiter: Waiter) -> std.
     needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
 {
     let names = std.sys.Dns.resolve(wanted.host) catch {
-        _ => fail .Unreachable { host: wanted.host.clone(), reason: "its address can't be found" }
+        _ => fail .Unreachable { host: wanted.host.clone(), why: .NoAddress }
     }
     let addresses = std.sys.SocketAddr.from_dns(names, wanted.port) catch { std.Malformed => [] }
-    let near = neighborhood() catch { _ => fail .Unreachable { host: wanted.host.clone(), reason: "Purgatory can't tell which addresses are in your own network" } }
+    let near = neighborhood() catch { _ => fail .Unreachable { host: wanted.host.clone(), why: .NoNetwork } }
     for address in addresses {
         if !is_public_address(address.ip()) || (near.networks.any() { network => network.has_address(address.ip()) }) { fail .NotPublic(wanted.host.clone()) }
     }
@@ -21,7 +21,7 @@ priv fn connect_to(wanted: Destination, named: bool, mut waiter: Waiter) -> std.
     for address in addresses {
         if move dial(address, mut waiter)? is .Some(server) { return server }
     }
-    fail .Unreachable { host: wanted.host.clone(), reason: "it doesn't answer" }
+    fail .Unreachable { host: wanted.host.clone(), why: .NoAnswer }
 }
 
 /// None when this address doesn't answer in time.

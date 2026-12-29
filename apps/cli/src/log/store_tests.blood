@@ -67,15 +67,16 @@ test "whoever sees the end of a command in the log can accept at once" {
     }
 }
 
-test "a log keeps which hosts no option can allow" {
+test "a log keeps why a command didn't get to a host" {
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
         std.sys.Fs.create_dir_mode("$home/.purgatory", PRIVATE)?
         let box = Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work" }
         let recorder = Recorder.new(box, Launch { command: ["ls"] })?
-        recorder.end(1, [.NotAllowed("a.b"), .NotPublic("c.d"), .NotAName("1.1.1.1")])
-        assert logged_events(home, "a")?[1] is .Ended { blocked, not_public, .. } && blocked == ["a.b", "c.d", "1.1.1.1"] && not_public == ["c.d"]
+        recorder.end(1, [.NotAllowed("a.b"), .NotPublic("c.d"), .NotAName("1.1.1.1"), .Unreachable { host: "e.f", why: .NoAnswer }])
+        assert logged_events(home, "a")?[1] is .Ended { blocked, not_public, refused, .. } && blocked == ["a.b", "c.d", "1.1.1.1"] && not_public == ["c.d"]
+            && refused == [gateway.Refused { host: "a.b", reason: .NotAllowed }, gateway.Refused { host: "c.d", reason: .NotPublic }, gateway.Refused { host: "1.1.1.1", reason: .NotAName }, gateway.Refused { host: "e.f", reason: .NoAnswer }]
     }
 }
 

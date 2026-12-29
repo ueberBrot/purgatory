@@ -354,9 +354,14 @@ test("an app hears of a blocked host while the command still runs", async ({
   expect(events).toMatchObject([
     { project, event: "created", sandbox: sandbox.id },
     { command: ["sh", "-c", expect.any(String), "sh", said], event: "started" },
-    { event: "blocked", host: "blocked.example" },
+    { event: "blocked", host: "blocked.example", reason: "not_allowed" },
     { event: "output", stream: "stdout", text: `${said}\n` },
-    { blocked: ["blocked.example"], event: "ended", status: 0 },
+    {
+      blocked: ["blocked.example"],
+      event: "ended",
+      refused: [{ host: "blocked.example", reason: "not_allowed" }],
+      status: 0,
+    },
     { changes: 1, event: "accepted", stays: true },
     { event: "discarded" },
   ]);
