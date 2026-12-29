@@ -18,6 +18,12 @@ interface OfRun extends OfSandbox {
 /** Something that happened in a sandbox. */
 export type PurgatoryEvent =
   | (OfSandbox & { event: "created"; project: string })
+  | (OfSandbox & {
+      edited: boolean;
+      event: "file_changed";
+      /** Relative to the sandbox copy. File contents are never logged here. */
+      path: string;
+    })
   | (OfRun & {
       allow: string[];
       command: string[];
@@ -91,12 +97,13 @@ const EVENTS = {
   created: ["project"],
   discarded: [],
   ended: ["blocked", "ms", "run", "status"],
+  file_changed: ["edited", "path"],
   output: ["run", "stream", "text"],
   ssh: ["call", "refused", "run"],
   started: ["allow", "command", "cwd", "env", "listen", "run"],
 } satisfies { [E in PurgatoryEvent as E["event"]]: (keyof E)[] };
 
-const isEvent = (value: unknown): value is PurgatoryEvent =>
+export const isEvent = (value: unknown): value is PurgatoryEvent =>
   value instanceof Object &&
   "event" in value &&
   Object.entries(EVENTS).some(

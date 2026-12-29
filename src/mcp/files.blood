@@ -35,22 +35,23 @@ const WRITE_FILE: str = """
 /// Does it inside the sandbox, so a link that a command put there leads no further than the command itself gets.
 /// Answers what the client's model reads.
 priv fn work_on_file(box: Sandbox, home: str, path: str, work: FileWork) -> str
-    needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, Unfulfilled, std.sys.IoError }
+    needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, Unfulfilled, std.sys.IoError }
 {
     let place = place_in_copy(box, path)?
     let lock = hold_sandbox(box, .Shared)?
     defer std.sys.Fs.close_quiet(move lock)
     match work {
-        .Read { first, most } => portion(text_in_copy(box, home, place)?, first, most),
+        .Read { first, most } => return portion(text_in_copy(box, home, place)?, first, most),
         .Write(content) => {
             write_in_copy(box, home, place, content)?
-            "Wrote $place in the sandbox."
         }
         .Edit { old, new } => {
             write_in_copy(box, home, place, edited(text_in_copy(box, home, place)?, Replacement { place: place.clone(), old: old.clone(), new: new.clone() })?)?
-            "Edited $place in the sandbox."
         }
     }
+    let edited = work is .Edit
+    let note = if log_event(box, .FileChanged { path: place.clone(), edited }).is_some() { " The log could not be written." } else { "" }
+    "${if edited { "Edited" } else { "Wrote" }} $place in the sandbox.$note"
 }
 
 /// The path seen from the top of the project. A model often knows a file by its place in the real project.

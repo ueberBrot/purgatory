@@ -33,3 +33,21 @@ export const askFor = (model: LLMock, call: ToolCall) => {
   );
   model.on({ hasToolResult: true }, { content: "done" });
 };
+
+export const piModel = (url: string) => [
+  "/bin/sh",
+  "-c",
+  'mkdir -p ~/.pi/agent && echo "$1" > ~/.pi/agent/models.json && exec pi -p --model mock/mock "$2"',
+  "sh",
+  JSON.stringify({
+    providers: {
+      mock: {
+        api: "openai-completions",
+        apiKey: "mock",
+        baseUrl: `${url}/v1`,
+        models: [{ id: "mock" }],
+      },
+    },
+  }),
+  PROMPT,
+];

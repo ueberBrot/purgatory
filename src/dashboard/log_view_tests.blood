@@ -156,3 +156,35 @@ test "each sandbox shows its own log" {
     let app = draw_at(mut dashboard, 120, 36)
     assert app.contains("Log of work1") && app.contains("This sandbox has no log")
 }
+
+test "MCP writes and edits appear in the log pane with the file name and no file contents" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home)?
+        let reader = Reader { home: home.clone() }
+        let dashboard = Dashboard { home: home.clone(), cols: 120, rows: 36 }
+        dashboard.learn(reader.fulfill(.List))
+        let _ = dashboard.press(.Log)
+        dashboard.learn(reader.fulfill(.Follow { id: box.id.clone() }))
+
+        let _ = file_answer(box, home, "file.txt", .Write("private words"))?
+        let _ = file_answer(box, home, "file.txt", .Edit { old: "words", new: "letters" })?
+        let .Some(news) = reader.news() else { assert false; return }
+        dashboard.learn(news)
+        let app = draw_at(mut dashboard, 120, 36)
+        assert app.contains("MCP wrote file.txt") && app.contains("MCP edited file.txt") && !app.contains("private")
+        let _ = file_answer(box, home, "file.txt", .Edit { old: "not there", new: "x" })?
+        assert reader.news().is_none()
+    }
+}
+
+test "a blocked host appears before exit and the command report replaces the live warning" {
+    let dashboard = dashboard_with_log([printed("one"), .Blocked { host: "registry.npmjs.org" }])
+    let live = draw_at(mut dashboard, 120, 36)
+    assert live.contains("Blocked registry.npmjs.org") && !live.contains("--allow npm")
+    dashboard.learn(.Logged { id: "box0", news: news_of([printed(" two\n"), .Ended { status: 1, ms: 3, blocked: ["registry.npmjs.org"] }]), trouble: "" })
+    let done = draw_at(mut dashboard, 120, 36)
+    assert done.contains("one two") && done.contains("--allow npm")
+    assert [row.text.clone() for row in dashboard.log.rows if row.text.contains("Blocked registry.npmjs.org")].len() == 1
+}

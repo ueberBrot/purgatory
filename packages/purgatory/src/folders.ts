@@ -68,7 +68,7 @@ export const requirePlace = async (options: PurgatoryProject, id: string) => {
   return place;
 };
 
-const logArguments = ({ log, logOutput }: SandboxOptions) => [
+export const logArguments = ({ log, logOutput }: SandboxOptions) => [
   ...(log === undefined ? [] : [log ? "--log" : "--no-log"]),
   ...(logOutput === undefined
     ? []

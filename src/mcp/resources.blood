@@ -1,0 +1,134 @@
+namespace purgatory
+
+const VIEWS: [str; 3] = ["state", "diff", "logs"]
+
+@derive(std.Json)
+priv struct ResourceParams { uri: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Resource { uri: str, name: str, mime_type: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Resources {
+    result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    meta: ResultMeta = ResultMeta {}
+    resources: Vec<Resource>
+    ttl_ms: u64 = 0
+    cache_scope: str = "private"
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Templates {
+    result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    meta: ResultMeta = ResultMeta {}
+    resource_templates: Vec<Resource> = []
+    ttl_ms: u64 = 0
+    cache_scope: str = "private"
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ResourceText { uri: str, mime_type: str, text: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ResourceResult {
+    result_type: str = "complete"
+    @std.Json(rename: "_meta")
+    meta: ResultMeta = ResultMeta {}
+    contents: Vec<ResourceText>
+    ttl_ms: u64 = 0
+    cache_scope: str = "private"
+}
+
+@derive(std.Json)
+priv struct SandboxState { sandbox: str, running: bool, logging: bool }
+
+priv fn resource_uri(id: str, kind: str) -> str { "purgatory://sandbox/$id/$kind" }
+
+priv fn resource_type(kind: str) -> str {
+    match kind { "state" => "application/json", "logs" => "application/x-ndjson", _ => "text/plain" }
+}
+
+/// Accept exactly a URI that we can list. No paths or abbreviated sandbox ids.
+priv fn resource_parts(uri: str) -> Option<(str, str)> {
+    if uri.len() > 64 { return .None }
+    let parts = uri.split("/")
+    if parts.len() != 5 || !is_id(parts[3]) { return .None }
+    for kind in VIEWS { if uri == resource_uri(parts[3], kind) { return .Some((parts[3].clone(), kind.clone())) } }
+    .None
+}
+
+priv fn visible_boxes(state: std.sync.Mutex<CallState>, options: ServerOptions) -> Vec<Description>
+    needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    sandboxes_here(state, if options.read_only { .All } else { .OfAgents })?
+}
+
+priv fn listed_resources(boxes: Vec<Description>) -> Resources {
+    let resources: Vec<Resource> = []
+    for box in boxes {
+        for kind in VIEWS {
+            resources.push(Resource { uri: resource_uri(box.id, kind), name: "Sandbox ${box.id} $kind", mime_type: resource_type(kind) })
+        }
+    }
+    Resources { resources }
+}
+
+/// A resource read never adopts an earlier sandbox or records a review on behalf of the caller.
+priv fn read_resource(uri: str, options: ServerOptions, state: std.sync.Mutex<CallState>) -> Option<ResourceResult>
+    needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let .Some((id, kind)) = resource_parts(uri) else { return .None }
+    let (original, home) = state.with { now => (now.original.clone(), now.home.clone()) }
+    let purgatory = purgatory_folder(std.sys.Fs.resolve(home)?)?
+    let root = "$purgatory/$id"
+    let .Some(box) = (try read_record(root)).ok() else { return .None }
+    if box.id != id || box.root != root || box.original != original || (!options.read_only && !std.sys.Fs.exists(agent_mark(box.project()))?) { return .None }
+    let text = match kind {
+        "state" => std.json.encode(SandboxState { sandbox: id, running: is_running(box), logging: box.log.is_on }),
+        "logs" => {
+            // Read just the tail. Discard the first line if the byte limit cut through it.
+            let tail = follow_log(purgatory, id, .Some(LONGEST_OUTPUT))
+            std.text.join([entry.line() for entry in tail.read()?], "\n")
+        }
+        _ => {
+            let review = review_with_history(box, home)?
+            diff_text(box, review, false)?.0
+        }
+    }
+    .Some(ResourceResult { contents: [ResourceText { uri: uri.clone(), mime_type: resource_type(kind), text }] })
+}
+
+priv fn missing_resource(uri: str, modern: bool) -> jsonrpc.RpcError {
+    if modern { jsonrpc.RpcError.invalid_params("No such sandbox resource.") } else { mcp.resource_not_found(uri) }
+}
+
+/// The tool and the resource have the same byte budget. Never authorize changes hidden by truncation.
+priv fn diff_text(box: Sandbox, review: Review, only_list: bool) -> (str, bool)
+    needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError }
+{
+    let shown = std.bytes.Bytes.new()
+    shown.push_str(summary(box, review))
+    let omitted = false
+    if !only_list {
+        for change in review.changes {
+            if shown.len() > LONGEST_OUTPUT { break }
+            let patch = patch_of(box, change)?
+            if patch.view_of().starts_with(NOT_IN_PATCH) { omitted = true }
+            shown.push_bytes(patch)
+        }
+    }
+    if shorten(mut shown, true) > 0 {
+        shown.push_str("\n[Truncated. Call diff with paths for the rest. Review a single oversized patch outside MCP.]")
+        return (std.text.from_utf8_lossy(shown), false)
+    }
+    if !omitted && (try shown.to_str()).ok() is .Some(text) { return (text, true) }
+    shown.push_str("\n[Some changes cannot be shown as text. Review them outside MCP. Call diff with paths for the others.]")
+    (std.text.from_utf8_lossy(shown), false)
+}

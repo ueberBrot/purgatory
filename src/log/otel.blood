@@ -4,6 +4,7 @@ namespace purgatory
 pub fn LogEntry.otel_line(entry: LogEntry) -> str {
     let (name, body, is_warning) = match entry.event {
         .Created(project) => ("created", project.clone(), false),
+        .FileChanged { path, edited } => ("file_changed", "${if edited { "edited" } else { "wrote" }} $path", false),
         .Started { command, .. } => ("started", shell_line(command), false),
         .Output { text, .. } => ("output", text.clone(), false),
         .Blocked(host) => ("blocked", "blocked $host", true),
@@ -33,6 +34,7 @@ pub fn LogEntry.attributes(entry: LogEntry) -> Vec<OtelAttribute> {
     let found: Vec<OtelAttribute> = []
     if !entry.of.run.is_empty() { found.push(text_attribute("purgatory.run.id", entry.of.run)) }
     match entry.event {
+        .FileChanged { path, .. } => found.push(text_attribute("file.path", path)),
         .Started { command, cwd, allow, listen, env } => {
             found.push(list_attribute("process.command_args", command))
             found.push(text_attribute("process.working_directory", cwd))

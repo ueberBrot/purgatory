@@ -5,6 +5,8 @@ namespace purgatory
 @std.Json(tag: "event", rename_all: "snake_case")
 pub enum LogEvent {
     Created { project: str }
+    /// A successful MCP write or edit. The path is relative to the copy, the content stays in the file.
+    FileChanged { path: str, edited: bool }
     Started {
         command: Vec<str>
         cwd: str

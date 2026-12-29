@@ -1,0 +1,35 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$(git rev-parse --show-toplevel)\" || exit 0; [ -x node_modules/.bin/semguard ] || exit 0; exec node_modules/.bin/semguard hook codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$(git rev-parse --show-toplevel)\" || exit 0; [ -x node_modules/.bin/semguard ] || exit 0; exec node_modules/.bin/semguard hook codex",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$(git rev-parse --show-toplevel)\"/.agents/hooks/check-models.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

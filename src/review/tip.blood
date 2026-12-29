@@ -24,13 +24,18 @@ const NO_ENTRY: str = "000000"
 const LINK_ENTRY: str = "120000"
 const PROGRAM_ENTRY: str = "100755"
 
+/// Tracking a file can put it into a commit without changing a single byte in the worktree.
+pub fn Sandbox.require_patch(box: Sandbox, covered: Set<str>, path: str) fails { Error } {
+    if !covered.contains(path) { fail .UnfitCommits { id: box.id.clone(), reason: "include a file without a reviewed patch,", path: path.clone() } }
+}
+
 /// Fails when the last fetched commit isn't what the folder of the sandbox holds, or leaves out what the review shows. A
 /// command chooses the settings and the index of the git in there, so what that git says is no proof: a commit can hold one
 /// file, and the folder another. `named` are the paths that the review names with the commits, and `ignored` those that
 /// the user hears about anyway. What only that git calls deleted isn't among them.
 ///
 /// The commits before the last one can still hold something else, which the review doesn't show.
-pub fn Sandbox.refuse_unlike(box: Sandbox, place: str, review: Review, named: Set<str>, ignored: Set<str>)
+pub fn Sandbox.refuse_unlike(box: Sandbox, place: str, review: Review, named: Set<str>, ignored: Set<str>, covered: Option<Set<str>>)
     needs { FolderReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError }
 {
     let first = text_at(box.known_commits()).lines().get_cloned(0) ?? ""
@@ -48,6 +53,7 @@ pub fn Sandbox.refuse_unlike(box: Sandbox, place: str, review: Review, named: Se
     for i in 0..words.len() / 2 {
         let (details, path) = (words[2 * i].split(" "), words[2 * i + 1].clone())
         if details.len() < 5 { fail .GitFailed("It gave no answer.") }
+        if covered is .Some(paths) { box.require_patch(paths, path)? }
         let entry = TipEntry { mode: details[1].clone(), hash: details[3].clone() }
         // A new commit with another one was refused before, so it is one that the project has.
         if entry.mode == SUBMODULE_MODE || (entry.mode == NO_ENTRY && details[0] == ":$SUBMODULE_MODE") { continue }

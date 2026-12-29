@@ -2,8 +2,9 @@ namespace purgatory
 
 /// What the server answers at once, or nothing.
 priv fn answer_to(message: str, options: ServerOptions = ServerOptions {}) -> str {
-    match understand(message, options) {
+    match understand(message, options, tools_for(options)) {
         .Answer(response) => jsonrpc.encode_response(response) ?? "",
+        .Initialize { response, .. } => jsonrpc.encode_response(response) ?? "",
         _ => "",
     }
 }
@@ -58,7 +59,7 @@ test "a long output keeps the part that counts" {
 test "the user's options come before the client's command" {
     let arguments = "{\"sandbox\":\"ab12\",\"command\":\"npm test\",\"cwd\":\"src\",\"timeout_seconds\":5}"
     let call: ToolCall = std.json.decode("{\"name\":\"run\",\"arguments\":$arguments}")?
-    let wish = wish_of(call, ServerOptions {})?
+    let wish = wish_of(call, tools_for(ServerOptions {}))?
     assert wish.sandbox == .Some("ab12")
     let args: Vec<str> = ["exec", "ab12", "--allow", "npm", "--cwd", "src", "--", "/bin/sh", "-c", "npm test"]
     let options = ServerOptions { launch: ["--allow", "npm"], log: ["--log-output"] }
@@ -69,37 +70,32 @@ test "the user's options come before the client's command" {
 }
 
 /// What Purgatory runs for a tool.
-priv fn command_line(tool: Tool) -> str { if tool.call("ab12", ServerOptions {}) is .Some(call) { std.text.join(call.args, " ") } else { "" } }
+priv fn command_line(tool: Tool) -> str { if tool.call("ab12", ServerOptions {}, .Some("seen")) is .Some(call) { std.text.join(call.args, " ") } else { "" } }
 
 test "a client accepts everything, or only what it names" {
     for (arguments, expected) in [
-        ("{}", "accept ab12 --digest=last"),
-        ("{\"merge\":true}", "accept ab12 --digest=last --merge"),
-        ("{\"paths\":[\"src\",\"-x\"]}", "accept ab12 --digest=last -- src -x"),
-        ("{\"paths\":[\"--merge\"],\"merge\":true}", "accept ab12 --digest=last --merge -- --merge"),
-        ("{\"branch\":\"feat/a\"}", "accept ab12 --branch=feat/a --digest=last"),
+        ("{}", "accept ab12 --digest=seen"),
+        ("{\"merge\":true}", "accept ab12 --digest=seen --merge"),
+        ("{\"paths\":[\"src\",\"-x\"]}", "accept ab12 --digest=seen -- src -x"),
+        ("{\"paths\":[\"--merge\"],\"merge\":true}", "accept ab12 --digest=seen --merge -- --merge"),
+        ("{\"branch\":\"feat/a\"}", "accept ab12 --branch=feat/a --only-tip --digest=seen"),
     ] {
-        let wish = wish_of(ToolCall { name: "accept", arguments: .Some(std.json.decode(arguments)?) }, ServerOptions {})?
+        let wish = wish_of(ToolCall { name: "accept", arguments: .Some(std.json.decode(arguments)?) }, tools_for(ServerOptions {}))?
         assert command_line(wish.tool) == expected
     }
 }
 
-test "a client looks at everything, or only at what it names" {
-    for (arguments, expected) in [
-        ("{}", "diff ab12 --digest"),
-        ("{\"only_list\":true}", "diff ab12 --digest --list"),
-        ("{\"paths\":[\"src\",\"-x\"],\"only_list\":true}", "diff ab12 --digest --list -- src -x"),
-    ] {
-        let wish = wish_of(ToolCall { name: "diff", arguments: .Some(std.json.decode(arguments)?) }, ServerOptions {})?
-        assert command_line(wish.tool) == expected
-    }
+test "the server shows the diff itself and never sends an unreviewed accept to the CLI" {
+    let all = Tool.Accept { paths: [], merge: false, branch: .None }
+    assert all.call("ab12", ServerOptions {}).is_none()
+    assert Tool.Diff { only_list: true }.call("ab12", ServerOptions {}).is_none()
 }
 
 test "a client that only reads gets no other tool" {
     let reading = ServerOptions { read_only: true }
     let all: Vec<str> = ["run", "write", "edit", "accept", "create", "discard", "read", "diff", "logs"]
     let few: Vec<str> = ["read", "diff", "logs"]
-    assert tool_names(ServerOptions {}) == all && tool_names(reading) == few
+    assert tool_names(tools_for(ServerOptions {})) == all && tool_names(tools_for(reading)) == few
     assert !answer_to(request_text("tools/list", "{}"), reading).contains("\"run\"")
     for name in ["run", "write", "edit", "accept", "create", "discard"] {
         let arguments = if name == "run" { "{\"command\":\"ls\"}" } else { "{}" }
@@ -110,7 +106,7 @@ test "a client that only reads gets no other tool" {
 
 test "the log comes in the format that the client asks for" {
     for (format, option) in [("text", ""), ("json", "--json"), ("otel", "--otel")] {
-        let wish = wish_of(ToolCall { name: "logs", arguments: .Some(std.json.decode("{\"format\":\"$format\"}")?) }, ServerOptions {})?
+        let wish = wish_of(ToolCall { name: "logs", arguments: .Some(std.json.decode("{\"format\":\"$format\"}")?) }, tools_for(ServerOptions {}))?
         assert command_line(wish.tool) == "logs ab12 $option".trim()
     }
 }
@@ -148,7 +144,7 @@ test "a sandbox that is made while another call looks for its own isn't forgotte
         let options = ServerOptions { project: .Some("$home/work") }
         let wish = ToolWish { tool: .File { path: "a", work: ALL }, sandbox: .Some(box.id.clone()) }
         let answer = scope {
-            let call = fork { try { fulfil(wish, jsonrpc.Id.null(), options, state, making)?.content[0].text.clone() } catch { Unfulfilled { reason } => reason, std.sys.IoError { .. } => "failed" } }
+            let call = fork { try { fulfil(wish, jsonrpc.Id.null(), options, state, making, { _ => () })?.result.content[0].text.clone() } catch { Unfulfilled { reason } => reason, std.sys.IoError { .. } => "failed" } }
             // Opens only once the call reads there.
             let gate = try std.sys.Fs.open("$slow/record.json", .WriteOnly)
             state.with { mut now => now.made.push(Description { id: "new1", original: "", project: "", home: "", temp: "" }) }
@@ -170,7 +166,7 @@ test "a write that the client took back while it waited changes nothing" {
         let state = std.sync.Mutex.new<CallState>(CallState { original: "$home/work", home: home.clone(), cancelled: [jsonrpc.Id.null()] })
         let making = std.sync.Mutex.new<()>(())
         let wish = ToolWish { tool: .File { path: "a", work: .Write("late\n") }, sandbox: .Some(box.id.clone()) }
-        let answer = try { fulfil(wish, jsonrpc.Id.null(), ServerOptions { project: .Some("$home/work") }, state, making)?.content[0].text.clone() } catch { Unfulfilled { reason } => reason, std.sys.IoError { .. } => "failed" }
+        let answer = try { fulfil(wish, jsonrpc.Id.null(), ServerOptions { project: .Some("$home/work") }, state, making, { _ => () })?.result.content[0].text.clone() } catch { Unfulfilled { reason } => reason, std.sys.IoError { .. } => "failed" }
         std.sync.Mutex.into_inner(move making)
         let _ = std.sync.Mutex.into_inner(move state)
         assert answer.contains("Nobody waits") && std.sys.Fs.read_text("${box.project()}/a")? == "original\n"
@@ -186,7 +182,7 @@ test "an earlier sandbox is only used when the client names it" {
 }
 
 test "the tools say what they take, each argument with one type and an explanation" {
-    for tool in tools_for(ServerOptions {}) {
+    for tool in tools_for(ServerOptions {}).tools {
         let schema: InputSchema = std.json.decode(std.json.encode(tool.input_schema))?
         let text = std.json.encode(tool.input_schema)
         let explained = text.split("\"description\":").len() - 1
@@ -196,7 +192,7 @@ test "the tools say what they take, each argument with one type and an explanati
 
 test "a model can leave an argument out with null, and learns what fits when it is wrong" {
     let run: ToolCall = std.json.decode("{\"name\":\"run\",\"arguments\":{\"command\":\"ls\",\"cwd\":null,\"timeout_seconds\":null}}")?
-    assert wish_of(run, ServerOptions {})?.tool == .Run { command: "ls", cwd: .None, seconds: DEFAULT_SECONDS }
+    assert wish_of(run, tools_for(ServerOptions {}))?.tool == .Run { command: "ls", cwd: .None, seconds: DEFAULT_SECONDS }
     for (name, arguments, reason) in [
         ("logs", "{\"format\":\"xml\"}", "format can't be xml. It can be text, json, otel."),
         ("run", "{\"command\":null}", "It needs command."),
@@ -204,7 +200,7 @@ test "a model can leave an argument out with null, and learns what fits when it 
         ("create", "{\"name\":\"a\"}", "It has no argument name. It takes none."),
         ("run", "[]", "Its arguments have to be an object."),
     ] {
-        let told = try { wish_of(ToolCall { name: name.clone(), arguments: .Some(std.json.decode(arguments)?) }, ServerOptions {})?
+        let told = try { wish_of(ToolCall { name: name.clone(), arguments: .Some(std.json.decode(arguments)?) }, tools_for(ServerOptions {}))?
             "nothing" } catch { Unfulfilled { reason } => reason, _ => ? }
         assert told == "The tool $name did nothing. $reason"
     }
@@ -214,4 +210,267 @@ test "the settings for a client are valid JSON" {
     let server = ServerOptions { launch: ["--env", "A=\"b\""], project: .Some("/my work") }
     let _: std.json.Value = std.json.decode(mcp_settings("/bin/purgatory", server))?
     assert server_args(server) == ["mcp", "--project", "/my work", "--env", "A=\"b\""]
+}
+
+test "only a modern discovery advertises Events, and live requests need the correct revision" {
+    let modern = "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}"
+    let legacy = answer_to(request_text("initialize", "{\"protocolVersion\":\"2025-11-25\"}"))
+    let found = answer_to(request_text("server/discover", modern))
+    for result in [legacy.clone(), found.clone()] {
+        assert result.contains("\"subscribe\":true") && result.contains("\"listChanged\":true") && result.contains("\"logging\":{}")
+    }
+    assert found.contains("io.modelcontextprotocol/events") && !legacy.contains("io.modelcontextprotocol/events")
+    for method in ["events/list", "events/stream", "events/poll", "subscriptions/listen"] {
+        assert answer_to(request_text(method, "{}")).contains("-32601")
+    }
+    for method in ["logging/setLevel", "resources/subscribe", "resources/unsubscribe"] {
+        assert answer_to(request_text(method, modern)).contains("-32601")
+    }
+    assert answer_to(request_text("logging/setLevel", "{\"level\":\"loud\"}")).contains("-32602")
+    let kinds = answer_to(request_text("events/list", modern))
+    for (name, _) in EVENT_TYPES { assert kinds.contains(name) }
+}
+
+test "one subscription cannot follow another's resources or change its cancellation" {
+    let id = "012345abcdef"
+    let diff = resource_uri(id, "diff")
+    let subs = Subscriptions { visible: [id.clone()], journal: Journal { epoch: "e" } }
+    let allowed = allowed_filter(subs, Filter { resources_list_changed: .Some(true), resource_subscriptions: [diff.clone(), diff.clone(), resource_uri("fedcba543210", "logs")] })?
+    assert allowed.resource_subscriptions == [diff.clone()]
+    assert requested(allowed, "notifications/resources/list_changed", .None)
+    assert !requested(allowed, "notifications/tools/list_changed", .None)
+    subs.listeners.push(Listener { id: jsonrpc.Id.int(5), filter: allowed })
+    subs.listeners.push(Listener { id: jsonrpc.Id.int(6), filter: Filter { tools_list_changed: .Some(true) } })
+    assert busy(subs, jsonrpc.Id.int(5)) && wants_files(subs, id)
+    cancel_stream(mut subs, jsonrpc.Id.int(5))
+    assert !busy(subs, jsonrpc.Id.int(5)) && !wants_files(subs, id) && busy(subs, jsonrpc.Id.int(6))
+    for uri in ["purgatory://sandbox/ab12/state", "file:///etc/passwd", "$diff?path=other", "$diff/../logs", "purgatory://sandbox/$id/root"] {
+        assert resource_parts(uri).is_none()
+    }
+}
+
+test "an event filter cannot broaden by misspelling sandbox or sending null" {
+    for arguments in ["{\"sandbox\":null}", "{\"sandbox\":\"0123\"}", "{\"sandobx\":\"012345abcdef\"}"] {
+        let request = jsonrpc.Request { id: jsonrpc.Id.int(1), method: "events/stream", params: .Some("{\"name\":\"sandbox.created\",\"arguments\":$arguments}") }
+        assert (try checked_event(request)).is_err()
+    }
+}
+
+test "ring cursors advance over nonmatches and never jump past the next matching page" {
+    let journal = Journal { epoch: "s" }
+    let id = "012345abcdef"
+    for (at, name) in [(1u64, id.clone()), (2, "fedcba543210"), (3, id.clone())] {
+        let _ = record_event(mut journal, Update { sandbox: name.clone(), kind: .Exited, status: .Some(7) }, at, "time")
+    }
+    let request = EventRequest { name: "sandbox.process_exited", arguments: EventFilter { sandbox: .Some(id) }, max_events: .Some(1) }
+    let fresh = replay(journal, request, 4, false)
+    assert fresh.events.is_empty() && fresh.cursor == "s.3" && !fresh.truncated
+    request.cursor = .Some("s.0")
+    let first = replay(journal, request, 4, false)
+    assert first.has_more && first.events.len() == 1 && first.events[0].event_id == "s.1" && first.cursor == "s.2"
+    assert !std.json.encode(first.events[0]).contains("cursor")
+    let push = replay(journal, request, 4, true)
+    assert push.cursor == "s.0" && push.events.len() == 2 && push.events[1].data.status == .Some(7)
+    request.cursor = .Some(first.cursor.clone())
+    let last = replay(journal, request, 4, false)
+    assert !last.has_more && last.events.len() == 1 && last.events[0].event_id == "s.3" && last.cursor == "s.3"
+    request.max_age_ms = .Some(4)
+    let old = replay(journal, request, 6_000_000, false)
+    assert old.truncated && old.events.is_empty()
+}
+
+test "a gap in the journal is explicit, including across server restarts" {
+    let journal = Journal { epoch: "current" }
+    for i in 0..RECENT_EVENTS + 2 {
+        let _ = record_event(mut journal, Update { sandbox: "012345abcdef", kind: .Kept }, i, "time")
+    }
+    for cursor in ["current.0", "current.99999", "former.1", "garbage"] {
+        let page = replay(journal, EventRequest { name: "sandbox.accepted", cursor: .Some(cursor.clone()) }, 1000, false)
+        assert page.truncated && page.events.len() == RECENT_EVENTS && page.events[0].event_id == "current.3" && page.events[0].data.stays == .Some(true)
+    }
+}
+
+test "only older revisions expect a null id when the request is unreadable" {
+    provide { std.sys.Stdio.Capture } {
+        let output = std.sync.Mutex.new<bool>(true)
+        defer { let _ = std.sync.Mutex.into_inner(move output) }
+        let tools = tools_for(ServerOptions {})
+        for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
+            let init = request_text("initialize", "{\"protocolVersion\":\"$version\"}")
+            let .Initialize { null_id, .. } = understand(init, ServerOptions {}, tools) else { assert false; return }
+            send(output, refused(jsonrpc.Id.null(), jsonrpc.RpcError.parse_error()), null_id)
+        }
+        let wire = std.sys.Stdio.Capture.stdout_text()?
+        let lines = wire.lines()
+        assert lines.len() == 3
+        assert lines[0].contains("\"id\":null") && lines[1].contains("\"id\":null")
+        assert !lines[2].contains("\"id\"") && lines[2].contains("-32700")
+    }
+}
+
+test "a disconnected client or full output stops both notifications and replies" {
+    let lost = std.sync.Mutex.new<bool>(true)
+    let full = std.sync.Mutex.new<bool>(true)
+    provide { std.sys.Stdio.BrokenPipe } {
+        notify(lost, "notifications/resources/list_changed", NoSettings {})
+    }
+    provide { std.sys.Stdio.Full } {
+        send(full, jsonrpc.Response.ok(jsonrpc.Id.int(1), NoSettings {}))
+    }
+    provide { std.sys.Stdio.Capture } {
+        send(lost, jsonrpc.Response.ok(jsonrpc.Id.int(2), NoSettings {}))
+        notify(full, "notifications/resources/list_changed", NoSettings {})
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+    }
+    assert !std.sync.Mutex.into_inner(move lost)
+    assert !std.sync.Mutex.into_inner(move full)
+}
+
+test "heartbeats carry the last cursor, pause after delivery and stop on cancellation" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let output = std.sync.Mutex.new<bool>(true)
+        defer { let _ = std.sync.Mutex.into_inner(move output) }
+        let subs = Subscriptions { journal: Journal { epoch: "live" }, recording: true }
+        let request = EventRequest { name: "sandbox.created", heartbeat_ms: .Some(1000) }
+        subs.streams.push(new_stream(jsonrpc.Id.int(12), request))
+        activate(subs.journal, mut subs.streams[0], request, output)
+        std.sys.Clock.Test.advance(std.time.millis(900))
+        publish(mut subs, output, Update { kind: .Created, sandbox: "012345abcdef" }, true)
+        std.sys.Clock.Test.advance(std.time.millis(900))
+        assert heartbeats(mut subs, output, std.sys.Clock.now()) == 100_000_000
+        std.sys.Clock.Test.advance(std.time.millis(100))
+        let _ = heartbeats(mut subs, output, std.sys.Clock.now())
+        cancel_stream(mut subs, jsonrpc.Id.int(12))
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        let _ = heartbeats(mut subs, output, std.sys.Clock.now())
+        let wire = std.sys.Stdio.Capture.stdout_text()?
+        let lines = wire.lines()
+        assert lines.len() == 3
+        assert lines[0].contains("notifications/events/active") && lines[0].contains("live.0")
+        assert lines[1].contains("notifications/events/event") && lines[1].contains("\"eventId\":\"live.1\"")
+        assert lines[2].contains("notifications/events/heartbeat") && lines[2].contains("\"cursor\":\"live.1\"")
+        for line in lines { assert line.contains("\"io.modelcontextprotocol/subscriptionId\":12") }
+    }
+}
+
+test "a cancelled diff leaves no review even if the worker has already made the patch" {
+    let id = jsonrpc.Id.int(7)
+    let seen = Viewed { sandbox: "012345abcdef", marks: Map.new(), partial: false }
+    let now = CallState { original: "", home: "", running: [id.clone()], cancelled: [id.clone()] }
+    assert !finish_call(mut now, id, .Some(seen.clone()))
+    assert now.read.is_empty() && now.running.is_empty() && now.cancelled.is_empty()
+    now.running.push(id.clone())
+    assert finish_call(mut now, id, .Some(seen.clone()))
+    assert now.read.contains(seen.sandbox)
+}
+
+test "an expired file poll releases its files, even when there was an overlapping project poll" {
+    let subs = Subscriptions { journal: Journal { epoch: "live" } }
+    let id = "012345abcdef"
+    subs.polled.insert(id.clone(), POLL_WINDOW_NS)
+    assert wants_files(subs, id) && !wants_files(subs, "")
+    subs.polled.insert("", POLL_WINDOW_NS + 1)
+    assert wants_files(subs, "")
+    assert !expire_polls(mut subs, POLL_WINDOW_NS - 1)
+    assert expire_polls(mut subs, POLL_WINDOW_NS)
+    assert wants_files(subs, id)
+    assert expire_polls(mut subs, POLL_WINDOW_NS + 1)
+    assert !wants_files(subs, id)
+}
+
+test "file observation gaps apply once to the right sandbox, and age only matters for matching events" {
+    let journal = Journal { epoch: "live" }
+    let id = "012345abcdef"
+    let other = "111111111111"
+    let _ = record_event(mut journal, Update { sandbox: other.clone(), kind: .Changed }, 0, "time")
+    let _ = record_event(mut journal, Update { sandbox: id.clone(), kind: .Created }, 0, "time")
+    let poll = EventRequest { name: "sandbox.changes_detected", arguments: EventFilter { sandbox: .Some(id.clone()) }, cursor: .Some("live.0"), max_age_ms: .Some(1) }
+    assert !replay(journal, poll, 5_000_000, false).truncated
+    remember(mut journal, .Gap([id.clone()]))
+    let gap = replay(journal, poll, 5_000_000, false)
+    assert gap.truncated && gap.events.is_empty()
+    assert !replay(journal, EventRequest { cursor: .Some(gap.cursor.clone()), ..poll.clone() }, 5_000_000, false).truncated
+    assert !replay(journal, EventRequest { arguments: EventFilter { sandbox: .Some(other) }, ..poll.clone() }, 0, true).truncated
+    assert replay(journal, EventRequest { arguments: EventFilter {}, ..poll }, 0, true).truncated
+}
+
+test "a scan started before a resubscription cannot replace its baseline" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let id = "012345abcdef"
+        let other = "111111111111"
+        let monitor = Monitor { generation: 3, looking: true }
+        defer close_monitor(move monitor)
+        monitor.roots.insert(id.clone(), Observed { since: 3, stamp: "new" })
+        monitor.roots.insert(other.clone(), Observed { since: 1, stamp: "original" })
+        let subs = Subscriptions { journal: Journal { epoch: "test" }, visible: [id.clone(), other.clone()], recording: true }
+        let output = std.sync.Mutex.new<bool>(true)
+        defer { let _ = std.sync.Mutex.into_inner(move output) }
+        let requests = std.sync.Channel.new<Inspection>(1)
+        defer std.sync.Channel.release(move requests)
+        let reports = std.sync.Channel.new<Inspected>(1)
+        defer std.sync.Channel.release(move reports)
+        let stamps: Map<str, str> = Map.new()
+        stamps.insert(id.clone(), "stale")
+        stamps.insert(other.clone(), "changed")
+        assert reports.try_send(Inspected { generation: 2, stamps, took: 1 }).is_ok()
+        check_files(mut monitor, mut subs, output, true, FOLLOW_EVERY_NS, requests, reports)
+        assert monitor.roots.get_cloned(id) is .Some(current) && current.stamp == "new"
+        assert monitor.roots.get_cloned(other) is .Some(updated) && updated.stamp == "changed"
+        assert subs.journal.position == 1
+    }
+}
+
+test "a rejected non-HTTPS connection announces one denial without recording an unverified host" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        let (path, pipe) = listen_to_project("$home/.purgatory", box.original, random_id()?)?
+        defer { std.sys.Fs.close_quiet(move pipe); std.sys.Fs.remove(path) ?? () }
+        let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
+        defer { let _ = std.sync.Mutex.into_inner(move blocked) }
+        report_refusal(box, "run", blocked, .NotHttps("unverified.example"))
+        report_refusal(box, "run", blocked, .NotHttps("unverified.example"))
+        let bytes = std.bytes.Bytes.new()
+        assert bytes.read_from_fd_upto(pipe, READ_AT_ONCE)? > 0
+        let wire = bytes.to_str()?
+        assert wire.lines().len() == 1 && !wire.contains("unverified.example")
+        let update: Update = std.json.decode(wire)?
+        assert update.kind == .Denied && update.sandbox == box.id
+    }
+}
+
+test "a terminal event invalidates individual resources and frees their legacy slots" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let output = std.sync.Mutex.new<bool>(true)
+        defer { let _ = std.sync.Mutex.into_inner(move output) }
+        let id = "012345abcdef"
+        let legacy = Filter { resource_subscriptions: [resource_uri(id, "state")] }
+        let modern = Filter { resource_subscriptions: [resource_uri(id, "logs"), resource_uri("111111111111", "logs")] }
+        let subs = Subscriptions { journal: Journal { epoch: "live" }, visible: [id.clone()], legacy, listeners: [Listener { id: jsonrpc.Id.int(3), filter: modern }] }
+        publish(mut subs, output, Update { sandbox: id, kind: .Discarded }, true)
+        assert subs.legacy.resource_subscriptions.is_empty()
+        assert subs.listeners[0].filter.resource_subscriptions.len() == 1
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 2 && lines[0].contains("state") && lines[1].contains("logs")
+    }
+}
+
+test "a new conflict or a changed Git reference refreshes the diff without running git" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["a"])?
+        let folder = "$home/.purgatory"
+        std.sys.write_text("${box.project()}/a", "changed")?
+        let first = file_stamp(folder, box.original, box.id)?
+        std.sys.write_text("${box.original}/a", "also changed")?
+        let conflict = file_stamp(folder, box.original, box.id)?
+        assert first != conflict
+        std.sys.Fs.make_dir_all("${box.project()}/.git/refs/heads")?
+        std.sys.write_text("${box.project()}/.git/refs/heads/main", "first")?
+        let commit = file_stamp(folder, box.original, box.id)?
+        std.sys.Fs.write_atomic("${box.project()}/.git/refs/heads/main", "second")?
+        assert commit != file_stamp(folder, box.original, box.id)?
+    }
 }

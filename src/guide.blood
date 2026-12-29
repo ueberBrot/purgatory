@@ -20,6 +20,7 @@ const HELP: str = """
                                                 --merge keeps what you changed there meanwhile.
                                                 --branch NAME brings the commits into this branch instead,
                                                 and leaves your files as they are.
+                                                --only-tip requires one new commit with only paths in the diff.
                                                 --digest DIGEST accepts only what a diff with this digest showed.
                                                 Without it, only what 'purgatory diff' showed last, if it showed any
       purgatory discard [ID...]                 delete sandboxes and their changes
@@ -208,6 +209,13 @@ const GUIDE: str = """
     top of the project. `edit` changes nothing unless `old_text` is in the file exactly once. Your own tools for files work
     on the user's project instead.
 
+    Before `accept`, call `diff` in this connection and review the patches. Wait for commands to finish. If the answer
+    is truncated, pass `paths` and read it in parts. A list, a resource preview or a diff from another connection
+    cannot authorize an accept. If the changes are different now, read them again.
+
+    A client can subscribe to sandbox resources (`state`, `diff` and `logs`). Clients that support MCP Events can also
+    follow creation, file changes, policy denials, command exits, accepts and discards, even with logging off.
+
     If you have only `read`, `diff` and `logs`, the user lets you read, but not change anything.
 
     ## Logs
@@ -281,17 +289,19 @@ const GUIDE: str = """
         purgatory accept ID    or  purgatory discard ID
         purgatory accept ID src/a.ts docs    # only these, and the sandbox stays with the others
 
-    `accept` takes only what was read. It refuses when a command changed something after the last `diff`, or was running
-    during it. Then read the changes again, not only their list. Without any `diff` before, it takes everything. With MCP,
-    your own last `diff` of this sandbox counts, so call it right before `accept`. On the command line, `--json` and
-    `--digest` only count when you pass their digest: `purgatory accept ID --digest DIGEST`.
+    With MCP, read the current patches with `diff` on this connection before calling `accept`. A list or preview
+    doesn't count. If a command ran during the diff or changed something afterwards, read the changes again.
+    On the command line, `accept` checks against the last plain `purgatory diff` if there was one. Without one, it
+    takes everything. With `--json` or `--digest`, pass the digest explicitly with `purgatory accept ID --digest DIGEST`.
 
     `accept` refuses when the project changed in the meantime, and names the files. `purgatory accept ID --merge` keeps both
     sides. It refuses only what both sides changed in ways that do not fit together, such as the same lines.
 
-    To keep commits as commits, use a branch: `purgatory accept ID --branch feat/login`, or `branch` with MCP. It takes the
+    To keep commits as commits, use a branch: `purgatory accept ID --branch feat/login`. It takes the
     commits on the current branch of the copy, and adds one for what is not committed. The user's files stay as they are,
     and the user can read, merge or push the branch. It has to be new, or not checked out anywhere.
+    MCP always uses `--only-tip` with `branch`. It refuses earlier new commits and files without a patch, such as an
+    unchanged file that git started tracking. To import a series, review each commit first, then use the command line.
 
     `accept` never replaces the user's untracked env files. When a command wrote to one, tell the user what to add.
     """

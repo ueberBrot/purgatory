@@ -10,6 +10,7 @@ import {
   codexEnv,
   codexModel,
   isInstalled,
+  piModel,
   PROMPT,
 } from "./model.ts";
 import { test } from "./world.ts";
@@ -54,23 +55,7 @@ const AGENTS: Agent[] = [
     }),
   },
   {
-    command: (url) => [
-      "/bin/sh",
-      "-c",
-      'mkdir -p ~/.pi/agent && echo "$1" > ~/.pi/agent/models.json && exec pi -p --model mock/mock "$2"',
-      "sh",
-      JSON.stringify({
-        providers: {
-          mock: {
-            api: "openai-completions",
-            apiKey: "mock",
-            baseUrl: `${url}/v1`,
-            models: [{ id: "mock" }],
-          },
-        },
-      }),
-      PROMPT,
-    ],
+    command: piModel,
     env: () => ({}),
     name: "pi",
     shell: (script) => ({ arguments: { command: script }, name: "bash" }),

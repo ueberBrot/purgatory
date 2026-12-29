@@ -4,7 +4,7 @@ priv fn entry(event: LogEvent, run: str = "r") -> LogEntry { LogEntry { of: LogO
 
 test "an entry survives the way through its line" {
     let events: Vec<LogEvent> = [
-        .Created { project: "/my \"work\"" }, .Started { command: ["a", "b c"], cwd: ".", allow: [], listen: [3000], env: ["A"] },
+        .FileChanged { path: "src/test", edited: true }, .Created { project: "/my \"work\"" }, .Started { command: ["a", "b c"], cwd: ".", allow: [], listen: [3000], env: ["A"] },
         .Output { stream: .Stderr, text: "x\n\u{1b}[31m" }, .Blocked { host: "a.b" }, .Ssh { call: "a.b git-upload-pack 'c'", refused: true }, .Ended { status: 1, ms: 5, blocked: ["a.b"] }, .Ended { status: 1, ms: 5, blocked: ["a.b"], not_public: ["a.b"] }, .Accepted { changes: 2 }, .Accepted { changes: 1, stays: true }, .Discarded,
     ]
     for event in events {
@@ -130,5 +130,16 @@ test "any text gets into a log and out again" {
         let written = entry(.Started { command: command.clone(), cwd: ".", allow: [], listen: [t.draw<u16>()], env: [] })
         let line = written.line()
         parse_entry(line) == .Some(written) && !line.contains("\n")
+    }
+}
+
+test "writes in a sandbox keep one relative path in the story and in OpenTelemetry" {
+    for (edited, verb) in [(false, "wrote"), (true, "edited")] {
+        let saved = entry(.FileChanged { path: "file\nname", edited }, "")
+        let line = saved.otel_line()
+        assert line.contains("purgatory.file_changed") && line.contains("file.path") && line.contains(verb)
+        assert !line.contains("purgatory.run.id")
+        let shown = told([saved])
+        assert shown.contains("MCP $verb") && !shown.contains("file\nname")
     }
 }

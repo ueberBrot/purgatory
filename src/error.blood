@@ -48,6 +48,7 @@ pub enum Error {
     /// `copy` is the folder of the project in the sandbox.
     BothChanged { copy: str, paths: Vec<str> }
     ReviewOutdated { id: str }
+    UnreviewedHistory { id: str }
     NothingChanged { id: str, path: str }
     /// These are about `accept --branch`.
     NoRepository { id: str, path: str }
@@ -114,6 +115,7 @@ pub fn Error.trouble(e: Error) -> Trouble {
         .UnknownSandbox(id) => trouble_of("There is no sandbox $id.", "'purgatory list' shows all sandboxes. If you accepted or discarded it, only its log is left: purgatory logs $id"),
         .StillRunning(id) => trouble_of("A command is still running in sandbox $id.", "Wait until it ends, or stop it where you started it."),
         .ReviewOutdated(id) => trouble_of("Nothing was accepted, because sandbox $id or your project changed after you read the changes.", "Read the changes again, not only their list, then accept them."),
+        .UnreviewedHistory(id) => trouble_of("Nothing was accepted. The branch would include earlier commits that the final diff doesn't show.", "Accept the reviewed files without a branch, or review each commit in sandbox $id before using purgatory accept $id --branch NAME from the command line."),
         .NothingChanged { id, path } => trouble_of("Sandbox $id has no change at ${named(path)}.", "The list shows what changed. Its paths start at the project's own folder: purgatory diff --list $id"),
         .NoRepository { id, path } => trouble_of("Only a project with a git repository in its folder can have branches, and ${named(path)} has none.", "Accept the changes as files: purgatory accept $id"),
         .BadBranch(branch) => trouble_of("Git takes no branch with the name '$branch'.", "Choose a name such as feat/login."),

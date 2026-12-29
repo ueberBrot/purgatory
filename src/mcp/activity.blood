@@ -1,0 +1,242 @@
+namespace purgatory
+
+/// Only facts that are safe in a notification. Neither arguments nor output ever enter the pipe.
+@derive(std.Json, Eq, Copy)
+priv enum Activity { Created, Marked, Started, Exited, Denied, Accepted, Kept, Discarded, Changed }
+
+@derive(std.Json)
+priv struct Update { sandbox: str, kind: Activity, status: Option<u8> = .None }
+
+/// An MCP client can be waiting for a decision made by the dashboard or another invocation.
+priv fn listeners(purgatory: str) -> str { "$purgatory/listeners" }
+
+/// A named pipe in the user's private directory. There is no file of past decisions when logging is off.
+/// Open both ends so a disconnect during a write cannot give the CLI SIGPIPE. A slow reader never holds up a command.
+priv fn live_pipe(path: str) -> std.os.Fd needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.mode & 0o170000 != 0o010000 { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    std.os.set_nonblocking(fd) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    fd
+}
+
+priv fn announce(box: Sandbox, kind: Activity, status: Option<u8> = .None) needs { std.os.Libc, std.sys.Fs } {
+    let folder = listeners(std.path.parent(box.root) ?? return)
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    if entries.is_empty() { return }
+    let prefix = "${hash_text(box.original)}-"
+    for entry in entries {
+        if !(entry.kind is .Other) || !entry.name.starts_with(prefix) { continue }
+        let fd = live_pipe("$folder/${entry.name}") catch { std.sys.IoError { .. } => continue }
+        defer std.sys.Fs.close_quiet(move fd)
+        // Smaller than PIPE_BUF. Concurrent writers cannot mix two updates.
+        let update = Update { sandbox: box.id.clone(), kind, status }
+        std.sys.Fs.write_all(fd, "${std.json.encode(update)}\n") ?? ()
+    }
+}
+
+/// A killed server cannot remove its pipe. Only discard a listener if the OS confirms its owner is gone.
+priv fn prune_listeners(folder: str) needs { std.sys.Fs, std.sys.Process } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    for entry in entries {
+        if !(entry.kind is .Other) { continue }
+        let fields = entry.name.split("-")
+        if fields.len() != 3 || fields[0].len() != KEY_LENGTH || !std.enc.is_lower_hex(fields[0]) || !is_id(fields[2]) { continue }
+        let .Some(pid) = (try std.num.parse_u64(fields[1])).ok() else { continue }
+        if pid == 0 || pid > 2_147_483_647 { continue }
+        if (try std.sys.Process.kill(pid, 0)) is .Err(problem) && problem.code == std.os.ESRCH {
+            let path = "$folder/${entry.name}"
+            if (try std.sys.Fs.lstat(path)).ok() is .Some(stat) && stat.mode & 0o170000 == 0o010000 {
+                std.sys.Fs.remove(path) ?? ()
+            }
+        }
+    }
+}
+
+/// Open before taking the initial inventory, so there is no gap between it and live delivery.
+priv fn listen_to_project(purgatory: str, original: str, name: str) -> (str, std.os.Fd)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { std.sys.IoError }
+{
+    let folder = listeners(purgatory)
+    make_shared_folder(folder)?
+    prune_listeners(folder)
+    let path = "$folder/${hash_text(original)}-${std.os.current_pid()}-$name"
+    let made = std.sys.Process.run_status(command_of(["/usr/bin/mkfifo", "-m", "600", path.clone()], folder, []))?
+    if made.status != .Code(0) { fail std.sys.IoError { kind: .Invalid, path } }
+    errdefer { std.sys.Fs.remove(path) ?? () }
+    let fd = live_pipe(path)?
+    (path, move fd)
+}
+
+priv struct Observed { stamp: str, since: u64 }
+
+/// The input loop owns every subscription. Only interested clients incur the cost of reading files,
+/// and two subscriptions to one copy share the read.
+priv linear struct Monitor {
+    purgatory: str = ""
+    path: str = ""
+    pipe: Option<std.os.Fd> = .None
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    original: str = ""
+    roots: Map<str, Observed> = Map.new()
+    generation: u64 = 0
+    looking: bool = false
+    again: u64 = 0
+    logs: Map<str, i64> = Map.new()
+    checked: u64 = 0
+}
+
+priv fn close_monitor(move monitor: Monitor) needs { std.sys.Fs } {
+    let Monitor { pipe, path, .. } = move monitor
+    if move pipe is .Some(fd) {
+        std.sys.Fs.remove(path) ?? ()
+        std.sys.Fs.close_quiet(move fd)
+    }
+}
+
+priv fn start_monitor(
+    mut monitor: Monitor, mut poller: std.sys.Poller, mut subs: Subscriptions, state: std.sync.Mutex<CallState>, options: ServerOptions,
+) needs { Machine } fails { std.sys.IoError } {
+    if monitor.pipe.is_some() { return }
+    let (original, home) = state.with { now => (now.original.clone(), now.home.clone()) }
+    monitor.purgatory = purgatory_folder(std.sys.Fs.resolve(home)?)?
+    let (path, pipe) = listen_to_project(monitor.purgatory, original, subs.journal.epoch)?
+    errdefer { std.sys.Fs.close_quiet(move pipe); std.sys.Fs.remove(path) ?? () }
+    std.sys.Poll.register_fd(mut poller, pipe.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    subs.visible = [box.id.clone() for box in visible_boxes(state, options)? if is_id(box.id)]
+    monitor.original = original
+    monitor.path = path
+    if move std.mem.replace(mut monitor.pipe, .Some(move pipe)) is .Some(old) { std.sys.Fs.close_quiet(move old) }
+}
+
+priv fn log_stamp(purgatory: str, id: str) -> i64 needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(log_file(purgatory, id))).ok() is .Some(stat) { stat.changed.ns } else { 0 }
+}
+
+/// Compare only metadata, without launching git or recording a review for accept.
+priv fn file_stamp(purgatory: str, original: str, id: str) -> str
+    needs { FolderReading, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let root = "$purgatory/$id"
+    let box = read_record(root)?
+    if box.id != id || box.root != root || box.original != original { fail std.sys.IoError { kind: .Invalid, path: root } }
+    let review = review_sandbox(box)?
+    // The accept digest deliberately omits conflicts and ignored files. They still change the preview.
+    let details: Vec<str> = []
+    if !(review.conflicts.is_empty() && review.clashes.is_empty() && review.in_the_way.is_empty() && review.left_out.is_empty()) {
+        details.push(std.json.encode(review.conflicts))
+        details.push(std.json.encode(review.clashes))
+        details.push(std.json.encode(review.in_the_way))
+        details.push(std.json.encode(review.left_out))
+    }
+    let refs: Vec<str> = []
+    let _ = box.history_matches({ place, entry =>
+        if box.touched(place, entry) { refs.push("${std.json.encode(place)} ${entry.inode} ${entry.changed.ns}") }
+        false
+    })?
+    if details.is_empty() && refs.is_empty() { return review.digest() }
+    refs.sort()
+    details.append_move(refs)
+    details.push(review.digest())
+    hash_text(std.text.join(details, "\n"))
+}
+
+priv fn refresh_monitor(mut monitor: Monitor, mut subs: Subscriptions, created: bool = false)
+    needs { FolderReading, std.os.Libc, std.sys.Fs, std.tasks.Tasks }
+{
+    monitor.generation += 1
+    let roots: Map<str, Observed> = Map.new()
+    let logs: Map<str, i64> = Map.new()
+    let gaps: Vec<str> = []
+    for id in subs.visible {
+        if wants_files(subs, id) {
+            // Sample once before acknowledging a subscription. A new copy starts with no edits.
+            let observed = monitor.roots.get_cloned(id) ?? {
+                if subs.recording && !created { gaps.push(id.clone()) }
+                let stamp = if created { hash_text("") } else { file_stamp(monitor.purgatory, monitor.original, id) ?? "" }
+                Observed { stamp, since: monitor.generation }
+            }
+            roots.insert(id.clone(), observed)
+        }
+        if wants_resource(subs, resource_uri(id, "logs")) {
+            logs.insert(id.clone(), monitor.logs.get_cloned(id) ?? log_stamp(monitor.purgatory, id))
+        }
+    }
+    if !gaps.is_empty() { remember(mut subs.journal, .Gap(gaps)) }
+    monitor.logs = logs
+    monitor.roots = roots
+}
+
+priv fn read_updates(mut monitor: Monitor, mut subs: Subscriptions, output: std.sync.Mutex<bool>, read_only: bool)
+    needs { FolderReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+{
+    if monitor.pipe is .Some(fd) {
+        let count = monitor.pending.read_from_fd_upto(fd, READ_AT_ONCE) catch { std.os.Errno { .. } => 0 }
+        if count == 0 { return }
+    } else { return }
+    let at: u64 = 0
+    let refresh = false
+    loop {
+        let end = std.bytes.find(monitor.pending, at, monitor.pending.len(), "\n")
+        if end == monitor.pending.len() { break }
+        let line = std.text.from_utf8_lossy(monitor.pending.view_of()[at..end])
+        at = end + 1
+        let .Some(update) = (try std.json.decode<Update>(line)).ok() else { continue }
+        if update.kind is .Created | .Marked | .Accepted | .Discarded { refresh = true }
+        publish(mut subs, output, update, read_only)
+    }
+    monitor.pending.consume(at)
+    if monitor.pending.len() > 512 { monitor.pending.clear() }
+    if refresh { refresh_monitor(mut monitor, mut subs, true) }
+}
+
+priv struct Inspection { purgatory: str, original: str, ids: Vec<str>, generation: u64 }
+
+priv struct Inspected { stamps: Map<str, str>, took: u64, generation: u64 }
+
+/// As in the dashboard, leave big copies alone for much longer than it took to read them.
+/// One bounded job at a time keeps slow disks off the input thread and out of the tool pool.
+priv fn inspect_files(requests: std.sync.Channel<Inspection>, reports: std.sync.Channel<Inspected>)
+    needs { FolderReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
+{
+    while (try requests.recv()).ok() is .Some(job) {
+        let began = std.sys.Clock.now()
+        let stamps: Map<str, str> = Map.new()
+        for id in job.ids {
+            if requests.is_closed() { return }
+            if (try file_stamp(job.purgatory, job.original, id)).ok() is .Some(stamp) { stamps.insert(id.clone(), stamp) }
+        }
+        let _ = reports.try_send(Inspected { stamps, took: std.sys.Clock.now() - began, generation: job.generation })
+    }
+}
+
+priv fn check_files(
+    mut monitor: Monitor, mut subs: Subscriptions, output: std.sync.Mutex<bool>, read_only: bool, now: u64,
+    requests: std.sync.Channel<Inspection>, reports: std.sync.Channel<Inspected>,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if now - monitor.checked < FOLLOW_EVERY_NS { return }
+    monitor.checked = now
+    for id in monitor.logs.keys() {
+        let stamp = log_stamp(monitor.purgatory, id)
+        if monitor.logs.get_cloned(id) != .Some(stamp) {
+            monitor.logs.insert(id.clone(), stamp)
+            changed_resource(subs, output, id, "logs")
+        }
+    }
+    if monitor.looking && reports.try_recv() is .Ok(result) {
+        monitor.looking = false
+        monitor.again = now + std.num.max(FOLLOW_EVERY_NS, result.took * REVIEW_PAUSES.to_u64())
+        for id in result.stamps.keys_view() {
+            let .Some(old) = monitor.roots.get_cloned(id) else { continue }
+            let .Some(fresh) = result.stamps.get_cloned(id) else { continue }
+            // A scan can finish after a cancellation and a new baseline for the same id.
+            if old.since <= result.generation && old.stamp != fresh {
+                monitor.roots.insert(id.clone(), Observed { stamp: fresh, since: old.since })
+                publish(mut subs, output, Update { sandbox: id.clone(), kind: .Changed }, read_only)
+            }
+        }
+    }
+    if !monitor.roots.is_empty() && !monitor.looking && now >= monitor.again {
+        monitor.looking = requests.try_send(Inspection { purgatory: monitor.purgatory.clone(), original: monitor.original.clone(), ids: monitor.roots.keys(), generation: monitor.generation }).is_ok()
+    }
+}

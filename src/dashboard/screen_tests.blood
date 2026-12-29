@@ -41,7 +41,7 @@ test "a narrow screen shows one pane at a time" {
 }
 
 test "in the blood theme, red is only for what is deleted" {
-    for depth in [terminal.ColorDepth.Truecolor, .C256] {
+    for depth in [std.sys.ColorDepth.Truecolor, .C256] {
         for theme in [tui.Theme.from(.Dark, depth), tui.Theme.from(.Light, depth)] {
             let colors = Colors.of(Look.Blood.theme_on(theme))
             assert colors.of_letter("D") == colors.theme.danger

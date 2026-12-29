@@ -287,6 +287,11 @@ priv fn review_with_history(box: Sandbox, home: str) -> Review
 /// Whether a command did anything to git's folder. Git puts every file there in place by renaming it, and that shows in
 /// the change time of the folder around it. A command can also write into the files that say which commits there are.
 pub fn Sandbox.has_touched_history(box: Sandbox) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    box.history_matches({ place, entry => box.touched(place, entry) })?
+}
+
+/// Visit just the metadata that can reveal a change to Git history. Never launch Git from a file watcher.
+pub fn Sandbox.history_matches(box: Sandbox, matches: (str, std.sys.Stat) -> bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(box.in_copy(".git"))? { return false }
     let places: Vec<str> = [".git"]
     for name in ["HEAD", "index", "info/grafts", "packed-refs", "refs", "reftable", "shallow"] {
@@ -294,7 +299,7 @@ pub fn Sandbox.has_touched_history(box: Sandbox) -> bool needs { std.sys.Fs } fa
     }
     while (try places.pop()).ok() is .Some(place) {
         let entry = std.sys.Fs.lstat(box.in_copy(place))?
-        if box.touched(place, entry) { return true }
+        if matches(place, entry) { return true }
         if place == ".git" || !(entry.kind is .Dir) { continue }
         for inner in std.sys.Fs.list(box.in_copy(place))? { places.push("$place/${inner.name}") }
     }

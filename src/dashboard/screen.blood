@@ -128,7 +128,7 @@ pub fn Dashboard.turn_wheel(mut dashboard: Dashboard, is_down: bool, col: u64, r
 priv fn draw_dashboard(mut v: tui.View<Message>, dashboard: Dashboard) {
     let theme = dashboard.look.theme_on(v.theme())
     // On a light terminal that doesn't tell its background, the light letters would be hard to read.
-    let ground = if dashboard.look is .Blood { theme.base } else if dashboard.ground is .Silent { tui.Theme.dark(theme.depth).base } else { tui.Color {} }
+    let ground = if dashboard.look is .Blood { theme.base } else if dashboard.ground is .Silent { tui.Theme.dark(theme.depth).base } else { ui.tokens.PackedColor.default() }
     v.with_theme(if dashboard.window is .None { theme.clone() } else { faded(theme) }) { v =>
         v.col(width: .Fill, height: .Fill, background: ground) { v => draw_panes(mut v, dashboard) }
     }
@@ -231,8 +231,8 @@ priv fn draw_state_of(mut v: tui.View<Message>, entry: Entry, dashboard: Dashboa
     }
 }
 
-priv fn row_ground(colors: Colors, is_chosen: bool) -> tui.Color {
-    if is_chosen { colors.theme.selected } else { tui.Color {} }
+priv fn row_ground(colors: Colors, is_chosen: bool) -> ui.tokens.PackedColor {
+    if is_chosen { colors.theme.selected } else { ui.tokens.PackedColor.default() }
 }
 
 /// The bar beside the chosen row. It also shows on a terminal without colours.

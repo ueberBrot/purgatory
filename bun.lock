@@ -18,6 +18,8 @@
         "@tanstack/ai-sandbox": "1.7.3",
         "@types/bun": "1.5.0",
         "eslint-plugin-sonarjs": "4.2.3",
+        "semguard": "0.11.0",
+        "spock-cli": "0.20.0",
         "taze": "21.4.0",
         "ultracite": "8.4.1",
         "vite-plus": "1.11.1",
@@ -188,6 +190,16 @@
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.6.0", "", {}, "sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw=="],
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
+
+    "@leostera/semguard-darwin-arm64": ["@leostera/semguard-darwin-arm64@0.11.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-W2mDSJjKYGaaSXwmBw8YmUv83eu3QGWJ1/Hje4lWuKTinl2SvYHoij5I/oHRaIuOpx1n6tbZRfgOKVIP3qTXwg=="],
+
+    "@leostera/semguard-darwin-x64": ["@leostera/semguard-darwin-x64@0.11.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-e4O+/bKk1CXh+aBo2y+i9HTtz5I5OWUT24rjaLwgTxOR5mHI21T9lE2KmUnWpdBxIkBFP1LW2G+a5a8Aj7wVWQ=="],
+
+    "@leostera/semguard-linux-arm64": ["@leostera/semguard-linux-arm64@0.11.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-NnBuTeSi8xjLF4HlmvwzpykUcSFYNONHkOwqFpGGctFpRWxBJaLnEzZ3ONuBX+JI5FiZ5jfnQ2hq7VfgPURMDA=="],
+
+    "@leostera/semguard-linux-x64": ["@leostera/semguard-linux-x64@0.11.0", "", { "os": "linux", "cpu": "x64" }, "sha512-VtGAcOKX8XoplLEbxGm3N1oBaR8d2RbzWutYtk91PtwPBm4zwDLmWgkoZtCEDUVkRjnTHaob7FAeORwJ0qu2HA=="],
+
+    "@leostera/semguard-win32-x64": ["@leostera/semguard-win32-x64@0.11.0", "", { "os": "win32", "cpu": "x64" }, "sha512-Nks8d68V4h4spAExeIb41O82JLG5gqPDxqYCLRC+MaszeJthY5xD5Phi6OE8YyD7v043TqBPaFIgaKXFeZyIqw=="],
 
     "@manypkg/find-root": ["@manypkg/find-root@3.1.0", "", { "dependencies": { "@manypkg/tools": "^2.1.0" } }, "sha512-BcSqCyKhBVZ5YkSzOiheMCV41kqAFptW6xGqYSTjkVTl9XQpr+pqHhwgGCOHQtjDCv7Is6EFyA14Sm5GVbVABA=="],
 
@@ -885,6 +897,8 @@
 
     "scslre": ["scslre@0.3.0", "", { "dependencies": { "@eslint-community/regexpp": "^4.8.0", "refa": "^0.12.0", "regexp-ast-analysis": "^0.7.0" } }, "sha512-3A6sD0WYP7+QrjbfNA2FN3FsOaGGFoekCVgTyypy53gPxhbkCIjtO6YWgdrfM+n/8sI8JeXZOIxsHjMTNxQ4nQ=="],
 
+    "semguard": ["semguard@0.11.0", "", { "optionalDependencies": { "@leostera/semguard-darwin-arm64": "0.11.0", "@leostera/semguard-darwin-x64": "0.11.0", "@leostera/semguard-linux-arm64": "0.11.0", "@leostera/semguard-linux-x64": "0.11.0", "@leostera/semguard-win32-x64": "0.11.0" }, "bin": { "semguard": "bin/semguard" } }, "sha512-/ApR2cDL5bTdUYWqRdFFMWIQG92s4EsM6j7HcykOXsx1HfqS2mRS8eByKq+GFo+4Qge5whwKZ8bPKtgMwr5QkA=="],
+
     "semver": ["semver@7.8.6", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw=="],
 
     "shebang-command": ["shebang-command@2.0.0", "", { "dependencies": { "shebang-regex": "^3.0.0" } }, "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA=="],
@@ -902,6 +916,8 @@
     "slice-ansi": ["slice-ansi@10.0.1", "", { "dependencies": { "ansi-styles": "^7.0.0", "string-width": "^8.3.0" } }, "sha512-CJKEH3zwVX4bOnE+bFbmh+JK/YMT9VAazqBsVBTesnYKXlNtz6oVmrhNp1jHrxHzscuUkWiKZpzNzFraZcrorg=="],
 
     "source-map-js": ["source-map-js@1.3.0", "", {}, "sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q=="],
+
+    "spock-cli": ["spock-cli@0.20.0", "", { "bin": { "spock": "bin/spock", "spock-pin": "bin/spock-pin.mjs" } }, "sha512-NH7Jo32cNqD2W4/gHMy4ZCEK0YnzOYlMmv7nrjV2kj3rDbdtOOH4PzU6qiiJp7WTsP4FJKDOALZY5ehSFK7JSw=="],
 
     "standardwebhooks": ["standardwebhooks@1.4.2", "", {}, "sha512-o+vfJtMhDfyEYh9d8qdPcr4OWN7uhru7CARM+sGaGtvc4c8+Sc/tCCFIsixuZK+lGFexM1TRXY4rAKUe7QUHbA=="],
 

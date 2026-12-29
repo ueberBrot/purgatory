@@ -25,6 +25,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
     "./pi-durable": {
       "types": "./dist/pi-durable.d.ts",
       "default": "./dist/pi-durable.js"
@@ -39,11 +43,15 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-env": "^1.11.0",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@tanstack/ai": "^1.15.0",
     "@tanstack/ai-sandbox": "^1.7.3"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-env": {
+      "optional": true
+    },
+    "@modelcontextprotocol/client": {
       "optional": true
     },
     "@tanstack/ai": {

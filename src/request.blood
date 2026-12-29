@@ -21,7 +21,7 @@ priv enum Request {
     Diff { id: Option<str>, paths: Vec<str>, only_list: bool, format: DiffFormat = .Text }
     /// With a digest, only when that is still what there is to accept.
     Accept { id: Option<str>, paths: Vec<str>, merge: bool, digest: Option<str> = .None }
-    AcceptIntoBranch { id: Option<str>, branch: str, digest: Option<str> = .None }
+    AcceptIntoBranch { id: Option<str>, branch: str, digest: Option<str> = .None, only_tip: bool = false }
     /// Without an id, the only sandbox of the project.
     Discard { ids: Vec<str> }
     Mcp { server: ServerOptions }
@@ -348,16 +348,16 @@ priv fn parse_flag(command: str, flag: str, args: Vec<str>) -> bool fails { Misu
     fail misuse("'purgatory $command' takes nothing but $flag.", "Leave the rest out: purgatory $command $flag")
 }
 
-/// `[ID] [--merge] [--digest DIGEST] [--] [PATH...]` or `[ID] --branch NAME [--digest DIGEST]`
+/// `[ID] [--merge] [--digest DIGEST] [--] [PATH...]` or `[ID] --branch NAME [--only-tip] [--digest DIGEST]`
 priv fn parse_accept(args: Vec<str>) -> Request fails { Misuse } {
     let rest = args.clone()
     let digest = take_value(mut rest, "--digest", "--digest needs what 'purgatory diff --digest' printed.", "purgatory accept --digest DIGEST")?
     let branch = take_value(mut rest, "--branch", "--branch needs a name.", "purgatory accept --branch feat/login")?
-    let (id, paths, given) = parse_changes(rest, if branch.is_some() { ["--merge", "--digest"] } else { ["--merge", "--branch", "--digest"] })?
+    let (id, paths, given) = parse_changes(rest, if branch.is_some() { ["--merge", "--digest", "--only-tip"] } else { ["--merge", "--branch", "--digest"] })?
     let .Some(name) = branch else { return .Accept { id, paths, merge: given.contains("--merge"), digest } }
     if !paths.is_empty() { fail misuse("A branch takes everything in the sandbox, not single files.", "Leave out ${shell_word(paths[0])}, or --branch.") }
-    if !given.is_empty() { fail misuse("--branch needs no --merge.", "Leave out --merge. A branch that has other commits is merged anyway, if both fit together.") }
-    .AcceptIntoBranch { id, branch: name, digest }
+    if given.contains("--merge") { fail misuse("--branch needs no --merge.", "Leave out --merge. A branch that has other commits is merged anyway, if both fit together.") }
+    .AcceptIntoBranch { id, branch: name, digest, only_tip: given.contains("--only-tip") }
 }
 
 /// Takes `option` and its value out of the arguments, if it is there before a `--`. It can be there only once.
