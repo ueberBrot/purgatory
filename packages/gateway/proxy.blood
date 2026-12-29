@@ -100,12 +100,13 @@ pub enum Attempt {
 }
 
 /// Serves a program that uses this as its HTTP proxy. It only opens tunnels for TLS connections to the `allowed` hosts, and
-/// passes on what goes through them unread. `tell` hears how it went before the client does.
-pub fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, tell: Attempt -> ())
+/// passes on what goes through them unread. `is_own` answers whether the client is the program that this proxy is for. The key
+/// alone doesn't tell, because on macOS other programs can read it. `tell` hears how it went before the client does.
+pub fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, is_own: () -> bool, tell: Attempt -> ())
     needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
 {
     let refusal: Option<Refusal> = try {
-        serve_client(client, key, allowed, tell)?
+        serve_client(client, key, allowed, is_own, tell)?
         .None
     } catch {
         // A connection that broke has nobody left to tell.
@@ -145,14 +146,14 @@ pub fn note_blocked(blocked: std.sync.Mutex<Vec<Refusal>>, refusal: Refusal) -> 
 }
 
 /// Reads one request and serves its tunnel until both ends are done.
-priv fn serve_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, tell: Attempt -> ())
+priv fn serve_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, is_own: () -> bool, tell: Attempt -> ())
     needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
 {
     let waiter = Waiter.new()?
     defer waiter.close()
     waiter.watch(client, .Client)?
     let request = read_head(client, mut waiter)?
-    if !key.is_empty() && !has_key(request.head, key) { fail .NoKey }
+    if (!key.is_empty() && !has_key(request.head, key)) || !is_own() { fail .NoKey }
     let wanted = parse_connect(request.head)?
     if !(allowed.any() { rule => rule.covers(wanted.host) }) { fail .NotAllowed(wanted.host) }
     // Who names a host knows where it is. Who allows many of them may not think of those in the network of a company.

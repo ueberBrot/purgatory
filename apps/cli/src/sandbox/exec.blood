@@ -132,10 +132,10 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
 /// The proxy of a command, until its task is cancelled. The log of this `run` names a host that it `blocked` before the
 /// command hears of it.
 priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<gateway.NetworkRule>, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, box: Sandbox, run: str)
-    needs { gateway.NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    needs { SessionReading, gateway.NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
 {
     gateway.serve_each(.Clients(listener.borrow().raw_fd())) { client =>
-        gateway.serve_proxy_client(client, key, allowed) { attempt => note_attempt(box, run, blocked, attempt) }
+        gateway.serve_proxy_client(client, key, allowed, { => is_from_run(client, run) }) { attempt => note_attempt(box, run, blocked, attempt) }
     }
 }
 
