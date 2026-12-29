@@ -204,7 +204,10 @@ export const commandsIn = (always: SandboxOptions, id: string) => {
     start: (command: Command, only: CommandOptions = {}) => {
       // WARNING: What starts after `stop` would keep the sandbox from being deleted.
       if (isGone) {
-        throw new PurgatoryError(`purgatory: the sandbox ${id} is gone`);
+        throw new PurgatoryError(
+          `purgatory: the sandbox ${id} is gone`,
+          "unknown_sandbox"
+        );
       }
 
       const { args, env, program } = execCall(always, id, command, only);

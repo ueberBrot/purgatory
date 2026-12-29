@@ -68,6 +68,75 @@ pub enum Error {
     InstallerFailed { program: str }
 }
 
+/// What a program can act on, whatever the message says. Scripts, agents and the TypeScript package read these words, so none
+/// of them ever changes. Several errors can share one.
+@derive(Eq, Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Code {
+    AgentFailed
+    AmbiguousSandbox
+    BadBranch
+    BadLog
+    BadSettings
+    CannotCopy
+    Conflict
+    GitFailed
+    Misuse
+    NoFolder
+    NoLog
+    NoLogin
+    NoProgram
+    NotForBranch
+    NothingToAccept
+    /// Some changes have arrived in the project, and the others are still in the sandbox.
+    PartlyAccepted
+    ProjectChanged
+    ReviewOutdated
+    SandboxUnavailable
+    StillRunning
+    Stopped
+    SystemFailed
+    UnknownSandbox
+    UnreviewedCommits
+    UpgradeFailed
+}
+
+pub fn Code.word(code: Code) -> str { std.json.encode(code).replace("\"", "") }
+
+pub fn Error.code(e: Error) -> Code {
+    match e {
+        .Stopped(_) => .Stopped,
+        .NotAFolder(_) | .OverlapsSandboxes(_) | .HistoryElsewhere(_) | .HoldsSecrets(_) | .OtherVolume(_) | .UnreadableIndex(_) | .IndexInParts(_) => .CannotCopy,
+        .NoFolderInCopy(_) | .OutsideOfCopy(_) => .NoFolder,
+        .NoProgram(_) | .WindowsProgram(_) | .NotAProgram(_) => .NoProgram,
+        .NoBubblewrap(_) | .BubblewrapFailed { .. } => .SandboxUnavailable,
+        .NoSandbox(_) | .UnknownSandbox(_) => .UnknownSandbox,
+        .SeveralSandboxes(_) | .AmbiguousId { .. } | .IdOrPath { .. } => .AmbiguousSandbox,
+        .StillRunning(_) => .StillRunning,
+        .OriginalChanged { .. } => .ProjectChanged,
+        .ChangedMeanwhile { .. } => .PartlyAccepted,
+        .InTheWay(_) | .BothChanged { .. } | .BranchConflict { .. } => .Conflict,
+        .ReviewOutdated(_) => .ReviewOutdated,
+        .UnreviewedHistory(_) => .UnreviewedCommits,
+        .NothingChanged { .. } | .NothingForBranch { .. } => .NothingToAccept,
+        .NoRepository { .. } | .UnfitCommits { .. } => .NotForBranch,
+        .BadBranch(_) | .BranchInUse(_) | .BranchSpelledElse(_) => .BadBranch,
+        .GitFailed(_) | .UnreadableRemotes(_) => .GitFailed,
+        .NoLog(_) => .NoLog,
+        .BadLog { .. } => .BadLog,
+        .BadConfig { .. } | .TwoConfigs(_) | .HasConfig(_) => .BadSettings,
+        .NoTerminal => .Misuse,
+        .NoCodexLogin | .CodexLoginExpired => .NoLogin,
+        .AgentMissing { .. } | .AgentFailed { .. } => .AgentFailed,
+        .NotForAll { .. } | .Renamed(_) | .NoInstallScript(_) | .InstallerFailed(_) => .UpgradeFailed,
+    }
+}
+
+/// All of it in one text, for a tool.
+pub fn Error.text(e: Error) -> str { coded_text(e.code(), e.trouble()) }
+
+pub fn coded_text(code: Code, trouble: plain_text.Trouble) -> str { "${trouble.text()}\n\ncode: ${code.word()}" }
+
 pub fn Error.trouble(e: Error) -> plain_text.Trouble {
     match e {
         .Stopped(_) => plain_text.trouble_of("Stopped while copying the project. The half-made sandbox is deleted.", "Run it again for a new copy."),

@@ -17,15 +17,70 @@ export interface PurgatoryProject {
   project?: string;
 }
 
+/**
+ * Why Purgatory refused something. These words never change, but new ones can come. The ones that an app can act on:
+ *
+ * - `project_changed`: the project changed after it was copied. Accept with `merge`, which keeps both sides.
+ * - `conflict`: the project and the sandbox changed the same thing in ways that do not fit together.
+ * - `review_outdated`: something changed after you read the changes. Read them again.
+ * - `partly_accepted`: the project changed during the accept. Some changes arrived, and the others are still in the sandbox.
+ * - `nothing_to_accept`: the sandbox did not change what you named, or has nothing for a branch.
+ * - `unreviewed_commits`: a branch would include commits that the changes do not show.
+ * - `not_for_branch`: this project or these commits cannot go into a branch. Accept them as files.
+ * - `bad_branch`: Git does not take this name, or the branch is in use.
+ * - `still_running`: a command is running in the sandbox.
+ * - `unknown_sandbox`: it was accepted or discarded, or never existed.
+ * - `ambiguous_sandbox`: several sandboxes begin with this id.
+ * - `cannot_copy`: Purgatory cannot copy this project.
+ * - `sandbox_unavailable`: this machine lacks something that a sandbox needs.
+ * - `bad_settings`, `bad_log`, `no_log`: a file of Purgatory is missing or cannot be used.
+ * - `git_failed`, `system_failed`: Git or the operating system refused something.
+ * - `misuse`: an option is wrong.
+ * - `stopped`: a signal ended Purgatory.
+ * - `too_much_output`: a command wrote more than 128 MB.
+ * - `unknown_answer`: this package does not understand this version of the program.
+ */
+export type PurgatoryErrorCode =
+  | "ambiguous_sandbox"
+  | "bad_branch"
+  | "bad_log"
+  | "bad_settings"
+  | "cannot_copy"
+  | "conflict"
+  | "git_failed"
+  | "misuse"
+  | "no_log"
+  | "not_for_branch"
+  | "nothing_to_accept"
+  | "partly_accepted"
+  | "project_changed"
+  | "review_outdated"
+  | "sandbox_unavailable"
+  | "still_running"
+  | "stopped"
+  | "system_failed"
+  | "too_much_output"
+  | "unknown_answer"
+  | "unknown_sandbox"
+  | "unreviewed_commits"
+  | (string & Record<never, never>);
+
+const CODE = /\n {3}code: (?<code>[a-z_]+)(?=\n {3}fix: (?<fix>.+))/su;
+const FIX = /\n {3}fix: (?<fix>.+)/su;
+
 /** What Purgatory says when it refuses something. */
 export class PurgatoryError extends Error {
+  /** Why, as a fixed word. Missing when Purgatory gave none, for example because it is an old version. */
+  readonly code?: PurgatoryErrorCode;
   /** What to do about it, if Purgatory knows that. */
   readonly fix?: string;
 
-  constructor(said: string) {
-    super(said.trim());
+  constructor(said: string, code?: PurgatoryErrorCode) {
+    super(said.trim().replace(CODE, ""));
+    const found = CODE.exec(said.trim())?.groups;
     this.name = "PurgatoryError";
-    this.fix = /\n {3}fix: (?<fix>.+)/su.exec(this.message)?.groups?.fix;
+    this.code = code ?? found?.code;
+    this.fix = found?.fix ?? FIX.exec(this.message)?.groups?.fix;
   }
 }
 
@@ -82,7 +137,10 @@ export const outputOf = async (
       } else {
         child.kill();
         reject(
-          new PurgatoryError("purgatory: the output is longer than 128 MB")
+          new PurgatoryError(
+            "purgatory: the output is longer than 128 MB",
+            "too_much_output"
+          )
         );
       }
     });

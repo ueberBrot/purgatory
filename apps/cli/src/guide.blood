@@ -280,6 +280,9 @@ const GUIDE: str = """
 
     The command's own. 128 plus the number when a signal ended it, 127 when there is no such program, and 125 when Purgatory
     itself failed. The reason is then in a line that starts with `purgatory:`, and what to do about it below, after `fix:`.
+    Outside of a terminal, a line with `code:` stands between them. Its word never changes, so check that and not the text:
+    `project_changed` (accept with `--merge`), `conflict`, `review_outdated` (read the changes again), `still_running`,
+    `unknown_sandbox`, `sandbox_unavailable` and others.
 
     ## Handing over
 

@@ -52,7 +52,10 @@ export const findPlace = async (options: PurgatoryProject, id: string) => {
   );
 
   if (other !== undefined) {
-    throw new PurgatoryError(`purgatory: several sandboxes begin with ${id}`);
+    throw new PurgatoryError(
+      `purgatory: several sandboxes begin with ${id}`,
+      "ambiguous_sandbox"
+    );
   }
 
   return found;
@@ -62,7 +65,10 @@ export const requirePlace = async (options: PurgatoryProject, id: string) => {
   const place = await findPlace(options, id);
 
   if (place === undefined) {
-    throw new PurgatoryError(`purgatory: there is no sandbox ${id}`);
+    throw new PurgatoryError(
+      `purgatory: there is no sandbox ${id}`,
+      "unknown_sandbox"
+    );
   }
 
   return place;
@@ -81,7 +87,10 @@ export const makePlace = async (options: SandboxOptions) => {
   );
 
   if (place === undefined) {
-    throw new PurgatoryError("purgatory: `create` answered something unknown");
+    throw new PurgatoryError(
+      "purgatory: `create` answered something unknown",
+      "unknown_answer"
+    );
   }
 
   return place;

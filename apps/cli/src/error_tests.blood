@@ -7,6 +7,21 @@ test "the command that a hint names takes every path" {
     }
 }
 
+test "programs read a word that says what they can do" {
+    let cases: Vec<(Error, str)> = [
+        (.UnknownSandbox("ab12"), "unknown_sandbox"),
+        (.OriginalChanged { id: "ab12", paths: ["a"] }, "project_changed"),
+        (.BothChanged { copy: "/c", paths: ["a"] }, "conflict"),
+        (.ReviewOutdated("ab12"), "review_outdated"),
+        (.ChangedMeanwhile { id: "ab12", path: "a" }, "partly_accepted"),
+        (.NoBubblewrap("Install it."), "sandbox_unavailable"),
+    ]
+    for (e, word) in cases {
+        assert e.code().word() == word
+        assert e.text().ends_with("\n\ncode: $word")
+    }
+}
+
 test "a message shows a hostile name in quotes" {
     assert Error.InTheWay(["a\u{1b}[2K\nb"]).trouble().problem.ends_with("\n  \"a\\033[2K\\012b\"")
 }

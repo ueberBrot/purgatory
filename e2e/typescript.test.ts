@@ -139,12 +139,16 @@ test("an error tells the app how to fix it", async ({ world: { project } }) => {
 
   await expect(sandbox.accept({ digest })).rejects.toThrow(
     expect.objectContaining({
+      code: "review_outdated",
       fix: "Read the changes again, not only their list, then accept them.",
       name: "PurgatoryError",
     })
   );
   await expect(openSandbox("abc", options)).rejects.toThrow(
-    "there is no sandbox abc"
+    expect.objectContaining({
+      code: "unknown_sandbox",
+      message: "purgatory: there is no sandbox abc",
+    })
   );
 });
 
