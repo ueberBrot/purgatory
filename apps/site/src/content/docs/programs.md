@@ -138,10 +138,12 @@ await sandbox.run("npm publish --dry-run", {
 TypeScript knows the fields of each event. With `only`, you get only the events that you name:
 
 ```ts
-for await (const { host } of sandbox.events({ only: ["blocked"] })) {
-  console.log(`blocked: ${host}`);
+for await (const { host, reason } of sandbox.events({ only: ["blocked"] })) {
+  console.log(`blocked: ${host} (${reason})`);
 }
 ```
+
+The `reason` is a fixed word, such as `not_allowed` or `not_public`. When a command ends, the `ended` event has the list `refused`. It holds every host that the command did not get to, with the reason. That includes allowed hosts that did not answer.
 
 The loop runs until the sandbox is gone. To stop earlier, leave the loop or pass a `signal`. `followEvents` streams the events of all sandboxes, and `listSandboxes` returns all of them.
 

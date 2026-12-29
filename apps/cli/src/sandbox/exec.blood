@@ -135,17 +135,21 @@ priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<gateway.NetworkR
     needs { gateway.NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
 {
     gateway.serve_each(.Clients(listener.borrow().raw_fd())) { client =>
-        gateway.serve_proxy_client(client, key, allowed) { refusal => report_refusal(box, run, blocked, refusal) }
+        gateway.serve_proxy_client(client, key, allowed) { attempt => note_attempt(box, run, blocked, attempt) }
     }
 }
 
 /// A refusal without a verified host (for example a non-HTTPS connection) still matters to a live subscriber.
-priv fn report_refusal(box: Sandbox, run: str, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, reason: gateway.Refusal)
+priv fn note_attempt(box: Sandbox, run: str, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, attempt: gateway.Attempt)
     needs { std.os.Libc, std.sys.Clock, std.sys.Fs }
 {
-    if !reason.is_block() || !gateway.note_blocked(blocked, reason) { return }
-    if reason.host() is .Some(host) {
-        let _ = log_event(box, .Blocked { host }, run)
+    let reason = match attempt {
+        .Reached(host) => return gateway.note_reached(blocked, host),
+        .Refused(reason) => reason,
+    }
+    if !reason.is_reported() || !gateway.note_blocked(blocked, reason) || !reason.is_block() { return }
+    if reason.host().is_some() && reason.refused() is .Some(gateway.Refused { host, reason: why }) {
+        let _ = log_event(box, .Blocked { host, reason: why }, run)
     } else { announce(box, .Denied) }
 }
 

@@ -87,7 +87,7 @@ test "a command reaches the hosts that it may reach, and nothing else" {
             ran
         }
         let blocked = outcome.map({ move ended => ended.blocked })
-        assert blocked == .Some([.OtherHost { host: "web.example", name: "other.example" }, .NotHttps("web.example"), .NotPublic("inside.example"), .NotAName("93.184.215.14")])
+        assert blocked == .Some([.OtherHost { host: "web.example", name: "other.example" }, .NotHttps("web.example"), .NotPublic("inside.example"), .PlainHttp("web.example"), .NotAName("93.184.215.14")])
         assert std.sys.Fs.read_text("${box.home()}/output")? == "200000 line\n15030100020270\n0\n1\n1\n1\n1\n1\n1\n"
     }
 }

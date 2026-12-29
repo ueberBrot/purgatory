@@ -7,7 +7,7 @@ pub fn LogEntry.otel_line(entry: LogEntry) -> str {
         .FileChanged { path, edited } => ("file_changed", "${if edited { "edited" } else { "wrote" }} $path", false),
         .Started { command, .. } => ("started", plain_text.shell_line(command), false),
         .Output { text, .. } => ("output", text.clone(), false),
-        .Blocked(host) => ("blocked", "blocked $host", true),
+        .Blocked { host, .. } => ("blocked", "blocked $host", true),
         .Ssh { call, refused } => ("ssh", if refused { "refused ssh $call" } else { "ssh $call" }, refused),
         .Ended { status, blocked, .. } => ("ended", "exit status $status", status != 0 || !blocked.is_empty()),
         .Accepted { changes, .. } => ("accepted", "accepted ${plain_text.counted(changes, "change")}", false),
@@ -44,7 +44,10 @@ pub fn LogEntry.attributes(entry: LogEntry) -> Vec<OtelAttribute> {
         }
         .Output { stream: .Stdout, .. } => found.push(text_attribute("log.iostream", "stdout")),
         .Output { stream: .Stderr, .. } => found.push(text_attribute("log.iostream", "stderr")),
-        .Blocked(host) => found.push(text_attribute("purgatory.host", host)),
+        .Blocked { host, reason } => {
+            found.push(text_attribute("purgatory.host", host))
+            found.push(text_attribute("purgatory.reason", std.json.encode(reason).replace("\"", "")))
+        }
         .Ssh { call, .. } => found.push(text_attribute("purgatory.ssh", call)),
         .Ended { status, ms, blocked, more_blocked, .. } => {
             found.push(OtelAttribute { key: "process.exit.code", value: OtelValue { int_value: "$status" } })

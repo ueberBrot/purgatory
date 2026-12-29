@@ -44,7 +44,7 @@ const MOST_UNFINISHED: u64 = 65_536
 pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
     let LogEntry { of, event } = entry
     // The end of the command names all of them together.
-    if event is .Blocked(_) { return }
+    if event is .Blocked { return }
     if of.sandbox != story.sandbox {
         if story.names_sandbox {
             story.space()
@@ -79,16 +79,18 @@ pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
             story.go_on(of.run, at)
             story.add_output(text)
         }
-        .Blocked(_) => {},
+        .Blocked => {},
         .Ssh { call, refused } => {
             story.go_on(of.run, at)
             story.add(if refused { .Warning } else { .Detail }, "${if refused { "Refused ssh" } else { "Used your SSH:" }} ${plain_text.shown_path(call)}")
         }
-        .Ended { status, ms, blocked, not_public, more_blocked, left_out } => {
+        .Ended { status, ms, blocked, not_public, refused, more_blocked, left_out } => {
             let end = "${ending(status)} after ${duration(ms)}"
             let kind = if status == 0 { LogLineKind.Good } else { LogLineKind.Bad }
             if story.run == of.run { story.add(kind, end) } else { story.note(kind, at, "$end: ${story.command(of.run)}") }
-            for trouble in gateway.block_report([gateway.logged_refusal(host, not_public) for host in blocked]) { story.add(.Warning, trouble.line()) }
+            // An old log has no reasons.
+            let refusals = if refused.is_empty() { [gateway.logged_refusal(host, not_public) for host in blocked] } else { [one.refusal() for one in refused] }
+            for trouble in gateway.block_report(refusals) { story.add(.Warning, trouble.line()) }
             if more_blocked == .Some(true) { story.add(.Warning, gateway.Refusal.More.trouble().line()) }
             if left_out is .Some(bytes) { story.add(.Warning, "The log is too long to take the last ${size_of(bytes)} of output") }
             story.run = ""

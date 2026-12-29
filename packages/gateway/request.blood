@@ -12,6 +12,8 @@ pub struct Destination {
 pub enum Refusal {
     Malformed
     NotATunnel
+    /// A request for an `http://` URL of `host`.
+    PlainHttp { host: str }
     NotAName { host: str }
     NotAllowed { host: str }
     NotPublic { host: str }
@@ -24,14 +26,71 @@ pub enum Refusal {
     NoKey
     /// There were more of them than Purgatory tells.
     More
-    Unreachable { host: str, reason: str }
+    Unreachable { host: str, why: Unreached }
     PortTaken { port: u16 }
+}
+
+@derive(Eq, Copy)
+pub enum Unreached {
+    NoAddress
+    NoAnswer
+    /// Purgatory can't tell which addresses are near, so it connects to none.
+    NoNetwork
+}
+
+/// Why a command didn't get to a host, as programs read it. The log, the TypeScript package and every kind of sandbox use
+/// the same words.
+@derive(Eq, Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Reason { NotAllowed, NotAName, NotPublic, OtherNetwork, NotHttps, PlainHttp, NoAddress, NoAnswer, NoNetwork, PortTaken }
+
+/// A host that a command didn't get to. For a port of this machine, it is `localhost:3000`.
+@derive(Eq, std.Json)
+pub struct Refused {
+    pub host: str
+    pub reason: Reason
+}
+
+/// What a program can know about it. None for what names no host.
+pub fn Refusal.refused(refusal: Refusal) -> Option<Refused> {
+    let (host, reason): (str, Reason) = match refusal {
+        .NotAllowed(host) => (host.clone(), .NotAllowed),
+        .OtherHost { name, .. } => (name.clone(), .NotAllowed),
+        .NotAName(host) => (host.clone(), .NotAName),
+        .NotPublic(host) => (host.clone(), .NotPublic),
+        .Routed(host) => (host.clone(), .OtherNetwork),
+        .NotHttps(host) => (host.clone(), .NotHttps),
+        .PlainHttp(host) => (host.clone(), .PlainHttp),
+        .Unreachable { host, why } => (host.clone(), match why { .NoAddress => .NoAddress, .NoAnswer => .NoAnswer, .NoNetwork => .NoNetwork }),
+        .PortTaken(port) => ("localhost:$port", .PortTaken),
+        .Malformed | .NotATunnel | .NoKey | .More => return .None,
+    }
+    .Some(Refused { host, reason })
+}
+
+/// The refusal again, to tell the user about it.
+pub fn Refused.refusal(refused: Refused) -> Refusal {
+    let host = refused.host.clone()
+    if refused.reason is .PortTaken { return .PortTaken(parse_port(std.text.replace(host, "localhost:", "")) ?? return .NotAName(host)) }
+    // Whatever wrote the log, only a real name comes with advice.
+    if full_host_name(host) != .Some(host.clone()) { return .NotAName(host) }
+    match refused.reason {
+        .NotAllowed => .NotAllowed(host),
+        .NotAName | .PortTaken => .NotAName(host),
+        .NotPublic => .NotPublic(host),
+        .OtherNetwork => .Routed(host),
+        .NotHttps => .NotHttps(host),
+        .PlainHttp => .PlainHttp(host),
+        .NoAddress => .Unreachable { host, why: .NoAddress },
+        .NoAnswer => .Unreachable { host, why: .NoAnswer },
+        .NoNetwork => .Unreachable { host, why: .NoNetwork },
+    }
 }
 
 priv fn Refusal.status(refusal: Refusal) -> str {
     match refusal {
         .Malformed => "400 Bad Request",
-        .NotATunnel => "501 Not Implemented",
+        .NotATunnel | .PlainHttp(_) => "501 Not Implemented",
         .NoKey => "407 Proxy Authentication Required",
         .NotAName(_) | .NotAllowed(_) | .NotPublic(_) | .Routed(_) | .OtherHost | .NotHttps(_) | .More => "403 Forbidden",
         .Unreachable | .PortTaken(_) => "502 Bad Gateway",
@@ -43,6 +102,7 @@ pub fn Refusal.trouble(refusal: Refusal) -> plain_text.Trouble {
     match refusal {
         .Malformed => plain_text.trouble_of("This proxy request can't be read.", "Use an https:// URL."),
         .NotATunnel => plain_text.trouble_of("Purgatory only lets HTTPS through.", "Use an https:// URL."),
+        .PlainHttp(host) => plain_text.trouble_of("Purgatory only lets HTTPS through, so it blocked http://$host.", "Use an https:// URL."),
         // The command can write anything there, also what looks like advice from Purgatory.
         .NotAName(host) => plain_text.trouble_of("Blocked ${plain_text.quoted(host)}, because it is no full host name.", "Use a name such as example.com. IP addresses can't be allowed."),
         .NotAllowed(host) => plain_text.trouble_of("Blocked $host.", "To allow it: --allow ${group_of(host) ?? host}"),
@@ -52,18 +112,32 @@ pub fn Refusal.trouble(refusal: Refusal) -> plain_text.Trouble {
         .NotHttps(host) => plain_text.trouble_of("Closed a connection to $host, because it isn't HTTPS or doesn't name its host.", "Use an https:// URL."),
         .NoKey => plain_text.trouble_of("This proxy is only for the command that Purgatory started it for.", "Use the address in HTTPS_PROXY, with its user and password."),
         .More => plain_text.trouble_of("Blocked more than these.", "See what the command does. Purgatory names only the first $MOST_REPORTED."),
-        .Unreachable { host, reason } => plain_text.trouble_of("$host can't be reached: $reason.", "Check your network, and that the host is up."),
+        .Unreachable { host, why } => plain_text.trouble_of("$host can't be reached: ${why.text()}.", "Check your network, and that the host is up."),
         .PortTaken(port) => plain_text.trouble_of("Port $port was taken, so only the command itself reached its server there.", "Stop what uses it, or let the server listen on another port with --listen PORT."),
     }
 }
 
-/// What to tell the user at the end. An agent can try a dozen hosts, so those that can be allowed come together.
+priv fn Unreached.text(why: Unreached) -> str {
+    match why {
+        .NoAddress => "its address can't be found",
+        .NoAnswer => "it doesn't answer",
+        .NoNetwork => "Purgatory can't tell which addresses are in your own network",
+    }
+}
+
+/// What to tell the user at the end. An agent can try a dozen hosts, so those with the same way out come together.
 pub fn block_report(blocked: Vec<Refusal>) -> Vec<plain_text.Trouble> {
     let hosts: Vec<str> = []
     let options: Vec<str> = []
+    let unreached: Vec<str> = []
     let report: Vec<plain_text.Trouble> = []
     let has_more = false
+    let failed = blocked.count() { refusal => refusal is .Unreachable }
     for refusal in blocked {
+        if refusal is .Unreachable { host, why } && failed > 1 {
+            unreached.push("$host (${why.text()})")
+            continue
+        }
         if refusal is .More {
             has_more = true
             continue
@@ -77,6 +151,7 @@ pub fn block_report(blocked: Vec<Refusal>) -> Vec<plain_text.Trouble> {
     if !hosts.is_empty() {
         report.push(plain_text.trouble_of("Blocked ${std.text.join(hosts, ", ")}.", "To allow ${if hosts.len() == 1 { "it" } else { "them" }}: ${std.text.join(options, " ")}"))
     }
+    if !unreached.is_empty() { report.push(plain_text.trouble_of("These hosts can't be reached: ${std.text.join(unreached, ", ")}.", "Check your network, and that the hosts are up.")) }
     if has_more { report.push(Refusal.More.trouble()) }
     report
 }
@@ -93,14 +168,17 @@ pub fn Refusal.host(refusal: Refusal) -> Option<str> {
         .NotAName(host) | .NotAllowed(host) | .NotPublic(host) | .Routed(host) => .Some(host.clone()),
         .OtherHost { name, .. } => .Some(name.clone()),
         .Unreachable { host, .. } => .Some(host.clone()),
-        .Malformed | .NotATunnel | .NotHttps(_) | .NoKey | .More | .PortTaken(_) => .None,
+        .Malformed | .NotATunnel | .PlainHttp(_) | .NotHttps(_) | .NoKey | .More | .PortTaken(_) => .None,
     }
 }
 
-/// Whether the user could want to know about it, or allow it.
+/// Whether the user hears of it: Purgatory blocked something, or an allowed host didn't answer.
+pub fn Refusal.is_reported(refusal: Refusal) -> bool { refusal is .Unreachable || refusal.is_block() }
+
+/// Whether Purgatory kept the command from something.
 pub fn Refusal.is_block(refusal: Refusal) -> bool {
     match refusal {
-        .NotAName(_) | .NotAllowed(_) | .NotPublic(_) | .Routed(_) | .OtherHost | .NotHttps(_) | .More | .PortTaken(_) => true,
+        .NotAName(_) | .NotAllowed(_) | .NotPublic(_) | .Routed(_) | .OtherHost | .NotHttps(_) | .PlainHttp(_) | .More | .PortTaken(_) => true,
         _ => false,
     }
 }
@@ -109,7 +187,10 @@ pub fn Refusal.is_block(refusal: Refusal) -> bool {
 priv fn parse_connect(head: str) -> Destination fails { Refusal } {
     let words = (head.lines().get_cloned(0) ?? "").split(" ")
     if words.len() != 3 || !words[2].starts_with("HTTP/1.") { fail .Malformed }
-    if words[0] != "CONNECT" { fail .NotATunnel }
+    if words[0] != "CONNECT" {
+        if words[1].starts_with("http://") && full_host_name(words[1].split("/")[2].split(":")[0]) is .Some(host) { fail .PlainHttp(host) }
+        fail .NotATunnel
+    }
     let parts = words[1].split(":")
     if parts.len() < 2 { fail .Malformed }
     let port = parse_port(parts[parts.len() - 1]) ?? fail .Malformed

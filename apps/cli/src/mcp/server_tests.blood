@@ -429,8 +429,8 @@ test "a rejected non-HTTPS connection announces one denial without recording an 
         defer { std.sys.Fs.close_quiet(move pipe); std.sys.Fs.remove(path) ?? () }
         let blocked = std.sync.Mutex.new<Vec<gateway.Refusal>>([])
         defer { let _ = std.sync.Mutex.into_inner(move blocked) }
-        report_refusal(box, "run", blocked, .NotHttps("unverified.example"))
-        report_refusal(box, "run", blocked, .NotHttps("unverified.example"))
+        note_attempt(box, "run", blocked, .Refused(.NotHttps("unverified.example")))
+        note_attempt(box, "run", blocked, .Refused(.NotHttps("unverified.example")))
         let bytes = std.bytes.Bytes.new()
         assert bytes.read_from_fd_upto(pipe, READ_AT_ONCE)? > 0
         let wire = bytes.to_str()?

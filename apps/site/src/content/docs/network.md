@@ -31,6 +31,13 @@ A command can send any data that it can read to any host that you allow. Allow o
 
 ### If an allowed host does not work
 
+If an allowed host does not answer, Purgatory tells you after the command ends:
+
+```text
+purgatory: example.com can't be reached: it doesn't answer.
+   fix: Check your network, and that the host is up.
+```
+
 - Use `https://`. Plain `http://` does not work.
 - Make sure that the program uses the variable `HTTPS_PROXY`. curl, git, npm, and the `fetch` of Node.js do.
 - For a host behind a VPN, allow its exact name. A wildcard or `internet` does not include it.

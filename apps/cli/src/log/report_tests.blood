@@ -35,7 +35,7 @@ test "OpenTelemetry gets an event in its own form" {
     assert !ended.contains("more_blocked")
     assert entry(.Ended { status: 1, ms: 5, blocked: ["a.b"], more_blocked: .Some(true) }).otel_line().contains("{\"key\":\"purgatory.more_blocked\",\"value\":{\"boolValue\":true}}")
     let blocked = entry(.Blocked { host: "a.b" }).otel_line()
-    let host = "{\"key\":\"purgatory.host\",\"value\":{\"stringValue\":\"a.b\"}}"
+    let host = "{\"key\":\"purgatory.host\",\"value\":{\"stringValue\":\"a.b\"}},{\"key\":\"purgatory.reason\",\"value\":{\"stringValue\":\"not_allowed\"}}"
     for part in ["\"severityText\":\"WARN\"", "\"eventName\":\"purgatory.blocked\"", "\"body\":{\"stringValue\":\"blocked a.b\"}", host] { assert blocked.contains(part) }
     let ssh = "{\"key\":\"purgatory.ssh\",\"value\":{\"stringValue\":\"a.b x\"}}"
     for (refused, severity) in [(true, "WARN"), (false, "INFO")] {
@@ -78,6 +78,14 @@ test "a story advises to allow only what can be allowed" {
     let story = told([entry(.Ended { status: 1, ms: 5, blocked: ["a.b", "c.d"], not_public: ["c.d"] })])
     assert told([entry(.Ended { status: 0, ms: 5, blocked: [], left_out: .Some(2_500_000) })]).contains("▲ The log is too long to take the last 2.5 MB of output")
     assert story.contains("Blocked a.b. To allow it: --allow a.b") && story.contains("Blocked c.d, because it leads to this machine")
+}
+
+test "a story gives the reason for each host, and an old log without reasons can still be read" {
+    let refused: Vec<gateway.Refused> = [gateway.Refused { host: "a.b", reason: .OtherNetwork }, gateway.Refused { host: "c.d", reason: .NoAnswer }]
+    let story = told([entry(.Ended { status: 0, ms: 5, blocked: ["a.b"], refused })])
+    assert story.contains("▲ Blocked a.b, because its address leads into another network") && story.contains("▲ c.d can't be reached: it doesn't answer.")
+    let old = parse_entry("{\"time\":\"t\",\"sandbox\":\"s\",\"run\":\"r\",\"event\":\"blocked\",\"host\":\"a.b\"}")
+    assert old is .Some(entry) && entry.event == .Blocked { host: "a.b" }
 }
 
 test "a story tells what git did with the user's SSH" {

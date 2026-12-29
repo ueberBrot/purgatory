@@ -12,6 +12,15 @@ test "a blocked host counts once, whatever the reasons, and what names none does
     assert [host for refusal in seen if refusal.host() is .Some(host)].len() == MOST_REPORTED
 }
 
+test "a host that answers after all is no trouble any more, and those that don't answer hide no blocked one" {
+    let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
+    for i in 0..60u64 { assert note_blocked(blocked, .Unreachable { host: "a$i.example", why: .NoAnswer }) == (i < MOST_REPORTED) }
+    assert note_blocked(blocked, .NotAllowed("b.example"))
+    for i in 0..MOST_REPORTED { note_reached(blocked, "a$i.example") }
+    note_reached(blocked, "b.example")
+    assert std.sync.Mutex.into_inner(move blocked) == [.NotAllowed("b.example")]
+}
+
 /// None when the text is no address.
 priv fn is_public(text: str) -> Option<bool> {
     let address = std.sys.IpAddr.parse(text) catch { std.Malformed => return .None }
@@ -203,6 +212,15 @@ priv fn advice_about(host: str) -> str {
     try { Refusal.NotAllowed(parse_connect("CONNECT $host:443 HTTP/1.1")?.host).trouble().line() } catch { refusal => refusal.trouble().line() }
 }
 
+test "a request for a plain http:// URL is told apart, with its host" {
+    for (line, expected) in [
+        ("GET http://Example.com/a?b=http://c.com HTTP/1.1", Refusal.PlainHttp("example.com")), ("POST http://example.com:8080 HTTP/1.1", .PlainHttp("example.com")),
+        ("GET http://1.1.1.1/ HTTP/1.1", .NotATunnel), ("GET http:// HTTP/1.1", .NotATunnel), ("GET http://a@b.com/ HTTP/1.1", .NotATunnel), ("GET / HTTP/1.1", .NotATunnel),
+    ] {
+        assert (try parse_connect(line)) == .Err(expected.clone())
+    }
+}
+
 test "only a host that can be allowed comes with that advice" {
     assert advice_about("example.com").contains("--allow example.com")
     for host in ["localhost", "npm", "1.1.1.1", "a;b.com"] { assert !advice_about(host).contains("--allow $host") }
@@ -220,17 +238,60 @@ test "the hosts that can be allowed come together" {
     assert report.len() == 2 && report[0].problem.contains("b.com") && report[1].line() == "Blocked a.com, c.com. To allow them: --allow a.com --allow c.com"
 }
 
+test "a block counts more than an answer that didn't come, whichever was first" {
+    for block_first in [true, false] {
+        let blocked = std.sync.Mutex.new<Vec<Refusal>>([])
+        let failed = Refusal.Unreachable { host: "a.example", why: .NoAnswer }
+        let (first, second): (Refusal, Refusal) = if block_first { (.Routed("a.example"), failed) } else { (failed, .Routed("a.example")) }
+        assert note_blocked(blocked, first) && note_blocked(blocked, second) == !block_first
+        assert std.sync.Mutex.into_inner(move blocked) == [.Routed("a.example")]
+    }
+}
+
+test "hosts that don't answer come together, each with its reason" {
+    let one = Refusal.Unreachable { host: "a.com", why: .NoAnswer }
+    assert [trouble.line() for trouble in block_report([one.clone()])] == ["a.com can't be reached: it doesn't answer. Check your network, and that the host is up."]
+    let report = block_report([one, .NotAllowed("b.com"), .Unreachable { host: "c.com", why: .NoAddress }, .More])
+    assert [trouble.problem.clone() for trouble in report] == ["Blocked b.com.", "These hosts can't be reached: a.com (it doesn't answer), c.com (its address can't be found).", "Blocked more than these."]
+}
+
+test "a program gets the reason for every host in one word, and the user the same message from it" {
+    for (refusal, host, word) in [
+        (Refusal.NotAllowed("a.example"), "a.example", "not_allowed"),
+        (.NotAName("1.1.1.1"), "1.1.1.1", "not_a_name"),
+        (.NotPublic("a.example"), "a.example", "not_public"),
+        (.Routed("a.example"), "a.example", "other_network"),
+        (.NotHttps("a.example"), "a.example", "not_https"),
+        (.PlainHttp("a.example"), "a.example", "plain_http"),
+        (.Unreachable { host: "a.example", why: .NoAddress }, "a.example", "no_address"),
+        (.Unreachable { host: "a.example", why: .NoAnswer }, "a.example", "no_answer"),
+        (.Unreachable { host: "a.example", why: .NoNetwork }, "a.example", "no_network"),
+        (.PortTaken(3000), "localhost:3000", "port_taken"),
+    ] {
+        let refused = refusal.refused() ?? Refused { host: "", reason: .NotAllowed }
+        assert std.json.encode(refused) == "{\"host\":\"$host\",\"reason\":\"$word\"}" && refused.refusal() == refusal
+    }
+    // What another host asked for is allowed like any other.
+    assert Refusal.OtherHost { host: "a.example", name: "b.example" }.refused().map({ move refused => refused.refusal() }) == .Some(.NotAllowed("b.example"))
+    for refusal in [Refusal.Malformed, .NotATunnel, .NoKey, .More] { assert refusal.refused().is_none() }
+    // Somebody could have changed the log.
+    for reason in [Reason.NotAllowed, .NotAName, .NotPublic, .OtherNetwork, .NotHttps, .PlainHttp, .NoAddress, .NoAnswer, .NoNetwork, .PortTaken] {
+        assert Refused { host: "a;b\u{1b}", reason }.refusal() == .NotAName("a;b\u{1b}")
+    }
+}
+
 test "every refusal has one answer for the command, and one way out for the user" {
     for (refusal, status, problem, fix) in [
         (Refusal.Malformed, "400 Bad Request", "This proxy request can't be read.", "Use an https:// URL."),
         (.NotATunnel, "501 Not Implemented", "Purgatory only lets HTTPS through.", "Use an https:// URL."),
+        (.PlainHttp("a.example"), "501 Not Implemented", "Purgatory only lets HTTPS through, so it blocked http://a.example.", "Use an https:// URL."),
         (.NoKey, "407 Proxy Authentication Required", "This proxy is only for the command that Purgatory started it for.", "Use the address in HTTPS_PROXY, with its user and password."),
         (.NotAName("1.1.1.1"), "403 Forbidden", "Blocked 1.1.1.1, because it is no full host name.", "Use a name such as example.com. IP addresses can't be allowed."),
         (.NotAllowed("a.example"), "403 Forbidden", "Blocked a.example.", "To allow it: --allow a.example"),
         (.NotAllowed("registry.npmjs.org"), "403 Forbidden", "Blocked registry.npmjs.org.", "To allow it: --allow npm"),
         (.NotPublic("a.example"), "403 Forbidden", "Blocked a.example, because it leads to this machine or its network.", "Use a public host. For a port on this machine: --allow localhost:PORT"),
         (.Routed("a.example"), "403 Forbidden", "Blocked a.example, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow a.example"),
-        (.Unreachable { host: "a.example", reason: "it doesn't answer" }, "502 Bad Gateway", "a.example can't be reached: it doesn't answer.", "Check your network, and that the host is up."),
+        (.Unreachable { host: "a.example", why: .NoAnswer }, "502 Bad Gateway", "a.example can't be reached: it doesn't answer.", "Check your network, and that the host is up."),
     ] {
         assert refusal.trouble() == plain_text.trouble_of(problem, fix)
         let answer = refusal.answer()
@@ -246,8 +307,10 @@ test "every refusal has one answer for the command, and one way out for the user
 }
 
 test "the user hears of what an option could change, and only the command of the rest" {
-    for refusal in [Refusal.NotAName("1.1.1.1"), .NotAllowed("a.example"), .NotPublic("a.example"), .Routed("a.example"), .OtherHost { host: "a.example", name: "b.example" }, .NotHttps("a.example"), .More, .PortTaken(3000)] {
-        assert refusal.is_block()
+    for refusal in [Refusal.NotAName("1.1.1.1"), .NotAllowed("a.example"), .NotPublic("a.example"), .Routed("a.example"), .OtherHost { host: "a.example", name: "b.example" }, .NotHttps("a.example"), .PlainHttp("a.example"), .More, .PortTaken(3000)] {
+        assert refusal.is_block() && refusal.is_reported()
     }
-    for refusal in [Refusal.Malformed, .NotATunnel, .NoKey, .Unreachable { host: "a.example", reason: "it doesn't answer" }] { assert !refusal.is_block() }
+    for refusal in [Refusal.Malformed, .NotATunnel, .NoKey] { assert !refusal.is_reported() }
+    let unreachable = Refusal.Unreachable { host: "a.example", why: .NoAnswer }
+    assert unreachable.is_reported() && !unreachable.is_block()
 }

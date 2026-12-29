@@ -36,7 +36,7 @@ test("an allowed host counts for one command, and not for the next", async ({
   const next = await purgatory("exec", id, "--", ...asking(...hosts));
 
   expect(refusedIn(first.stdout)).toStrictEqual(["two.example"]);
-  expect(first.stderr).not.toContain("one.example");
+  expect(first.stderr).not.toContain("Blocked one.example");
   expect(refusedIn(next.stdout)).toStrictEqual(hosts);
 });
 
@@ -103,6 +103,39 @@ test("every interface names a blocked host, and the narrowest way to allow it", 
   for (const said of [answer, log]) {
     expect(said).toContain(`Blocked ${host}.`);
     expect(said).toContain(advice);
+  }
+});
+
+test("every interface says that an allowed host can't be reached, and that http:// doesn't work", async ({
+  world,
+}) => {
+  const { project, purgatory } = world;
+  const { stdout } = await purgatory("create", "--log");
+  const id = stdout.trim();
+
+  const ask =
+    "curl -s https://gone.example/; curl -s http://plain.example/; true";
+
+  const allow = ["--allow", "gone.example"];
+
+  const ran = await purgatory("exec", id, ...allow, "sh", "-c", ask);
+  const story = await purgatory("logs", id);
+  const sandbox = await createSandbox({ purgatory: PURGATORY, project });
+
+  const result = await sandbox.run(["sh", "-c", ask], {
+    allow: ["gone.example"],
+  });
+
+  const client = await connect(world, "auto", ...allow);
+  const answer = await callFor(client, "run", { command: ask });
+  await client.close();
+
+  expect([ran.status, result.exitCode]).toStrictEqual([0, 0]);
+
+  for (const said of [ran.stderr, story.stdout, result.stderr, answer]) {
+    expect(said).toContain("gone.example can't be reached");
+    expect(said).toContain("so it blocked http://plain.example");
+    expect(said).not.toContain("--allow");
   }
 });
 
