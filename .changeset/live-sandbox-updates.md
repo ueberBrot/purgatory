@@ -2,12 +2,13 @@
 "purgatory": patch
 ---
 
-**CLI and MCP server**
+**Purgatory binary (CLI, TUI, and MCP server)**
 
 - **Breaking change for MCP clients.** Call `diff` and read the current patches on the same connection before calling `accept`. A file list, a truncated response or a resource preview cannot authorize acceptance. For large diffs, request a few `paths` at a time.
-- **Breaking change for MCP branch acceptance.** MCP uses `--only-tip` to refuse intermediate commits and files without a patch. To keep a series, review each commit and use `purgatory accept ID --branch NAME` from the command line.
-- Follow sandbox activity by streaming or polling events, subscribe to state, diff and log resources, and request progress and diagnostic messages. Live updates work even when saved logging is off.
-- Saved logs and `purgatory ui` show which files an MCP client wrote or edited.
+- **Breaking change for MCP branch acceptance.** The MCP server always uses `--only-tip` to refuse intermediate commits and files without a patch.
+- **CLI.** Use `purgatory accept ID --branch NAME --only-tip` for the same restriction. To keep a series, review each commit and omit `--only-tip`.
+- **TUI and logs.** The `purgatory ui` dashboard and saved logs show which files an MCP client wrote or edited.
+- **MCP server.** Stream or poll sandbox events, subscribe to state, diff and log resources, and request progress and diagnostic messages. Live updates work even when saved logging is off.
 
 **TypeScript SDK**
 
