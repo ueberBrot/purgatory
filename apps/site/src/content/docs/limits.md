@@ -3,9 +3,9 @@ title: Limits
 description: What a command in the sandbox can and cannot do, and which tools do not work.
 ---
 
-Do not rely on Purgatory for security isolation, for example to contain hostile code. Nobody has reviewed the security of Purgatory, or of Blood, the language that it is written in.
+**Do not use Purgatory to contain hostile code.** It protects your project from an agent's mistakes, but a command in the sandbox can still read many of your other files. Nobody has reviewed the security of Purgatory or of [Blood](https://github.com/anomalyco/blood), the new language it is written in.
 
-Do not use Purgatory in production. Blood is new and not stable yet, and so is Purgatory. Commands, settings, and file formats can change without notice, and an update can break your scripts.
+Commands, settings, and file formats can still change between versions, and an update can break your scripts.
 
 ## What a command cannot do
 
