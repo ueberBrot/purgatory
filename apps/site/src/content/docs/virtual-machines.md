@@ -67,7 +67,7 @@ Everything in the machine shares the options of `vm start`: the hosts, the ports
 
 If a command starts a server in the background, send the output of the server to a file, as in the example. Otherwise the server ends when it writes something after the command is gone. If you stop a command with Ctrl-C, its background processes stop too.
 
-While the machine is on, you can look at the changes. To accept or discard them, turn the machine off first. `purgatory vm stop` ends everything that runs in the machine, and the files stay. A machine also turns off when you restart your Mac. If a script starts the machine, add `--with PID` with the number of its process. The machine then turns off when that process ends. `purgatory list` shows which machines are on.
+While the machine is on, you can look at the changes. To accept or discard them, turn the machine off first. `purgatory vm stop` ends everything that runs in the machine, and the files stay. A machine also turns off when you restart your Mac. If a script starts the machine, add `--with PID` with the number of its process. The machine then turns off when that process ends. `purgatory list` and `purgatory ui` show which machines are on.
 
 ## Coding agents
 

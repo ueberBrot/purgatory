@@ -291,7 +291,7 @@ priv fn keep_machine_on(args: Vec<str>) -> u8 needs { Machine } fails { Error, M
 const LONGEST_TURNING_OFF_NS: u64 = 10_000_000_000
 
 /// Turns off the machine of a sandbox, with everything that runs in it. False when it wasn't on.
-priv fn turn_off(box: Sandbox, home: str) -> bool needs { Machine } fails { Error, std.sys.IoError } {
+priv fn turn_off(box: Sandbox, home: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError } {
     if !(box.isolation is .Vm) { fail .NoMachine(box.id.clone()) }
     let .Some(standing) = box.standing() else {
         // It can also be about to end, or belong to one command.

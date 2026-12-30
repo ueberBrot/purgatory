@@ -126,7 +126,7 @@ priv fn Dashboard.learn_list(mut dashboard: Dashboard, move found: Vec<Found>) {
         let id = entry.box.id.clone()
         known.insert(id, entry)
     }
-    for Found { box, is_running } in move found {
+    for Found { box, is_running, is_on } in move found {
         let entry = known.remove(box.id) ?? Entry { box: box.clone() }
         // The command that ended may have changed anything.
         if entry.is_running != is_running { entry.read_at = 0 }
@@ -138,6 +138,7 @@ priv fn Dashboard.learn_list(mut dashboard: Dashboard, move found: Vec<Found>) {
             entry.seen = .None
         }
         entry.is_running = is_running
+        entry.is_on = is_running && is_on
         entry.box = box
         dashboard.entries.push(entry)
     }
@@ -220,12 +221,18 @@ priv fn Dashboard.learn_outcome(mut dashboard: Dashboard, wish: Wish, trouble: s
             (box.clone(), "Not accepted", "Accepted $changes into ${project_path(box.original, dashboard.home)}")
         }
         .Branch { box, .. } => (box.clone(), "Not accepted", "Made the branch ${box.own_branch()} in ${project_path(box.original, dashboard.home)}"),
+        .TurnOff(box) => (box.clone(), "Still on", "Turned off the virtual machine of ${project_name(box)}"),
         .Discard(box) => (box.clone(), "Not discarded", "Discarded the sandbox of ${project_name(box)}"),
         _ => return,
     }
     if !trouble.is_empty() {
         dashboard.window = .Failed { title, reason: trouble.clone(), top: 0 }
         return dashboard.read_again()
+    }
+    if wish is .TurnOff(_) {
+        dashboard.now = 0
+        dashboard.note = done
+        return
     }
     if stays && dashboard.place_of(box.id) is .Some(i) {
         // Its record is another one now, so the list comes first.

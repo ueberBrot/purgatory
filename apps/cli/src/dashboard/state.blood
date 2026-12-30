@@ -41,6 +41,8 @@ pub struct DiffRowsOf { id: str = "", path: str = "", width: u64 = 0 }
 pub struct Entry {
     box: Sandbox
     is_running: bool = false
+    /// Whether that is its virtual machine, which stays on.
+    is_on: bool = false
     review: Option<Review> = .None
     /// The review as it was when the user last looked at its files or heard what came into it. They accept only that.
     seen: Option<Review> = .None
@@ -95,13 +97,13 @@ pub enum Window {
 pub enum Ground { Unknown, Told, Silent }
 
 @derive(Eq, Copy)
-pub enum Status { Unread, Unreadable, Running, Conflict, Diverged, Unchanged, OnlyCommits, Ready }
+pub enum Status { Unread, Unreadable, Running, MachineOn, Conflict, Diverged, Unchanged, OnlyCommits, Ready }
 
 /// What a key or a click means.
 @derive(Eq, Copy)
 pub enum Key {
     Up, Down, PageUp, PageDown, Top, Bottom, Left, Right, NextPane, PreviousPane, NextFile, PreviousFile
-    Enter, Escape, Log, Accept, AcceptFile, AcceptBranch, Discard, Yes, Refresh, Help, Quit, Other
+    Enter, Escape, Log, Accept, AcceptFile, AcceptBranch, Discard, TurnOff, Yes, Refresh, Help, Quit, Other
 }
 
 /// What the screen and the reader tell the dashboard.
@@ -145,7 +147,7 @@ pub fn Total.of(review: Review) -> Total {
 }
 
 pub fn Entry.status(entry: Entry) -> Status {
-    if entry.is_running { return .Running }
+    if entry.is_running { return if entry.is_on { .MachineOn } else { .Running } }
     if !entry.trouble.is_empty() { return .Unreadable }
     let .Some(review) = entry.review else { return .Unread }
     if !review.clashes.is_empty() || !review.in_the_way.is_empty() { return .Conflict }
@@ -299,6 +301,7 @@ pub fn Dashboard.press(mut dashboard: Dashboard, key: Key) -> bool {
         .AcceptFile => dashboard.ask_to_accept_file(),
         .AcceptBranch => dashboard.ask_for_branch(),
         .Discard => dashboard.ask_to_discard(),
+        .TurnOff => dashboard.ask_to_turn_off(),
         .Log | .Yes | .Other => {},
     }
     true
@@ -410,6 +413,7 @@ priv fn Dashboard.ask_to_accept(mut dashboard: Dashboard) {
     let .Some(review) = entry.review else { return }
     let refusal = refusal_of(entry, review)
     let is_empty = review.changes.is_empty()
+    let is_on = entry.is_on
     let wish = Wish.Accept { box: entry.box.clone(), review: review.clone() }
     // Nobody accepts what they haven't seen.
     if !dashboard.shows(.Files) {
@@ -417,6 +421,7 @@ priv fn Dashboard.ask_to_accept(mut dashboard: Dashboard) {
         if refusal.is_empty() && !is_empty { dashboard.tell_news(ACCEPT_INTRO, "a") }
         return
     }
+    if is_on { return dashboard.ask_to_turn_off() }
     if !refusal.is_empty() {
         dashboard.window = .Failed { title: "Not accepted", reason: refusal, top: 0 }
     } else if is_empty {
@@ -430,12 +435,14 @@ priv fn Dashboard.ask_for_branch(mut dashboard: Dashboard) {
     let .Some(review) = entry.review else { return }
     let wish = Wish.Branch { box: entry.box.clone(), review: review.clone() }
     let is_empty = review.changes.is_empty() && !review.history.brings_commits()
+    let is_on = entry.is_on
     let refusal = if entry.is_running { refusal_while_running(entry.box) } else { "" }
     if !dashboard.shows(.Files) {
         dashboard.focus_on(.Files)
         if refusal.is_empty() && !is_empty { dashboard.tell_news(BRANCH_INTRO, "b") }
         return
     }
+    if is_on { return dashboard.ask_to_turn_off() }
     if !refusal.is_empty() {
         dashboard.window = .Failed { title: "Not accepted", reason: refusal, top: 0 }
     } else if is_empty {
@@ -457,6 +464,7 @@ priv fn Dashboard.ask_to_accept_file(mut dashboard: Dashboard) {
         dashboard.note = "There is no change here that you can accept."
         return
     }
+    if entry.is_on { return dashboard.ask_to_turn_off() }
     let only: Vec<str> = [file.path.clone()]
     let refusal = refusal_of(entry, review.only(only))
     let wish = Wish.Accept { box: entry.box.clone(), review: review.clone(), only }
@@ -479,10 +487,22 @@ priv fn refusal_while_running(box: Sandbox) -> str {
 
 priv fn Dashboard.ask_to_discard(mut dashboard: Dashboard) {
     let .Some(entry) = dashboard.chosen() else { return }
+    if entry.is_on { return dashboard.ask_to_turn_off() }
     if entry.is_running {
         dashboard.window = .Failed { title: "Not discarded", reason: refusal_while_running(entry.box), top: 0 }
     } else {
         let wish = Wish.Discard { box: entry.box.clone() }
         dashboard.window = .Confirm { wish: move wish }
     }
+}
+
+/// Also what the user hears first when they want to accept or discard, because that doesn't work while the machine is on.
+priv fn Dashboard.ask_to_turn_off(mut dashboard: Dashboard) {
+    let .Some(entry) = dashboard.chosen() else { return }
+    if entry.is_on {
+        let wish = Wish.TurnOff { box: entry.box.clone() }
+        dashboard.window = .Confirm { wish: move wish }
+    } else if entry.box.isolation is .Vm {
+        dashboard.note = "Its virtual machine doesn't stay on. To start one that does: purgatory vm start ${entry.box.id}"
+    } else { dashboard.note = "This sandbox has no virtual machine." }
 }

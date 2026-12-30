@@ -111,6 +111,16 @@ test "the windows say what a yes does" {
     assert draw_at(mut dashboard, 120, 36).contains("The sandbox stays, with the commits")
 }
 
+test "a machine that is on shows, with the key that turns it off" {
+    let dashboard = full_dashboard()
+    learn_power(mut dashboard, true, true)
+    let app = draw_at(mut dashboard, 120, 36)
+    for text in ["● machine on", "Its virtual machine is on", "press m"] { assert app.contains(text) }
+    let _ = dashboard.press(.TurnOff)
+    let app = draw_at(mut dashboard, 80, 24)
+    for text in ["Turn off the virtual machine?", "~/work0", "packages in it stay.", "y turn off"] { assert app.contains(text) }
+}
+
 test "a discard names everything that is lost with the sandbox" {
     let unread = History { is_unknown: true }
     let left_out: Vec<str> = [".env"]
