@@ -22,6 +22,8 @@ pub enum Refusal {
     /// The connection for `host` asked its server for another one.
     OtherHost { host: str, name: str }
     NotHttps { host: str }
+    /// The command doesn't take Purgatory for `host`, to which its key belongs.
+    Distrusted { host: str }
     /// The client doesn't belong to the command that this proxy is for.
     NoKey
     /// There were more of them than Purgatory tells.
@@ -36,13 +38,14 @@ pub enum Unreached {
     NoAnswer
     /// Purgatory can't tell which addresses are near, so it connects to none.
     NoNetwork
+    NotVerified
 }
 
 /// Why a command didn't get to a host, as programs read it. The log, the TypeScript package and every kind of sandbox use
 /// the same words.
 @derive(Eq, Copy, std.Json)
 @std.Json(rename_all: "snake_case")
-pub enum Reason { NotAllowed, NotAName, NotPublic, OtherNetwork, NotHttps, PlainHttp, NoAddress, NoAnswer, NoNetwork, PortTaken }
+pub enum Reason { NotAllowed, NotAName, NotPublic, OtherNetwork, NotHttps, PlainHttp, CertificateRefused, NoAddress, NoAnswer, NoNetwork, NotVerified, PortTaken }
 
 /// A host that a command didn't get to. For a port of this machine, it is `localhost:3000`.
 @derive(Eq, std.Json)
@@ -61,7 +64,8 @@ pub fn Refusal.refused(refusal: Refusal) -> Option<Refused> {
         .Routed(host) => (host.clone(), .OtherNetwork),
         .NotHttps(host) => (host.clone(), .NotHttps),
         .PlainHttp(host) => (host.clone(), .PlainHttp),
-        .Unreachable { host, why } => (host.clone(), match why { .NoAddress => .NoAddress, .NoAnswer => .NoAnswer, .NoNetwork => .NoNetwork }),
+        .Distrusted(host) => (host.clone(), .CertificateRefused),
+        .Unreachable { host, why } => (host.clone(), match why { .NoAddress => .NoAddress, .NoAnswer => .NoAnswer, .NoNetwork => .NoNetwork, .NotVerified => .NotVerified }),
         .PortTaken(port) => ("localhost:$port", .PortTaken),
         .Malformed | .NotATunnel | .NoKey | .More => return .None,
     }
@@ -81,9 +85,11 @@ pub fn Refused.refusal(refused: Refused) -> Refusal {
         .OtherNetwork => .Routed(host),
         .NotHttps => .NotHttps(host),
         .PlainHttp => .PlainHttp(host),
+        .CertificateRefused => .Distrusted(host),
         .NoAddress => .Unreachable { host, why: .NoAddress },
         .NoAnswer => .Unreachable { host, why: .NoAnswer },
         .NoNetwork => .Unreachable { host, why: .NoNetwork },
+        .NotVerified => .Unreachable { host, why: .NotVerified },
     }
 }
 
@@ -92,7 +98,7 @@ priv fn Refusal.status(refusal: Refusal) -> str {
         .Malformed => "400 Bad Request",
         .NotATunnel | .PlainHttp(_) => "501 Not Implemented",
         .NoKey => "407 Proxy Authentication Required",
-        .NotAName(_) | .NotAllowed(_) | .NotPublic(_) | .Routed(_) | .OtherHost | .NotHttps(_) | .More => "403 Forbidden",
+        .NotAName(_) | .NotAllowed(_) | .NotPublic(_) | .Routed(_) | .OtherHost | .NotHttps(_) | .Distrusted(_) | .More => "403 Forbidden",
         .Unreachable | .PortTaken(_) => "502 Bad Gateway",
     }
 }
@@ -110,8 +116,10 @@ pub fn Refusal.trouble(refusal: Refusal) -> plain_text.Trouble {
         .Routed(host) => plain_text.trouble_of("Blocked $host, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow $host"),
         .OtherHost { host, name } => plain_text.trouble_of("Blocked $name, which a connection to $host asked for.", "To allow it: --allow ${group_of(name) ?? name}"),
         .NotHttps(host) => plain_text.trouble_of("Closed a connection to $host, because it isn't HTTPS or doesn't name its host.", "Use an https:// URL."),
+        .Distrusted(host) => plain_text.trouble_of("The command can't use its key for $host, because it doesn't accept the certificate that Purgatory has for that.", "Use a program that reads SSL_CERT_FILE and knows TLS 1.3, or give it the key itself with --env instead of --key."),
         .NoKey => plain_text.trouble_of("This proxy is only for the command that Purgatory started it for.", "Use the address in HTTPS_PROXY, with its user and password."),
         .More => plain_text.trouble_of("Blocked more than these.", "See what the command does. Purgatory names only the first $MOST_REPORTED."),
+        .Unreachable { host, why: .NotVerified } => plain_text.trouble_of("$host can't be reached: ${Unreached.NotVerified.text()}.", "Its certificate is wrong, or something in your network answers in its place. Open https://$host in your browser to see which."),
         .Unreachable { host, why } => plain_text.trouble_of("$host can't be reached: ${why.text()}.", "Check your network, and that the host is up."),
         .PortTaken(port) => plain_text.trouble_of("Port $port was taken, so only the command itself reached its server there.", "Stop what uses it, or let the server listen on another port with --listen PORT."),
     }
@@ -122,6 +130,7 @@ priv fn Unreached.text(why: Unreached) -> str {
         .NoAddress => "its address can't be found",
         .NoAnswer => "it doesn't answer",
         .NoNetwork => "Purgatory can't tell which addresses are in your own network",
+        .NotVerified => "it can't prove who it is",
     }
 }
 
@@ -168,7 +177,7 @@ pub fn Refusal.host(refusal: Refusal) -> Option<str> {
         .NotAName(host) | .NotAllowed(host) | .NotPublic(host) | .Routed(host) => .Some(host.clone()),
         .OtherHost { name, .. } => .Some(name.clone()),
         .Unreachable { host, .. } => .Some(host.clone()),
-        .Malformed | .NotATunnel | .PlainHttp(_) | .NotHttps(_) | .NoKey | .More | .PortTaken(_) => .None,
+        .Malformed | .NotATunnel | .PlainHttp(_) | .NotHttps(_) | .Distrusted(_) | .NoKey | .More | .PortTaken(_) => .None,
     }
 }
 
@@ -178,7 +187,7 @@ pub fn Refusal.is_reported(refusal: Refusal) -> bool { refusal is .Unreachable |
 /// Whether Purgatory kept the command from something.
 pub fn Refusal.is_block(refusal: Refusal) -> bool {
     match refusal {
-        .NotAName(_) | .NotAllowed(_) | .NotPublic(_) | .Routed(_) | .OtherHost | .NotHttps(_) | .PlainHttp(_) | .More | .PortTaken(_) => true,
+        .NotAName(_) | .NotAllowed(_) | .NotPublic(_) | .Routed(_) | .OtherHost | .NotHttps(_) | .PlainHttp(_) | .Distrusted(_) | .More | .PortTaken(_) => true,
         _ => false,
     }
 }
@@ -211,7 +220,11 @@ priv fn has_key(head: str, key: str) -> bool {
 
 /// The answer to a client whose tunnel doesn't open, or whose tunnel ends before anything went through it.
 pub fn Refusal.answer(refusal: Refusal) -> str {
-    if refusal is .OtherHost | .NotHttps(_) { return TLS_NO.clone() }
+    if refusal is .OtherHost | .NotHttps(_) { TLS_NO.clone() } else { refusal.page() }
+}
+
+/// The answer to a request.
+pub fn Refusal.page(refusal: Refusal) -> str {
     let more = if refusal is .NoKey { "Proxy-Authenticate: Basic realm=\"purgatory\"\r\n" } else { "" }
     let body = "purgatory: ${refusal.trouble().line()}\n"
     "HTTP/1.1 ${refusal.status()}\r\n${more}Content-Type: text/plain\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
@@ -226,17 +239,21 @@ priv struct Received {
     rest: std.bytes.Bytes
 }
 
+/// None when the end of the head isn't there yet.
+priv fn divided(bytes: std.bytes.Bytes) -> Option<Received> {
+    let end = std.bytes.find(bytes, 0, bytes.len(), "\r\n\r\n")
+    if end == bytes.len() { return .None }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes.view_of()[end + 4..bytes.len()])
+    .Some(Received { head: std.text.from_utf8_lossy(bytes.view_of()[0..end]), rest })
+}
+
 priv fn read_head(client: std.os.Fd, mut waiter: Waiter) -> Received
     needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
 {
     let bytes = std.bytes.Bytes.new()
     loop {
-        let end = std.bytes.find(bytes, 0, bytes.len(), "\r\n\r\n")
-        if end < bytes.len() {
-            let rest = std.bytes.Bytes.new()
-            rest.push_bytes(bytes.view_of()[end + 4..bytes.len()])
-            break Received { head: std.text.from_utf8_lossy(bytes.view_of()[0..end]), rest }
-        }
+        if divided(bytes) is .Some(received) { break received }
         if bytes.len() >= LONGEST_HEAD { fail .Malformed }
         let read = std.sys.Net.recv_upto(client, mut bytes, LONGEST_HEAD - bytes.len()) catch {
             std.sys.IoError { kind, .. } if kind is .WouldBlock => {

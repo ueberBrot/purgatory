@@ -39,6 +39,40 @@ export type Allowed =
  */
 export type Login = "codex" | "ssh" | "ssh-push";
 
+/** The keys whose hosts Purgatory knows, by the names of their variables. */
+export type KnownKeyName =
+  | "ANTHROPIC_API_KEY"
+  | "CLAUDE_CODE_OAUTH_TOKEN"
+  | "CODEX_API_KEY"
+  | "DEEPSEEK_API_KEY"
+  | "GEMINI_API_KEY"
+  | "GH_TOKEN"
+  | "GITHUB_TOKEN"
+  | "GROQ_API_KEY"
+  | "MISTRAL_API_KEY"
+  | "NPM_TOKEN"
+  | "OPENAI_API_KEY"
+  | "OPENROUTER_API_KEY"
+  | "XAI_API_KEY";
+
+export interface KnownKey {
+  /** The hosts that get the key instead of the usual ones. */
+  hosts?: readonly `${string}.${string}`[];
+  name: KnownKeyName;
+  /** The key itself. By default the variable of this name in `process.env`, or the key from `purgatory key set`. */
+  value?: string;
+}
+
+export interface OtherKey extends Omit<KnownKey, "name"> {
+  /** The hosts that get the key, such as `api.example.com`. Commands may also reach them. */
+  hosts: readonly `${string}.${string}`[];
+  /** The variable that the commands read it from. */
+  name: string;
+}
+
+/** A key that commands use without seeing it. A name is enough when Purgatory knows the hosts, and any other key has `hosts`. */
+export type Key = KnownKey | KnownKeyName | OtherKey;
+
 /** What commands get and may reach. */
 export interface Access {
   /** The hosts and local ports that they may reach. Without any, they have no network. */
@@ -52,6 +86,11 @@ export interface Access {
    * `NODE_OPTIONS`, but no other ones.
    */
   env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * Keys and tokens that they use without seeing them. In the sandbox, the variable of a key holds a placeholder. Purgatory
+   * puts the real key into the headers of requests to its hosts, and nowhere else.
+   */
+  keys?: readonly Key[];
   /** The ports that they may serve on, such as a dev server's. */
   listen?: readonly number[];
   /** Lets macOS check certificates, for programs that need it. */
@@ -65,6 +104,14 @@ export interface SandboxOptions extends Access, PurgatoryProject {
   /** Whether the log of a new sandbox also holds what the commands write. That can contain secrets. */
   logOutput?: boolean;
 }
+
+/**
+ * Options that you use in several places. TypeScript checks them here and keeps what they say, so that you can pass them on
+ * or spread them without a type of your own.
+ */
+export const sandboxOptions = <const Options extends SandboxOptions>(
+  options: Options
+) => options;
 
 /** A line for `/bin/sh`, or a program with its arguments, which no shell reads. */
 export type Command = string | readonly [program: string, ...args: string[]];
@@ -112,12 +159,28 @@ const wordsOf = (command: Command) =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The two forms of a command differ in nothing else.
   typeof command === "string" ? ["/bin/sh", "-c", command] : command;
 
+const keysOf = (...lists: Access[]) => {
+  const keys = lists
+    .flatMap((list) => list.keys ?? [])
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The two forms of a key differ in nothing else.
+    .map((key) => (typeof key === "string" ? { name: key } : key));
+
+  return [...new Map(keys.map((key) => [key.name, key] as const)).values()];
+};
+
 export const accessFor = (always: Access, only: CommandOptions = {}) => {
   const given = Object.entries(forCommand({ ...always.env, ...only.env }));
+  const keys = keysOf(always, only);
 
   const args = [
     ...each("--allow", always.allow, only.allow),
     ...each("--auth", always.auth, only.auth),
+    ...each(
+      "--key",
+      keys.map(({ hosts, name }) =>
+        hosts === undefined ? name : `${name}@${hosts.join(",")}`
+      )
+    ),
     ...each("--listen", always.listen, only.listen),
     ...(always.macosCertificates === true || only.macosCertificates === true
       ? ["--macos-certificates"]
@@ -131,11 +194,15 @@ export const accessFor = (always: Access, only: CommandOptions = {}) => {
     ]),
   ];
 
-  const env = Object.fromEntries(
-    given.filter(
-      ([name, value]) => !changesPurgatory(name) || value === process.env[name]
-    )
+  const variables = given.filter(
+    ([name, value]) => !changesPurgatory(name) || value === process.env[name]
   );
+
+  const values = keys.flatMap(({ name, value = process.env[name] }) =>
+    value === undefined ? [] : [[name, value] as const]
+  );
+
+  const env = Object.fromEntries([...variables, ...values]);
 
   return { args, env };
 };

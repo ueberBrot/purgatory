@@ -7,7 +7,12 @@ import {
 } from "@earendil-works/pi-env";
 
 import { execCall, forCommand } from "./commands.ts";
-import type { SandboxOptions } from "./commands.ts";
+import type {
+  KnownKey,
+  KnownKeyName,
+  OtherKey,
+  SandboxOptions,
+} from "./commands.ts";
 import { seenFromInside } from "./folders.ts";
 import { createSandbox, openSandbox } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
@@ -16,7 +21,16 @@ import type { Sandbox } from "./sandbox.ts";
  * The log of a sandbox names only Pi's daemon and the hosts that were blocked. What Pi's tools do is in the storage of
  * Pi Durable.
  */
-export interface PurgatoryEnvOptions extends Omit<SandboxOptions, "logOutput"> {
+export interface PurgatoryEnvOptions extends Omit<
+  SandboxOptions,
+  "keys" | "logOutput"
+> {
+  /** As for `createSandbox`, but each key comes from `process.env` or from `purgatory key set`. */
+  keys?: readonly (
+    | KnownKeyName
+    | Omit<KnownKey, "value">
+    | Omit<OtherKey, "value">
+  )[];
   /** The id of the sandbox to go on with. Without one, there is a new one. */
   sandbox?: string;
 }

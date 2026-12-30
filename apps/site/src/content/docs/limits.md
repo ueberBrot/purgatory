@@ -13,13 +13,15 @@ Do not use Purgatory in production. Blood is new and not stable yet, and so is P
 - Read your original project or other sandboxes.
 - Read your keychains, `~/.ssh`, `~/.aws`, and the other paths in [secrets.blood](https://github.com/ueberBrot/purgatory/blob/main/apps/cli/src/sandbox/secrets.blood).
 - Read untracked `.env`, `.env.*`, and `.envrc` files of the project. The copy leaves them out, except those in `node_modules`.
+- Read a key or a login that you pass with `--key` or `--auth`.
 - Read the environment variables of your shell, except a few such as `PATH` and those that you pass with `--env`.
 - Reach a remote host or a local port that you did not allow.
 
 ## What a command can still do
 
 - Read most other files in your account, such as `.env` files in other projects.
-- Read each login and token that you pass to it.
+- Read each key and token that you pass to it with `--env`.
+- Use a key or a login for any request to the hosts that it is for.
 - Send all of this to any host that you allow.
 - Read secrets in the git history of the project.
 - With `--auth ssh`, read the repositories of the project's SSH remotes.

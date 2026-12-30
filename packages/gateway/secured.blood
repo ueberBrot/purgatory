@@ -1,0 +1,182 @@
+namespace gateway
+
+/// What a command and Purgatory say to each other in a connection that both encrypt.
+priv struct Talk {
+    /// From the command, still encrypted.
+    heard: std.bytes.Bytes
+    /// For the command, already encrypted.
+    said: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+}
+
+/// Whether anything came. None when the command sends nothing more.
+priv fn Talk.hear(mut talk: Talk, client: std.os.Fd) -> Option<bool> needs { std.sys.Net } fails { std.sys.IoError } {
+    let read = std.sys.Net.recv_upto(client, mut talk.heard, MOVED_AT_ONCE) catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => return .Some(false),
+        _ => ?,
+    }
+    if read == 0 { .None } else { .Some(true) }
+}
+
+/// Sends what the client takes now. Whether it took something.
+priv fn Talk.say(mut talk: Talk, client: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    if talk.sent == talk.said.len() { return false }
+    let sent = std.sys.Net.send_from(client, talk.said, talk.sent) catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
+        _ => ?,
+    }
+    talk.sent += sent
+    if talk.sent == talk.said.len() {
+        talk.said.clear()
+        talk.sent = 0
+    }
+    sent > 0
+}
+
+/// Sends everything, unless the client takes nothing for too long.
+priv fn Talk.say_all(mut talk: Talk, client: std.os.Fd, mut waiter: Waiter) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    while talk.sent < talk.said.len() {
+        if !talk.say(client)? && !waiter.wait(.Some(HEAD_SECONDS)) { fail std.sys.io(.TimedOut, "client") }
+    }
+}
+
+/// Begins the connection that the command believes to be one to the host.
+priv fn shake_hands(server: tls.TlsServer, client: std.os.Fd, host: str, mut talk: Talk, mut waiter: Waiter) -> tls.Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+{
+    let begun = server.handshake(random_32()?)
+    let has_answered = false
+    loop {
+        let progress = begun.step(mut talk.heard, mut talk.said) catch {
+            _ => {
+                talk.say_all(client, mut waiter) ?? ()
+                fail Refusal.Distrusted(host.clone())
+            }
+        }
+        match move progress {
+            .Established { session, .. } => {
+                errdefer session.abort()
+                talk.say_all(client, mut waiter)?
+                return session
+            }
+            .NeedMore { hs } => begun = move hs
+        }
+        errdefer { let _ = begun.abort() }
+        has_answered = has_answered || !talk.said.is_empty()
+        talk.say_all(client, mut waiter)?
+        loop {
+            match talk.hear(client)? {
+                .Some(true) => break,
+                .Some(false) => if !waiter.wait(.Some(HEAD_SECONDS)) { fail std.sys.io(.TimedOut, "client") },
+                // Many programs just leave when they don't trust a certificate.
+                .None => if has_answered { fail Refusal.Distrusted(host.clone()) } else { fail std.sys.io(.UnexpectedEof, "client") },
+            }
+        }
+    }
+}
+
+/// The first request, and what already came after it.
+priv fn Talk.request(mut talk: Talk, mut session: tls.Session, client: std.os.Fd, mut waiter: Waiter) -> Received
+    needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+{
+    let plain = std.bytes.Bytes.new()
+    loop {
+        if divided(plain) is .Some(received) { break received }
+        if plain.len() >= LONGEST_HEAD { fail .Malformed }
+        match talk.understand(mut session, mut plain)? {
+            .Data | .Handled => {},
+            .PeerClosed => fail std.sys.io(.UnexpectedEof, "client"),
+            .NeedMore => match talk.hear(client)? {
+                .Some(true) => {},
+                .Some(false) => if !waiter.wait(.Some(HEAD_SECONDS)) { fail std.sys.io(.TimedOut, "client") },
+                .None => fail std.sys.io(.UnexpectedEof, "client"),
+            },
+        }
+    }
+}
+
+/// Decrypts one piece of what came.
+priv fn Talk.understand(mut talk: Talk, mut session: tls.Session, mut plain: std.bytes.Bytes) -> tls.Opened fails { std.sys.IoError } {
+    session.open(mut talk.heard, mut plain, mut talk.said) catch { _ => fail std.sys.io(.Invalid, "client") }
+}
+
+/// Encrypts something for the command.
+priv fn Talk.tell(mut talk: Talk, mut session: tls.Session, plain: [u8]) fails { std.sys.IoError } {
+    talk.said.reserve(tls.sealed_len(plain.len))
+    if session.seal(plain, mut talk.said) is .Err(_) { fail std.sys.io(.Invalid, "client") }
+}
+
+/// Moves bytes both ways until the host has said everything, first those that `early` came from the command.
+priv fn Talk.relay(mut talk: Talk, mut session: tls.Session, client: std.os.Fd, line: std.os.Fd, early: std.bytes.Bytes, mut waiter: Waiter)
+    needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let up = Flow { bytes: early.clone() }
+    let answer = std.bytes.Bytes.new()
+    while !is_cancelled() {
+        let moved = talk.say(client)?
+        if up.sent < up.bytes.len() {
+            moved = up.send(line)? || moved
+        } else if !up.ended {
+            up.bytes.clear()
+            up.sent = 0
+            match talk.understand(mut session, mut up.bytes)? {
+                .Data | .Handled => moved = true,
+                // It still wants the answer.
+                .PeerClosed => { up.ended = true; moved = true }
+                .NeedMore => match talk.hear(client)? {
+                    .Some(came) => moved = moved || came,
+                    .None => return,
+                },
+            }
+        }
+        if talk.said.is_empty() {
+            answer.clear()
+            let read = std.sys.Net.recv_upto(line, mut answer, MOVED_AT_ONCE) catch {
+                std.sys.IoError { kind, .. } if kind is .WouldBlock => { if !moved && !waiter.wait(.None) { return }; continue }
+                _ => ?,
+            }
+            if read == 0 { return }
+            talk.tell(mut session, answer.view_of())?
+        } else if !moved && !waiter.wait(.None) { return }
+    }
+}
+
+/// Serves one request of a command to a host that its keys are for.
+priv fn serve_with_keys(client: std.os.Fd, wanted: Destination, early: std.bytes.Bytes, keeper: Keeper, allowed: Vec<NetworkRule>, mut waiter: Waiter, tell: Attempt -> ())
+    needs { NetworkReading, SecureLines, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+{
+    let server = keeper.server(wanted.host)?
+    defer server.close()
+    let talk = Talk { heard: early.clone() }
+    let session = shake_hands(server, client, wanted.host, mut talk, mut waiter)?
+    defer session.abort()
+    let is_whole = true
+    let refusal: Option<Refusal> = try {
+        let request = talk.request(mut session, client, mut waiter)?
+        let head = with_keys(request.head, wanted.host, keeper.keys)?
+        let line = open_line(wanted, allowed)?
+        errdefer line.close()
+        waiter.watch(line.socket, .Server)?
+        tell(.Reached(wanted.host.clone()))
+        let sent = std.bytes.Bytes.new()
+        sent.push_str(head)
+        sent.push_bytes(request.rest.view_of())
+        talk.relay(mut session, client, line.socket, sent, mut waiter)?
+        is_whole = line.finish()
+        .None
+    } catch { std.sys.IoError { kind, path } => fail std.sys.io(kind, path), reason => .Some(reason) }
+    if refusal is .Some(reason) {
+        tell(.Refused(reason.clone()))
+        talk.tell(mut session, std.bytes.of_str(reason.page()))?
+    }
+    // The command would take half an answer for a whole one.
+    if is_whole { session.close_notify_in_place(mut talk.said) }
+    talk.say_all(client, mut waiter)?
+}
+
+priv fn open_line(wanted: Destination, allowed: Vec<NetworkRule>) -> SecureLine from {}
+    needs { NetworkReading, SecureLines, std.os.Libc, std.sys.Dns, std.sys.Net } fails { Refusal, std.sys.IoError }
+{
+    let addresses = addresses_of(wanted, allowed.contains(.Host(wanted.host.clone())))?
+    SecureLines.open(wanted.host, addresses)?
+}

@@ -7,19 +7,24 @@ You can use an agent in two ways. Run it in a sandbox, and all its work stays in
 
 ## Run an agent in the sandbox
 
-A command in the sandbox can read each token that you pass, and send it to any host that you allow.
+The agent never sees your key or token. It gets a placeholder, and Purgatory puts the real one into its requests. See [Keys and tokens](../network/#keys-and-tokens).
 
 ### Claude Code
 
 1. Create a token with `claude setup-token`.
-2. Put the token in the variable `CLAUDE_CODE_OAUTH_TOKEN` in your shell.
+2. Store the token. Purgatory asks for it:
+
+   ```sh
+   purgatory key set CLAUDE_CODE_OAUTH_TOKEN
+   ```
+
 3. Run:
 
    ```sh
-   purgatory run --allow claude --env CLAUDE_CODE_OAUTH_TOKEN claude
+   purgatory run --allow claude --key CLAUDE_CODE_OAUTH_TOKEN claude
    ```
 
-If you have an API key, pass it with `--env ANTHROPIC_API_KEY` instead. Purgatory does not use your Claude login, because [Anthropic does not allow it](https://code.claude.com/docs/en/legal-and-compliance) for other tools.
+If you have an API key, use the name `ANTHROPIC_API_KEY` in both commands instead. Purgatory does not use your Claude login, because [Anthropic does not allow it](https://code.claude.com/docs/en/legal-and-compliance) for other tools.
 
 Your own Claude Code settings stay outside. In each new sandbox, Claude Code asks if you trust the folder. With `--allow claude`, Purgatory also turns off its updates, usage reports, and plugin downloads. Features that need these, such as Remote Control, do not work there.
 
@@ -29,16 +34,19 @@ Your own Claude Code settings stay outside. In each new sandbox, Claude Code ask
 purgatory run --auth codex codex
 ```
 
-`--auth codex` lends Codex your ChatGPT login from `~/.codex/auth.json` and allows its hosts. If the login expired, run `codex` once outside Purgatory to renew it.
+`--auth codex` lends Codex your ChatGPT login from `~/.codex/auth.json` and allows its hosts. The tokens of the login stay outside the sandbox. If the login expired, run `codex` once outside Purgatory to renew it.
+
+For `codex exec`, you can use an API key instead. Store it with `purgatory key set CODEX_API_KEY` and pass `--key CODEX_API_KEY`.
 
 Your own Codex settings stay outside. In the sandbox, Codex gets settings that work there, without plugins and update checks. It asks once if you trust the folder. At the start, Codex also looks for news on `raw.githubusercontent.com`. Purgatory blocks this, and Codex works without it.
 
 ### Other agents
 
-Allow the hosts of the agent and pass its API key by name:
+Store the API key of the agent, and name the hosts that it is for:
 
 ```sh
-purgatory run --allow api.example.com --env EXAMPLE_API_KEY my-agent
+purgatory key set EXAMPLE_API_KEY
+purgatory run --key EXAMPLE_API_KEY@api.example.com my-agent
 ```
 
 If the agent installs packages, also allow the [group](../network/#hosts) of its package manager, such as `--allow npm`.
@@ -76,7 +84,7 @@ Put options after the agent name:
 purgatory mcp add claude --allow npm --env CI=1
 ```
 
-They apply to each command of the agent, and the agent cannot change them. To change them, run `purgatory mcp add` again and restart the agent. To disconnect it, run `purgatory mcp remove claude`.
+They apply to each command of the agent, and the agent cannot change them. If the commands need a key, store it first with `purgatory key set`, and then add `--key`. To change them, run `purgatory mcp add` again and restart the agent. To disconnect it, run `purgatory mcp remove claude`.
 
 With `--read-only`, the agent gets only `read`, `diff`, and `logs`. For example, Codex can then review what Claude Code changed.
 

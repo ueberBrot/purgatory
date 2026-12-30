@@ -6,7 +6,7 @@ const MACHINE_PATH: str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sb
 
 /// The call that starts the command in a machine of its own. The machine runs under the rules of the sandbox itself, so
 /// whoever broke out of it would be in there.
-priv fn machine_command(box: Sandbox, home: str, launch: Launch, gates: Gates, proxy: gateway.ProxyAddress, cwd: str, run: str) -> std.sys.Command
+priv fn machine_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys, gates: Gates, proxy: gateway.ProxyAddress, cwd: str, run: str) -> std.sys.Command
     needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     check_for_machine(launch)?
@@ -23,7 +23,7 @@ priv fn machine_command(box: Sandbox, home: str, launch: Launch, gates: Gates, p
         outward: [microvm.Outward { port, socket: gates.outward(port) } for port in connect],
         served: [microvm.Served { port, lines: gates.inward(port), servers: gates.server(port) } for port in listen],
     }
-    let job = microvm.Job { program: launch.command.clone(), env: command_environment(box, launch.env, proxy, launch.allow), cwd: cwd.clone(), user: MACHINE_USER }
+    let job = microvm.Job { program: launch.command.clone(), env: command_environment(box, launch.env, proxy, launch.allow, .None, lent), cwd: cwd.clone(), user: MACHINE_USER }
     std.sys.write_text("$own/$MACHINE_FILE", std.json.encode(machine))?
     std.sys.write_text("$own/$JOB_FILE", std.json.encode(job))?
     // The machine can't read the program itself when it lies in the project.

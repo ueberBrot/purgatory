@@ -42,12 +42,14 @@ pub fn Recorder.stopped_by(mut recorder: Recorder, signal: std.sys.Signal) -> u8
 /// Begins with the command itself.
 pub fn Recorder.new(box: Sandbox, launch: Launch) -> Recorder needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let recorder = Recorder { box: box.clone(), logs_output: box.log.is_on && box.log.output && launch.logs_output, run: random_id()?, began: std.sys.Clock.now(), waiting: std.bytes.Bytes.new(), begun: std.bytes.Bytes.new() }
+    let names = [plain_text.split_value(entry).0.clone() for entry in launch.env]
+    names.append_move([wish.name.clone() for wish in launch.keys])
     recorder.add(.Started {
         command: launch.command.clone(),
         cwd: launch.cwd.clone(),
         allow: [rule.text() for rule in launch.allow],
         listen: launch.listen.clone(),
-        env: [plain_text.split_value(entry).0.clone() for entry in launch.env],
+        env: names,
     })
     recorder
 }

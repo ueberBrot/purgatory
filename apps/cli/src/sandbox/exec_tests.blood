@@ -284,7 +284,7 @@ test "what a command asks for in its environment doesn't change the programs tha
             // macOS itself keeps such variables from its own programs, unless its System Integrity Protection is off.
             let library = "DYLD_INSERT_LIBRARIES=./sub/file"
             let launch = Launch { command: ["/bin/echo", "said"], env: [library.clone(), "A=b"] }
-            let sandboxed = sandboxed_command(box, at, launch, .None, gateway.ProxyAddress { port: 1 }, .None, "run")?
+            let sandboxed = sandboxed_command(box, at, launch, LentKeys {}, .None, gateway.ProxyAddress { port: 1 }, .None, "run")?
             let variables = sandboxed.env.clone() ?? []
             assert variables.contains("A=b") && !(variables.any() { entry => entry.starts_with("DYLD_") })
             assert std.text.join(sandboxed.args, " ").ends_with(" -- /usr/bin/env $library /bin/echo said")

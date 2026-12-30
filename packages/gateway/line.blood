@@ -1,0 +1,54 @@
+namespace gateway
+
+/// Makes encrypted connections to hosts, and makes sure that they are the ones they say. Purgatory leaves that to the library
+/// of the system, because the real keys go through there.
+pub shareable service SecureLines {
+    /// The first of these addresses that answers has to prove that it is `host`.
+    fn open(host: str, addresses: Vec<std.sys.SocketAddr>) -> SecureLine from {} fails { Refusal, std.sys.IoError };
+}
+
+/// Whatever goes into the socket arrives at the host, and the other way round.
+pub linear struct SecureLine {
+    pub socket: std.os.Fd
+    /// The process that has the connection.
+    pub helper: Option<std.sys.IoChild>
+}
+
+pub fn new_line(move socket: std.os.Fd, move helper: Option<std.sys.IoChild>) -> SecureLine { SecureLine { socket, helper } }
+
+pub fn SecureLine.close(move line: SecureLine) needs { std.sys.Net, std.sys.Process } {
+    let SecureLine { socket, helper } = move line
+    std.sys.Net.close_quiet(move socket)
+    if move helper is .Some(child) { child.abort() }
+}
+
+/// Like `close`, but tells whether the connection came to its end instead of breaking.
+pub fn SecureLine.finish(move line: SecureLine) -> bool needs { std.sys.Net, std.sys.Process } {
+    let SecureLine { socket, helper } = move line
+    std.sys.Net.close_quiet(move socket)
+    let .Some(child) = move helper else { return true }
+    defer child.abort()
+    (child.wait_within(LAST_WORDS_NS) ?? .None) == .Some(.Code(0))
+}
+
+/// The helper ends right after the connection.
+const LAST_WORDS_NS: u64 = 1_000_000_000
+
+/// Why the helper has no connection. None when it has one, and from then on all bytes are those of the host.
+pub fn answer_of_helper(socket: std.os.Fd, seconds: u64) -> Option<Unreached> needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    let waiter = Waiter.new()?
+    defer waiter.close()
+    waiter.watch(socket, .Server)?
+    let said = std.bytes.Bytes.new()
+    loop {
+        let read = std.sys.Net.recv_upto(socket, mut said, 1) catch {
+            std.sys.IoError { kind, .. } if kind is .WouldBlock => {
+                if !waiter.wait(.Some(seconds)) { return .Some(.NoAnswer) }
+                continue
+            }
+            _ => ?,
+        }
+        if read == 0 { return .Some(.NoAnswer) }
+        return match std.text.from_utf8_lossy(said) { word if word == CONNECTED => .None, word if word == UNPROVEN => .Some(.NotVerified), _ => .Some(.NoAnswer) }
+    }
+}

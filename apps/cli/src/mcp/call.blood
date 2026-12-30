@@ -18,10 +18,10 @@ priv struct CallOutcome {
 
 /// Runs Purgatory itself, until it ends, its time is over, or `is_unwanted` says that nobody waits for it any more. What
 /// it writes to its errors is part of the output.
-priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool, message: str, report: str -> ()) -> CallOutcome
+priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool, message: str, report: str -> (), environment: Option<Vec<str>> = .None) -> CallOutcome
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError }
 {
-    let child = std.sys.spawn_io(std.sys.Command { args: call.args.clone(), cwd: folder.clone(), ..std.sys.command(platform.own_path()?) }, std.sys.SpawnOptions {
+    let child = std.sys.spawn_io(std.sys.Command { args: call.args.clone(), cwd: folder.clone(), env: environment.clone(), ..std.sys.command(platform.own_path()?) }, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
     })?
     defer child.abort()
@@ -144,7 +144,7 @@ priv fn fulfil(
         digest = .Some(hash_text(lines_of(accepted)))
     }
     let outcome = if wish.tool.call(box.id, options, digest) is .Some(call) {
-        run_purgatory(call, folder, { => is_unwanted(state, id) }, message, report)?
+        run_purgatory(call, folder, { => is_unwanted(state, id) }, message, report, options.environment)?
     } else {
         // One after the other, because two edits of a file at once would lose one of them.
         making.with { mut _held =>

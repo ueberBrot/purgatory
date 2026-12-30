@@ -1,0 +1,136 @@
+namespace purgatory
+
+/// Every host is the server at this local port, which doesn't encrypt.
+layer gateway.SecureLines.ToLocal(port: u16): gateway.SecureLines needs { std.sys.Net } {
+    fn open(_host: str, _addresses: Vec<std.sys.SocketAddr>) -> gateway.SecureLine fails { gateway.Refusal, std.sys.IoError } { line_to_local(port)? }
+}
+
+priv fn line_to_local(port: u16) -> gateway.SecureLine from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    gateway.new_line(move socket, .None)
+}
+
+/// Answers every request with its head, the length of its body, and many lines.
+priv fn serve_echo(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let waiter = gateway.Waiter.new() catch { std.sys.IoError { .. } => return }
+    defer waiter.close()
+    waiter.watch(listener, .Listener) catch { std.sys.IoError { .. } => return }
+    while waiter.wait(.None) {
+        let client = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
+        defer std.sys.Net.close_quiet(move client)
+        let _ = try echo(client)
+    }
+}
+
+priv fn echo(client: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let request = std.bytes.Bytes.new()
+    let end: u64 = 0
+    while end == request.len() {
+        if std.sys.Net.recv_upto(client, mut request, 4096)? == 0 { return }
+        end = std.bytes.find(request, 0, request.len(), "\r\n\r\n")
+    }
+    let head = std.text.from_utf8_lossy(request.view_of()[0..end])
+    let length: u64 = 0
+    for line in head.split("\r\n") {
+        if std.text.ascii_lower_str(line).starts_with("content-length: ") { length = std.num.parse_u64(line[16..line.len()]) ?? 0 }
+    }
+    let got = request.len() - end - 4
+    while got < length {
+        request.clear()
+        let read = std.sys.Net.recv_upto(client, mut request, 65_536)?
+        if read == 0 { return }
+        got += read
+    }
+    std.sys.Net.send(client, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n$head\r\nbody: $got\r\n${"line\n".repeat(BODY_LINES)}")?
+}
+
+test "a command uses a key that it never sees" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        store_key("$at/home", "MY_KEY", "sk-proj-real")?
+        let web = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move web)
+        let port = std.sys.Net.local_port(web)?
+        let script = """
+            exec > "$$HOME/output" 2>&1
+            echo "$$MY_KEY" | sed 's/[0-9a-f]\\{32\\}$$/ID/'
+            head -c 5000000 /dev/zero > "$$HOME/big"
+            curl -sS -m 60 -H "Authorization: Bearer $$MY_KEY" -H "X-Note: $$MY_KEY" -T "$$HOME/big" https://web.example/ > "$$HOME/answer"
+            tr -d '\\r' < "$$HOME/answer" | grep -v '^line$$' | sed "s/$$MY_KEY/PLACEHOLDER/" | grep -e uthorization -e Note -e body
+            grep -c '^line$$' "$$HOME/answer"
+            curl -sS -m 60 -H 'Host: other.example' https://web.example/
+            curl -sS -m 60 --cacert "$$1" https://web.example/ > /dev/null 2>&1 || echo distrusted
+            cat "$$2" 2> /dev/null || echo hidden
+            echo "$$SSL_CERT_FILE"
+            """
+        let roots = if platform.is_linux() { "/etc/ssl/certs/ca-certificates.crt" } else { "/etc/ssl/cert.pem" }
+        let command: Vec<str> = ["/bin/sh", "-c", script, "sh", roots, "$at/home/.purgatory/keys/MY_KEY"]
+        let launch = Launch { command, allow: [.Host("web.example")], keys: [KeyWish { name: "MY_KEY", hosts: ["web.example"] }] }
+        let outcome = scope {
+            let serving = fork { serve_echo(web) }
+            let ran: Option<Outcome> = provide { gateway.SecureLines.ToLocal(port), std.sys.Dns.Memory } {
+                std.sys.DnsTable.set("web.example", ["93.184.215.14"])
+                try exec_in_sandbox(box, "$at/home", launch)
+            }
+            std.tasks.Task.cancel(move serving)
+            ran
+        }
+        let blocked = outcome.map({ move ended => ended.blocked })
+        assert blocked == .Some([.OtherHost { host: "web.example", name: "other.example" }, .Distrusted("web.example")])
+        let lines = std.sys.Fs.read_text("${box.home()}/output")?.lines()
+        let certificates = lines[lines.len() - 1].clone()
+        assert lines.slice(0, lines.len() - 1) == [
+            "sk-proj-purgatoryID", "Authorization: Bearer sk-proj-real", "X-Note: PLACEHOLDER", "body: 5000000", "200000",
+            "purgatory: Blocked other.example, which a connection to web.example asked for. To allow it: --allow other.example", "distrusted", "hidden",
+        ]
+        assert certificates.starts_with(box.temp()) && !std.sys.Fs.exists(certificates)?
+    }
+}
+
+test "a stored key is only for the user, and can be replaced and removed" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        assert stored_keys(home)?.is_empty() && !remove_key(home, "PURGATORY_NO_KEY")?
+        let missing = try { take_key(home, "PURGATORY_NO_KEY")?; "" } catch { Error.NoKey(name) => name, _ => ? }
+        assert missing == "PURGATORY_NO_KEY"
+        store_key(home, "PURGATORY_NO_KEY", "one")?
+        store_key(home, "PURGATORY_NO_KEY", "two")?
+        assert take_key(home, "PURGATORY_NO_KEY")? == "two" && stored_keys(home)? == ["PURGATORY_NO_KEY"]
+        assert std.sys.Fs.lstat("$home/.purgatory/keys/PURGATORY_NO_KEY")?.mode & PERMISSIONS == 0o600
+        assert remove_key(home, "PURGATORY_NO_KEY")? && stored_keys(home)?.is_empty()
+    }
+}
+
+test "a key names the hosts that it is for, unless Purgatory knows them" {
+    for (text, name, hosts) in [
+        ("OPENAI_API_KEY", "OPENAI_API_KEY", "api.openai.com"), ("OPENAI_API_KEY@my.example", "OPENAI_API_KEY", "my.example"),
+        ("MY_KEY@a.example,b.example,a.example", "MY_KEY", "a.example,b.example"),
+    ] {
+        assert parse_key_wish(text) == .Some(KeyWish { name: name.clone(), hosts: [host.clone() for host in hosts.split(",")] })
+    }
+    for text in ["", "MY_KEY", "MY_KEY@", "@a.example", "MY-KEY@a.example", "1A@a.example", "../A@a.example", "HOME@a.example", "PATH@a.example", "MY_KEY@*.a.example", "MY_KEY@internet", "MY_KEY@npm", "MY_KEY@localhost:80", "MY_KEY@a.example,", "MY_KEY@a.example@b.example", "MY_KEY=x@a.example"] {
+        assert parse_key_wish(text).is_none()
+    }
+}
+
+test "only what can stand in a header is a key" {
+    assert whole_key(" sk-a.b_c=\n") == .Some("sk-a.b_c=")
+    for text in ["", " \n", "a b", "a\nb", "a\r\nX: y", "ü"] { assert whole_key(text).is_none() }
+}
+
+test "a placeholder begins like its key, and stays the same in a sandbox" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_sandbox(home, ["file"])?
+        let placeholder = placeholder_for(box, "A", "sk-ant-api03-real")
+        assert placeholder.starts_with("sk-ant-api03-purgatory") && !placeholder.contains("real")
+        assert placeholder == placeholder_for(box, "A", "sk-ant-api03-other") && placeholder != placeholder_for(box, "B", "sk-ant-api03-real")
+        assert placeholder_for(box, "A", "secret").starts_with("purgatory")
+    }
+}

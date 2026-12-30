@@ -23,15 +23,28 @@ priv struct CodexTokens {
 @derive(std.Json, Copy)
 priv struct TokenClaims { exp: i64 }
 
-/// The login that a command may borrow, as the text of a login file. It can't be renewed: a renewal in the sandbox would
-/// end the user's own login, and a token that can renew itself is worth more to a thief.
-priv fn lendable_login(text: str, now: std.time.Timestamp) -> str fails { Error } {
+/// The only host that gets the token of a login with ChatGPT.
+const CHATGPT_HOST: str = "chatgpt.com"
+
+/// The login that a command may borrow, as the text of a login file, and what stands for the token in there. It can't be
+/// renewed: a renewal in the sandbox would end the user's own login.
+priv fn lendable_login(text: str, now: std.time.Timestamp, placeholder: str) -> (str, gateway.Key) fails { Error } {
     let login: CodexLogin = std.json.decode(text) catch { std.json.Bad { .. } => fail .NoCodexLogin }
     let expiry = token_expiry(login.tokens.access_token) ?? fail .NoCodexLogin
     if expiry < now.ns / 1_000_000_000 + SHORTEST_LOGIN_SECONDS { fail .CodexLoginExpired }
+    let value = login.tokens.access_token.clone()
+    // Codex reads who the user is and when the login ends from the other parts.
+    login.tokens.id_token = with_signature(login.tokens.id_token, placeholder)
+    login.tokens.access_token = with_signature(value, placeholder)
     login.tokens.refresh_token = ""
     login.last_refresh = std.time.format_rfc3339(now)
-    std.json.encode(login)
+    (std.json.encode(login), gateway.Key { placeholder: login.tokens.access_token.clone(), value, hosts: [CHATGPT_HOST] })
+}
+
+/// A JSON Web Token that nobody accepts, because it isn't signed.
+priv fn with_signature(token: str, signature: str) -> str {
+    let parts = token.split(".")
+    std.text.join([parts[0].clone(), parts.get_cloned(1) ?? "", signature.clone()], ".")
 }
 
 /// When a JSON Web Token ends, in seconds since 1970.
@@ -63,14 +76,15 @@ const PUT_LOGIN: str = """
     [ -e "$$HOME/.codex/config.toml" ] || printf %s "$$1" | put config.toml
     """
 
-/// Gives the commands in the sandbox the user's Codex login, until the last one ends.
-priv fn lend_codex_login(box: Sandbox, home: str)
+/// Gives the commands in the sandbox the user's Codex login, until the last one ends. Its token stays outside.
+priv fn lend_codex_login(box: Sandbox, home: str) -> gateway.Key
     needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError }
 {
     let text = std.sys.Fs.read_text("$home/.codex/auth.json") catch { _ => fail .NoCodexLogin }
-    let login = lendable_login(text, std.sys.Clock.wall())?
+    let (login, key) = lendable_login(text, std.sys.Clock.wall(), placeholder_for(box, "codex", ""))?
     std.sys.write_text(box.lent(), "")?
     if output_in_sandbox(script_call(box, home, PUT_LOGIN, [CODEX_SETTINGS])?, login)?.is_none() { fail .NoCodexLogin }
+    key
 }
 
 /// Takes the login back, unless a command that may need it still runs.

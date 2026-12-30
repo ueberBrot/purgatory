@@ -21,6 +21,8 @@ pub struct Launch {
     pub logs_output: bool = true
     /// Whether to lend it the user's Codex login.
     pub codex_login: bool = false
+    /// What it uses without seeing it.
+    pub keys: Vec<KeyWish> = []
     /// Whether git may use the user's SSH.
     pub ssh: Option<SshAccess> = .None
     /// The terminal that an interactive command talks to. Without one, the command gets Purgatory's own input and output,
@@ -100,7 +102,8 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     let disks = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with(move disks) { move disk => std.sys.Fs.close_quiet(move disk) }
     if in_machine { disks.push_linear(hold_disk(box)?) }
-    if launch.codex_login { lend_codex_login(box, home)? }
+    let lent = lend_keys(box, home, launch)?
+    defer delete_certificates(lent)
     let gates: Option<Gates> = if in_machine || platform.is_linux() { .Some(make_gates()?) } else { .None }
     defer { if gates is .Some(own) { let _ = try std.sys.Fs.remove_tree(own.folder) } }
     // Under Seatbelt, the command reaches the host's ports by itself.
@@ -123,23 +126,23 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     defer { begun = .Some(move recorder) }
     scope {
         let serving = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        serving.push_linear(fork { serve_proxy(proxy, address.key, launch.allow, blocked, box, run) })
+        serving.push_linear(fork { serve_proxy(proxy, address.key, launch.allow, lent.keeper, blocked, box, run) })
         if gates.is_some() { serving.push_linear(fork { delete_environment(gates, listeners[0]) }) }
         for i in 0..connect.len() { serving.push_linear(fork { gateway.forward(listeners[1 + i], .Port(connect[i])) }) }
         for i in 0..listen.len() { serving.push_linear(fork { gateway.call_in(listen[i], listeners[1 + connect.len() + listen.len() + i], listeners[1 + connect.len() + i], blocked) }) }
         if launch.ssh.is_some() { serving.push_linear(fork { serve_ssh(listeners[listeners.len() - 1], box, access, run) }) }
         defer Vec.drain_with(move serving) { move task => std.tasks.Task.cancel(move task) }
-        run_until_it_starts(box, home, launch, held, gates, address, door, listeners, mut recorder)?
+        run_until_it_starts(box, home, launch, lent, held, gates, address, door, listeners, mut recorder)?
     }
 }
 
 /// The proxy of a command, until its task is cancelled. The log of this `run` names a host that it `blocked` before the
 /// command hears of it.
-priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<gateway.NetworkRule>, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, box: Sandbox, run: str)
-    needs { SessionReading, gateway.NetworkReading, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<gateway.NetworkRule>, keeper: gateway.Keeper, blocked: std.sync.Mutex<Vec<gateway.Refusal>>, box: Sandbox, run: str)
+    needs { SessionReading, gateway.NetworkReading, gateway.SecureLines, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks }
 {
     gateway.serve_each(.Clients(listener.borrow().raw_fd())) { client =>
-        gateway.serve_proxy_client(client, key, allowed, { => key.is_empty() || is_from_run(client, run) }) { attempt => note_attempt(box, run, blocked, attempt) }
+        gateway.serve_proxy_client(client, key, allowed, keeper, { => key.is_empty() || is_from_run(client, run) }) { attempt => note_attempt(box, run, blocked, attempt) }
     }
 }
 
@@ -158,12 +161,12 @@ priv fn note_attempt(box: Sandbox, run: str, blocked: std.sync.Mutex<Vec<gateway
 }
 
 /// Runs the command, and answers its exit status.
-priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, held: Vec<std.sys.SignalWatcher>, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, listeners: Vec<std.os.Fd>, mut recorder: Recorder) -> u8
+priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, lent: LentKeys, held: Vec<std.sys.SignalWatcher>, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, listeners: Vec<std.os.Fd>, mut recorder: Recorder) -> u8
     needs { Machine } fails { Error, std.sys.IoError }
 {
     let tries: u64 = 1
     loop {
-        let status = run_sandboxed(sandboxed_command(box, home, launch, gates, proxy, door, recorder.run)?, launch.terminal, held, mut recorder)?
+        let status = run_sandboxed(sandboxed_command(box, home, launch, lent, gates, proxy, door, recorder.run)?, launch.terminal, held, mut recorder)?
         let .Some(own) = gates else { return status }
         let .Some(reason) = own.problem(listeners[0]) else { return status }
         if tries == BUBBLEWRAP_TRIES { fail .BubblewrapFailed { reason, fix: bubblewrap_fix() } }
@@ -224,15 +227,15 @@ const WITHOUT_READING: str = """
     """
 
 /// The call that starts the command in the sandbox, with this proxy.
-priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
+priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
     needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     let cwd = std.path.normalize(std.path.join(box.project(), launch.cwd))
     let own: Vec<str> = [box.project(), box.home(), box.temp()]
     if !(own.any() { folder => cwd == folder || cwd.starts_with("$folder/") }) { fail .OutsideOfCopy(launch.cwd.clone()) }
     if (try std.sys.Fs.list(cwd)).is_err() { fail .NoFolderInCopy(launch.cwd.clone()) }
-    if box.isolation is .Vm && gates is .Some(own) { return machine_command(box, home, launch, own, proxy, cwd, run)? }
-    let env = command_environment(box, launch.env, proxy, launch.allow, door)
+    if box.isolation is .Vm && gates is .Some(own) { return machine_command(box, home, launch, lent, own, proxy, cwd, run)? }
+    let env = command_environment(box, launch.env, proxy, launch.allow, door, lent)
     check_program(launch.command[0], cwd, env)?
     let local_ports: Vec<u16> = [proxy.port]
     for rule in launch.allow { if rule is .LocalPort(port) { local_ports.push(port) } }

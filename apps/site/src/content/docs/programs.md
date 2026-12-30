@@ -44,6 +44,7 @@ The text can change in a new version, but the code stays the same. These are the
 | `still_running` | A command still runs in the sandbox |
 | `unknown_sandbox` | You accepted or discarded the sandbox, or it never existed |
 | `cannot_copy` | Purgatory cannot copy this project |
+| `no_login` | A key or a login that the command should use is missing or too old |
 | `sandbox_unavailable` | This machine lacks something that the sandbox needs |
 
 ## Read changes as JSON
@@ -140,12 +141,23 @@ All options are optional. They apply to each command of the sandbox:
 | `project` | The project folder. The default is the folder in which your app runs |
 | `allow` | Hosts, [groups](../network/#hosts), and local ports |
 | `auth` | Logins to lend: `codex`, `ssh`, or `ssh-push` |
+| `keys` | [Keys](../network/#keys-and-tokens) that commands use without seeing them |
 | `env` | Environment variables |
 | `listen` | Local ports on which commands can serve |
 | `log`, `logOutput` | What Purgatory [logs](../logs/) |
 | `purgatory` | The path to another `purgatory` program |
 
-`run` and `spawn` also take `allow`, `auth`, `env`, and `listen` for one command, and `cwd` and `signal`. `run` takes `input`:
+To use the same options in several places, write them with `sandboxOptions`. You need no type of your own:
+
+```ts
+import { createSandbox, sandboxOptions } from "@ueberbrot/purgatory";
+
+const options = sandboxOptions({ allow: ["npm"], keys: ["GH_TOKEN"] });
+
+const sandbox = await createSandbox({ ...options, project: "/Users/me/my-project" });
+```
+
+`run` and `spawn` also take `allow`, `auth`, `env`, `keys`, and `listen` for one command, and `cwd` and `signal`. `run` takes `input`:
 
 ```ts
 await sandbox.run("npm publish --dry-run", {
@@ -154,6 +166,24 @@ await sandbox.run("npm publish --dry-run", {
   signal: AbortSignal.timeout(60_000),
 });
 ```
+
+### Keys
+
+Pass a key by the name of its variable. The command gets a placeholder, and only the hosts of the key get the real one:
+
+```ts
+const sandbox = await createSandbox({
+  allow: ["npm"],
+  keys: [
+    "OPENAI_API_KEY", // from process.env, or from `purgatory key set`
+    { name: "MY_TOKEN", value: await readSecret(), hosts: ["api.example.com"] },
+  ],
+});
+```
+
+TypeScript suggests the [names that Purgatory knows](../network/#keys-and-tokens). For any other name, it asks for `hosts`.
+
+To run Codex with your ChatGPT login instead of an API key, pass `auth: ["codex"]`.
 
 ### Events
 

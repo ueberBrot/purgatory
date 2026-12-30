@@ -1,0 +1,62 @@
+namespace gateway
+
+priv fn some_keys() -> Vec<Key> {
+    [Key { placeholder: "sk-purgatory0", value: "real", hosts: ["a.example"] }, Key { placeholder: "h.p.purgatory1", value: "h.p.s", hosts: ["a.example"] }, Key { placeholder: "purgatory2", value: "other", hosts: ["b.example"] }]
+}
+
+/// The head that goes on when a command asks for `/` on a.example with these further lines.
+priv fn sent_with(lines: str) -> str fails { Refusal } { with_keys("GET / HTTP/1.1\r\nHost: a.example$lines", "a.example", some_keys())? }
+
+test "a placeholder becomes the key in every header that is for one, and nowhere else" {
+    for (line, expected) in [
+        ("Authorization: Bearer sk-purgatory0", "Authorization: Bearer real"),
+        ("authorization:token  sk-purgatory0 ", "authorization: token real"),
+        ("Authorization: Bearer h.p.purgatory1", "Authorization: Bearer h.p.s"),
+        ("X-Api-Key: sk-purgatory0", "X-Api-Key: real"),
+        ("PRIVATE-TOKEN: sk-purgatory0", "PRIVATE-TOKEN: real"),
+        ("Authorization: Basic ${std.enc.base64_str(std.bytes.of_str("me:sk-purgatory0"), .Standard)}", "Authorization: Basic ${std.enc.base64_str(std.bytes.of_str("me:real"), .Standard)}"),
+        ("Authorization: Basic ${std.enc.base64_str(std.bytes.of_str("sk-purgatory0:"), .Standard)}", "Authorization: Basic ${std.enc.base64_str(std.bytes.of_str("real:"), .Standard)}"),
+        ("Authorization: Basic ???", "Authorization: Basic ???"),
+        ("Authorization: Bearer xsk-purgatory0", "Authorization: Bearer xsk-purgatory0"),
+        ("Authorization: Bearer purgatory2", "Authorization: Bearer purgatory2"),
+        ("User-Agent: sk-purgatory0", "User-Agent: sk-purgatory0"),
+        ("Accept:  x", "Accept:  x"),
+    ] {
+        assert sent_with("\r\n$line")? == "GET / HTTP/1.1\r\nHost: a.example\r\n$expected\r\nConnection: close\r\n\r\n"
+    }
+    // Nor in what it asks for.
+    assert with_keys("GET /?key=sk-purgatory0 HTTP/1.1\r\nHost: a.example:443", "a.example", some_keys())?.contains("/?key=sk-purgatory0 ")
+}
+
+test "each connection carries one request, unless it becomes something else" {
+    let head = sent_with("\r\nConnection: keep-alive, Upgrade\r\nKeep-Alive: 5\r\nProxy-Connection: x\r\nProxy-Authorization: Basic x")?
+    assert head == "GET / HTTP/1.1\r\nHost: a.example\r\nConnection: close\r\n\r\n"
+    assert sent_with("\r\nConnection: Upgrade\r\nUpgrade: websocket")? == "GET / HTTP/1.1\r\nHost: a.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+}
+
+test "a key only goes to the host that the connection is for" {
+    assert (try sent_with("\r\nHost: b.example")) == .Err(.OtherHost { host: "a.example", name: "b.example" })
+    for head in [
+        "GET / HTTP/1.1", "GET / HTTP/1.1\r\nHost: a.example\r\nHost: a.example", "GET / HTTP/1.1\r\nHost : a.example", "GET / HTTP/1.1\r\nHost: a.example\r\n X-Api-Key: a",
+        "GET https://b.example/ HTTP/1.1\r\nHost: a.example", "CONNECT b.example:443 HTTP/1.1\r\nHost: a.example", "GET / HTTP/2\r\nHost: a.example", "GET /  HTTP/1.1\r\nHost: a.example",
+        "GET / HTTP/1.1\r\nHost: a.example\nHost: b.example", "GET / HTTP/1.1\r\nHost: a.example\rX: y", "GET / HTTP/1.1\r\nHost: a.example\r\nX: \0", "GET / HTTP/1.1\r\nHost: a.example\r\nX", "",
+        "GET / HTTP/1.1\r\nHost: a.example\r\nX: \u{fffd}", "GET / HTTP/1.1\r\nHost: 1.1.1.1", "GET / HTTP/1.1\r\nHost: a.example:80",
+    ] {
+        assert (try with_keys(head, "a.example", some_keys())) == .Err(.Malformed)
+    }
+}
+
+test "no request gets a key past the headers for it, or to another host" {
+    let pieces = ["\r\n", "\r\n", "\r", "\n", " ", ":", ": ", "Host", "a.example", "b.example", "Authorization", "X-Note", "Bearer ", "sk-purgatory0", "GET / HTTP/1.1", ",", "\t"]
+    verify.property(seed: 20_301, trials: 4000) { mut t =>
+        let head = if t.bool() { "GET / HTTP/1.1\r\nHost: a.example\r\n" } else { "" }
+        for _ in 0..t.pick(10) { head.push(pieces[t.pick(pieces.len())]) }
+        t.show("head", head)
+        try {
+            let sent = with_keys(head, "a.example", some_keys())?
+            let lines = [std.text.ascii_lower_str(line) for line in sent.split("\r\n")]
+            let hosts = [line.clone() for line in lines if line.starts_with("host:")]
+            hosts.len() == 1 && hosts[0].ends_with("a.example") && lines.all() { line => !line.contains("real") || line.starts_with("authorization:") }
+        } catch { refusal => refusal is .Malformed | .OtherHost }
+    }
+}

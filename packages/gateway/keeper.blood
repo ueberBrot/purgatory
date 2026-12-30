@@ -1,0 +1,67 @@
+namespace gateway
+
+/// Answers a command in place of the hosts that get keys, with certificates that only this command trusts. The authority that
+/// signed them is gone as soon as they are made.
+pub struct Keeper {
+    pub keys: Vec<Key>
+    /// That of the authority, as programs read it from a file.
+    pub certificate: str
+    priv secret: [u8; 32]
+    priv chains: Map<str, Vec<Vec<u8>>>
+}
+
+/// For a command without keys.
+pub fn no_keeper() -> Keeper { Keeper { keys: [], certificate: "", secret: [0; 32], chains: Map.new() } }
+
+/// A certificate counts from before now, because a clock in a virtual machine can be late.
+const SECONDS_BEFORE: i64 = 86_400
+const SECONDS_AFTER: i64 = 90 * 86_400
+
+pub fn Keeper.new(keys: Vec<Key>, now: std.time.Timestamp) -> Keeper needs { std.sys.Random } fails { std.sys.IoError } {
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now.ns - SECONDS_BEFORE * 1_000_000_000 },
+        not_after: std.time.Timestamp { ns: now.ns + SECONDS_AFTER * 1_000_000_000 },
+    }
+    let (signing, secret) = (new_secret()?, new_secret()?)
+    try {
+        let authority = tls.cert_ca_p256(tls.CertAuthority { common_name: "Purgatory", key: signing, serial: random_16()?, validity })?
+        let chains: Map<str, Vec<Vec<u8>>> = Map.new()
+        for key in keys {
+            for host in key.hosts { chains.insert(host.clone(), [tls.cert_leaf_p256(host, validity, authority, signing, secret, random_16()?)?]) }
+        }
+        Keeper { keys: keys.clone(), certificate: std.text.from_utf8_lossy(tls.cert_pem(authority)), secret, chains }
+    } catch { _ => fail std.sys.io(.Invalid, "certificate") }
+}
+
+/// Whether this host gets a key.
+pub fn Keeper.answers_for(keeper: Keeper, host: str) -> bool { keeper.chains.contains(host) }
+
+pub fn Keeper.server(keeper: Keeper, host: str) -> tls.TlsServer fails { std.sys.IoError } {
+    try {
+        let identity = tls.ServerIdentity { chain: keeper.chains.get_cloned(host) ?? [], key: tls.ServerKey.p256(keeper.secret)?, names: [host.clone()] }
+        // A command that sends its requests in another way could mix those for several hosts.
+        tls.TlsServer.from_config(tls.ServerConfig { identities: [move identity], alpn: ["http/1.1"] })?
+    } catch { _ => fail std.sys.io(.Invalid, "certificate") }
+}
+
+priv fn random_32() -> [u8; 32] needs { std.sys.Random } fails { std.sys.IoError } {
+    let bytes = std.sys.Random.bytes(32) catch { std.os.Errno { code } => fail std.sys.io_of(code, "getentropy") }
+    let taken: [u8; 32] = [0; 32]
+    for i in 0u64..32 { taken[i] = bytes[i] }
+    taken
+}
+
+priv fn random_16() -> [u8; 16] needs { std.sys.Random } fails { std.sys.IoError } {
+    let bytes = random_32()?
+    let taken: [u8; 16] = [0; 16]
+    for i in 0u64..16 { taken[i] = bytes[i] }
+    taken
+}
+
+/// Almost every number is one that a key can be.
+priv fn new_secret() -> [u8; 32] needs { std.sys.Random } fails { std.sys.IoError } {
+    loop {
+        let secret = random_32()?
+        if tls.p256_scalar_valid(secret) { break secret }
+    }
+}

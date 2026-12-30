@@ -86,7 +86,7 @@ purgatory uninstall
 
 Both work however you installed Purgatory: with the script, from source, or as a global npm or Bun package. If Purgatory is a dependency of a project, change it there instead. An agent that is connected over MCP gets the new version after you restart the agent.
 
-`purgatory uninstall` also removes Purgatory from Claude Code, Codex, and Pi. It keeps your sandboxes, logs, and settings in `~/.purgatory`. To delete them too, add `--purge`. You then lose all changes that you did not accept.
+`purgatory uninstall` also removes Purgatory from Claude Code, Codex, and Pi. It keeps your sandboxes, logs, keys, and settings in `~/.purgatory`. To delete them too, add `--purge`. You then lose all changes that you did not accept.
 
 If `purgatory` does not start any more, use the scripts. The first one installs the latest release again, and the second one uninstalls Purgatory:
 

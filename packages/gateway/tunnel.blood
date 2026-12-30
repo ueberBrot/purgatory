@@ -3,11 +3,11 @@ namespace gateway
 const CONNECT_SECONDS: u64 = 10
 pub const MOVED_AT_ONCE: u64 = 65_536
 
-/// A connection to the first address that answers. A name that leads to this machine or its network is refused, whatever the
+/// The addresses of a host. A name that leads to this machine or its network is refused, whatever the
 /// allowlist says about it. Most devices have a public address too, as with IPv6, so this looks where this computer is. One
 /// that isn't `named` by itself has to be on the way to the internet, and not in another network that this computer knows.
-priv fn connect_to(wanted: Destination, named: bool, mut waiter: Waiter) -> std.os.Fd from {}
-    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+priv fn addresses_of(wanted: Destination, named: bool) -> Vec<std.sys.SocketAddr>
+    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net } fails { Refusal }
 {
     let names = std.sys.Dns.resolve(wanted.host) catch {
         _ => fail .Unreachable { host: wanted.host.clone(), why: .NoAddress }
@@ -18,7 +18,14 @@ priv fn connect_to(wanted: Destination, named: bool, mut waiter: Waiter) -> std.
         if !is_public_address(address.ip()) || (near.networks.any() { network => network.has_address(address.ip()) }) { fail .NotPublic(wanted.host.clone()) }
     }
     if !named && (addresses.any() { address => near.has_own_way(address.ip()) }) { fail .Routed(wanted.host.clone()) }
-    for address in addresses {
+    addresses
+}
+
+/// A connection to the first address that answers.
+priv fn connect_to(wanted: Destination, named: bool, mut waiter: Waiter) -> std.os.Fd from {}
+    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+{
+    for address in addresses_of(wanted, named)? {
         if move dial(address, mut waiter)? is .Some(server) { return server }
     }
     fail .Unreachable { host: wanted.host.clone(), why: .NoAnswer }
@@ -51,7 +58,7 @@ priv fn dial(address: std.sys.SocketAddr, mut waiter: Waiter) -> Option<std.os.F
 }
 
 /// Bytes on their way in one direction.
-priv struct Flow {
+pub struct Flow {
     bytes: std.bytes.Bytes
     sent: u64 = 0
     ended: bool = false
@@ -74,14 +81,7 @@ priv fn relay(client: std.os.Fd, server: std.os.Fd, early: std.bytes.Bytes, mut 
 priv fn Flow.step(mut flow: Flow, source: std.os.Fd, sink: std.os.Fd) -> bool
     needs { std.sys.Net } fails { std.sys.IoError }
 {
-    if flow.sent < flow.bytes.len() {
-        let sent = std.sys.Net.send_from(sink, flow.bytes, flow.sent) catch {
-            std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
-            _ => ?,
-        }
-        flow.sent += sent
-        return sent > 0
-    }
+    if flow.sent < flow.bytes.len() { return flow.send(sink)? }
     if flow.ended { return false }
     flow.bytes.clear()
     flow.sent = 0
@@ -94,4 +94,14 @@ priv fn Flow.step(mut flow: Flow, source: std.os.Fd, sink: std.os.Fd) -> bool
         std.sys.Net.shutdown_write(sink)?
     }
     true
+}
+
+/// Whether the sink took something.
+pub fn Flow.send(mut flow: Flow, sink: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let sent = std.sys.Net.send_from(sink, flow.bytes, flow.sent) catch {
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
+        _ => ?,
+    }
+    flow.sent += sent
+    sent > 0
 }

@@ -7,7 +7,7 @@ import "./agents.css";
 const agents = [
   {
     id: "claude",
-    inside: "purgatory run --allow claude --env CLAUDE_CODE_OAUTH_TOKEN claude",
+    inside: "purgatory run --allow claude --key CLAUDE_CODE_OAUTH_TOKEN claude",
     name: "Claude Code",
     outside: "purgatory mcp add claude",
   },
@@ -19,7 +19,7 @@ const agents = [
   },
   {
     id: "pi",
-    inside: "purgatory run --allow claude --env ANTHROPIC_API_KEY pi",
+    inside: "purgatory run --key ANTHROPIC_API_KEY pi",
     name: "Pi",
     outside: "purgatory mcp add pi",
   },
@@ -74,9 +74,10 @@ const agents = [
     ))}
   </div>
   <p>
-    An agent in the sandbox needs a login. Claude Code takes a token or an API
-    key, Codex borrows your ChatGPT login, and Pi takes an API key. For any
-    other agent, allow its hosts and pass its API key.{" "}
+    An agent in the sandbox needs a login, but never sees it. Codex borrows your
+    ChatGPT login. For any other agent, store a token or an API key with{" "}
+    <code>purgatory key set</code>. The agent gets a placeholder, and Purgatory
+    puts the real key into its requests.{" "}
     <a href={docs("coding-agents")}>Set up your agent</a>
   </p>
 </section>
