@@ -175,3 +175,46 @@ test "a step says what it does and how far it is" {
         (Kind.System, Stage.Installing, "Making the disk with Debian's packages: 40%"),
     ] { assert Progress { part, stage, done: 12_000_000, of: 30_000_000 }.text() == text }
 }
+
+test "an agent for Linux comes from its maker, with a whole sum" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let at = temp.path()
+        let sources = AgentSources { npm: "file://$at/npm", pi: "file://$at/pi" }
+        for folder in ["npm/@openai/codex", "npm/@anthropic-ai/claude-code-linux-arm64", "pi/v1.2.3"] { std.sys.Fs.make_dir_all("$at/$folder")? }
+        let long = "$SHA512${"A".repeat(86)}=="
+        std.sys.write_text("$at/npm/@openai/codex/1.2.3-linux-arm64", "{\"name\":\"x\",\"dist\":{\"tarball\":\"https://a.example/x.tgz\",\"integrity\":\"$long\"}}")?
+        std.sys.write_text("$at/npm/@anthropic-ai/claude-code-linux-arm64/1.2.3", "{\"dist\":{\"tarball\":\"https://a.example/x.tgz\",\"integrity\":\"sha1-abc\"}}")?
+        std.sys.write_text("$at/pi/v1.2.3/SHA256SUMS", "${"1".repeat(64)}  pi-darwin-arm64.tar.gz\n${"2".repeat(64)}  pi-linux-arm64.tar.gz\n")?
+        assert published(.Codex, "1.2.3", sources)? == .Some(("https://a.example/x.tgz", long))
+        assert published(.Pi, "1.2.3", sources)? == .Some(("file://$at/pi/v1.2.3/pi-linux-arm64.tar.gz", "2".repeat(64)))
+        assert published(.Claude, "1.2.3", sources)?.is_none() && published(.Codex, "1.2.4", sources)?.is_none()
+        assert whole_length("HTTP/2 206 \r\nContent-Range: bytes 0-0/165824016\r\n") == .Some(165_824_016) && whole_length("HTTP/2 200 \r\n").is_none()
+    }
+}
+
+test "a new version of an agent takes the place of the one before, and machines work without any" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let at = temp.path()
+        let made = made_part(at, "codex")?
+        let sum = "$SHA512${std.enc.base64_str(std.crypto.sha512(std.sys.Fs.read("$at/part.tgz")?), .Standard)}"
+        let part = Part { kind: .Agent(.Codex), name: "Codex", version: "1.2.3", sum, unpacking: .Tree { steps: 1 }, ..made }
+        assert !Agent.Codex.is_there("$at/vm")
+        fetch_parts([part.clone()], "$at/vm", { _progress => true })?
+        assert agent_programs("$at/vm") == ["codex-1.2.3/bin"] && Agent.Codex.is_there("$at/vm") && !Agent.Pi.is_there("$at/vm")
+        assert std.sys.Fs.read_text("$at/vm/agents/codex-1.2.3/lib/a.1.dylib")? == "codex"
+        let later = Part { version: "1.3.0", ..part.clone() }
+        fetch_parts([later.clone()], "$at/vm", { _progress => true })?
+        assert agent_programs("$at/vm") == ["codex-1.3.0/bin"]
+        assert problem_of(Part { version: "1.4.0", sum: "$SHA512${"A".repeat(86)}==", ..part.clone() }, "$at/vm", true)? is .Some(.WrongSum { .. })
+        let plan = Plan { library: .There { folder: "/x" }, downloads: [later], makes_disk: false }
+        assert plan.is_ready() && !plan.is_done()
+    }
+}
+
+test "a program says its version in its own words" {
+    for (text, version) in [("codex-cli 0.180.0\n", "0.180.0"), ("2.1.352 (Claude Code)", "2.1.352"), ("1.12.0", "1.12.0"), ("pi 1.2", ""), ("1.2.x", ""), ("../../a", ""), ("", "")] { assert (version_in(text) ?? "") == version }
+}

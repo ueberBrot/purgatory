@@ -63,7 +63,9 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyA
     if !in_machine && toolchains.starts_with("/") && platform.is_there(toolchains) { values.insert("RUSTUP_HOME", toolchains) }
     for name in KEPT_VARIABLES { if std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) } }
     if in_machine {
-        values.insert("PATH", "${box.home()}/.local/bin:$MACHINE_PATH")
+        // Last, so that an agent which the user installs in the machine comes before.
+        let agents = [":$MACHINE_AGENTS/$programs" for programs in vm_parts.agent_programs(vm_folder(std.path.parent(box.root) ?? ""))]
+        values.insert("PATH", "${box.home()}/.local/bin:$MACHINE_PATH${std.text.join(agents, "")}")
         values.insert("LANG", "C.UTF-8")
         values.remove("LC_ALL")
     } else if values.get_cloned("PATH") is .Some(path) { values.insert("PATH", with_apple_git(path)) }

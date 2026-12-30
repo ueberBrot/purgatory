@@ -167,7 +167,9 @@ test "virtual machines are set up only as somebody wants it" {
     assert parse_request(["vm", "setup", "--plan", "--json"])? == .VmSetup(SetupWish { only_plan: true, json: true })
     assert parse_request(["vm", "setup", "--yes", "--digest", "ab", "--without-homebrew"])? == .VmSetup(SetupWish { agreed: true, digest: .Some("ab"), without_homebrew: true })
     assert parse_request(["vm", "setup", "--digest=ab"])? == .VmSetup(SetupWish { digest: .Some("ab") })
-    for line in ["vm", "vm remove", "vm setup now", "vm setup --allow npm", "vm setup --digest"] { assert complaint(line.split(" ")) != "" }
+    assert parse_request(["vm", "setup", "--agents", "codex,pi,codex"])? == .VmSetup(SetupWish { agents: .These([.Codex, .Pi]) })
+    assert parse_request(["vm", "setup", "--agents=none"])? == .VmSetup(SetupWish { agents: .These([]) })
+    for line in ["vm", "vm setup --agents", "vm setup --agents cursor", "vm setup --agents codex,", "vm remove", "vm setup now", "vm setup --allow npm", "vm setup --digest"] { assert complaint(line.split(" ")) != "" }
 }
 
 test "lending a login allows its hosts" {

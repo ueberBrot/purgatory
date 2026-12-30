@@ -40,6 +40,8 @@ const HELP: str = """
       purgatory vm setup [--yes]                get what they need, once. It shows the parts and asks first.
                                                 --plan only shows them, and --json is for programs.
                                                 --digest DIGEST agrees only to the plan with this digest.
+                                                --agents codex,pi gets only these coding agents for them, and
+                                                --agents none gets none. Otherwise, it gets those you have.
                                                 --without-homebrew downloads libkrun without Homebrew
 
     Keys and settings
@@ -295,6 +297,10 @@ const GUIDE: str = """
     their sources and sizes, and downloads nothing. Show that to the user. Only if they agree, run
     `purgatory vm setup --yes --digest DIGEST` with the `digest` of the plan. With MCP, the tool `setup_vm` does the same.
     When it fails or was stopped, start it again. It goes on where it stopped.
+
+    For Claude Code, Codex and pi, the setup can also get the version for Linux. `--agents codex,pi` names them, `--agents none`
+    leaves them out, and otherwise it gets those that the user has, in the same version. Give the same `--agents` for the plan
+    and for the setup. The tool `setup_vm` gets only those in `agents`.
 
     ## What is different inside
 

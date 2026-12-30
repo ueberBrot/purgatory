@@ -83,6 +83,7 @@ const MAIN: str = """
     trap 'sync; mount -o remount,ro / 2>/dev/null; exit 0' TERM
     mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /run
     ln -s /proc/self/fd/0 /dev/stdin; ln -s /proc/self/fd/1 /dev/stdout; ln -s /proc/self/fd/2 /dev/stderr
+    grep -qs purgatory /etc/hosts || echo '127.0.1.1 purgatory' >> /etc/hosts
     printf %s "$$1" > /run/purgatory-relay
     count=$$2 at=0
     shift 2

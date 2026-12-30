@@ -1,0 +1,70 @@
+namespace purgatory
+
+/// Which coding agents the machines get.
+@derive(Eq)
+priv enum AgentWish {
+    /// Those that the user has on this computer.
+    Installed
+    These(Vec<vm_parts.Agent>)
+}
+
+/// Where the machines have the agents. Nothing in there can write to it.
+const MACHINE_AGENTS: str = "/opt/agents"
+
+/// `codex,pi` or `none`
+priv fn parse_agents(text: str) -> AgentWish fails { Misuse } {
+    if text == "none" { return .These([]) }
+    let agents: Vec<vm_parts.Agent> = []
+    for name in text.split(",") {
+        let agent = vm_parts.agent_named(name.trim()) ?? fail misuse("'--agents' doesn't know '$name'.", "Name some of claude, codex and pi, with commas between them, or: --agents none")
+        if !agents.contains(agent) { agents.push(agent) }
+    }
+    .These(agents)
+}
+
+priv fn agent_words(agents: Vec<vm_parts.Agent>) -> str { if agents.is_empty() { "none" } else { std.text.join([agent.program() for agent in agents], ",") } }
+
+/// What the agents of this wish still need, in the version that the user has here. Only this asks their makers, and only about
+/// a version that isn't there. An agent that nobody named is left out when there is none for Linux, and `on_left_out` hears why.
+priv fn missing_agents(home: str, wish: AgentWish, on_left_out: str -> ()) -> Vec<vm_parts.Part>
+    needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError }
+{
+    if vm_parts.all_parts().is_empty() { fail .NoMachinesHere }
+    let folder = vm_folder(purgatory_folder(home)?)
+    let missing: Vec<vm_parts.Part> = []
+    for agent in (match wish { .Installed => vm_parts.all_agents(), .These(agents) => agents.clone() }) {
+        let is_named = wish is .These(_)
+        let .Some(said) = version_text(agent)? else {
+            if is_named { fail .NoProgram(agent.program()) }
+            continue
+        }
+        let version = vm_parts.version_in(said) ?? ""
+        if !version.is_empty() && platform.is_there(agent.place(version, folder)) { continue }
+        if !version.is_empty() && vm_parts.agent_part(agent, version)? is .Some(part) {
+            missing.push(part)
+            continue
+        }
+        let reason = if version.is_empty() { "'${agent.program()} --version' names no released version." } else { "its maker has no version $version for Linux, or doesn't answer." }
+        if is_named { fail .SetupFailed(.NotDownloaded { part: agent.title(), reason }) }
+        on_left_out("${agent.title()} is left out: $reason")
+    }
+    missing
+}
+
+/// What an agent on this computer says about its version. None when it isn't there.
+priv fn version_text(agent: vm_parts.Agent) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let said = std.sys.Process.run_status(std.sys.Command { args: ["--version"], ..std.sys.command(agent.program()) }) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        _ => ?,
+    }
+    .Some(said.stdout.clone())
+}
+
+/// Tells the user how to get an agent that their command didn't find in its machine.
+priv fn mention_missing_agent(home: str, command: Vec<str>) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let is_shell = command.len() == 3 && command[1] == "-c"
+    let word = if is_shell { command[2].trim().split(" ")[0].clone() } else { command[0].clone() }
+    let agent = vm_parts.agent_named(word) ?? return
+    if agent.is_there(vm_folder(purgatory_folder(home)?)) { return }
+    say_trouble(plain_text.trouble_of("${agent.title()} isn't in the virtual machines yet.", "purgatory vm setup --agents ${agent.program()}"))
+}

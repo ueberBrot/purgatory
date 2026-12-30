@@ -4,6 +4,7 @@ import path from "node:path";
 import type { LLMock } from "@copilotkit/aimock";
 import { describe, expect } from "vite-plus/test";
 
+import { cloneParts, isInMachines } from "./machine/parts.ts";
 import {
   askFor,
   claudeEnv,
@@ -111,6 +112,23 @@ describe.each(AGENTS)("$name", (agent) => {
 
       expect(files.toSorted()).toStrictEqual(["made.txt", "notes.txt"]);
       await expect(readFile(notes, "utf-8")).resolves.toBe("changed\n");
+    }
+  );
+
+  test.skipIf(!isInMachines(agent.name))(
+    "works in a virtual machine",
+    async ({ world }) => {
+      const { purgatory, model, notes } = world;
+      await cloneParts(path.dirname(world.logs));
+      askFor(model, agent.shell("uname > notes.txt"));
+
+      const ran = await purgatory("run", "--vm", ...launch(model, agent));
+
+      expect(ran).toMatchObject({ status: 0 });
+      expect(ran.stdout).toContain("done");
+
+      await expect(purgatory("accept")).resolves.toMatchObject({ status: 0 });
+      await expect(readFile(notes, "utf-8")).resolves.toBe("Linux\n");
     }
   );
 

@@ -1,0 +1,113 @@
+namespace vm_parts
+
+/// A coding agent that the machines can have, too. Its maker publishes a version for Linux that needs nothing else.
+@derive(Eq, Copy, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum Agent { Claude, Codex, Pi }
+
+pub fn all_agents() -> Vec<Agent> { [.Claude, .Codex, .Pi] }
+
+/// The word to start it with.
+pub fn Agent.program(agent: Agent) -> str { match agent { .Claude => "claude", .Codex => "codex", .Pi => "pi" } }
+
+pub fn Agent.title(agent: Agent) -> str { match agent { .Claude => "Claude Code", .Codex => "Codex", .Pi => "pi" } }
+
+pub fn agent_named(program: str) -> Option<Agent> { all_agents().find({ agent => agent.program() == program }) }
+
+/// All agents are in this folder, which the machines can read, each version in one of its own.
+pub fn agents_folder(folder: str) -> str { "$folder/agents" }
+
+/// The folders with the programs of the agents that are there, relative to that of all agents.
+pub fn agent_programs(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(agents_folder(folder)) catch { std.sys.IoError { .. } => return [] }
+    let names = [entry.name.clone() for entry in entries]
+    names.sort()
+    [if name.starts_with("codex-") { "$name/bin" } else { name.clone() } for name in names]
+}
+
+/// Where one version of it belongs.
+pub fn Agent.place(agent: Agent, version: str, folder: str) -> str { "${agents_folder(folder)}/${agent.program()}-$version" }
+
+pub fn Agent.is_there(agent: Agent, folder: str) -> bool needs { std.sys.Fs } {
+    agent_programs(folder).any() { name => name.starts_with("${agent.program()}-") }
+}
+
+/// The first number like `1.20.3` in what a program says about itself.
+pub fn version_in(text: str) -> Option<str> {
+    for word in std.text.replace(text, "\n", " ").split(" ") {
+        let numbers = word.split(".")
+        if numbers.len() == 3 && (numbers.all() { number => number_in(number).is_some() }) { return .Some(word.clone()) }
+    }
+    .None
+}
+
+/// Where the makers publish them.
+pub struct AgentSources {
+    pub npm: str = "https://registry.npmjs.org"
+    pub pi: str = "https://github.com/earendil-works/pi/releases/download"
+}
+
+/// This version of an agent for Linux. The source says how long it is, and what its sum is. None when there is none, or when the
+/// source doesn't answer.
+pub fn agent_part(agent: Agent, version: str) -> Option<Part> needs { std.sys.Process } fails { std.sys.IoError } {
+    let (url, sum) = published(agent, version, AgentSources {})? ?? return .None
+    let headers = asked(url, ["--range", "0-0", "--max-filesize", "1000", "--dump-header", "-", "--output", "/dev/null"])? ?? return .None
+    let bytes = whole_length(headers) ?? return .None
+    let (license, steps, packed): (str, u64, u64) = match agent { .Claude => ("Anthropic's own terms", 1, 47), .Codex => ("Apache-2.0", 3, 37), .Pi => ("MIT", 1, 44) }
+    .Some(Part {
+        kind: .Agent(agent), name: agent.title(), version: version.clone(), from: match agent { .Claude => "Anthropic, through npm", .Codex => "OpenAI, through npm", .Pi => "the pi project" }, license, url, sum,
+        bytes, installed_bytes: bytes * 100 / packed, unpacking: .Tree { steps }, unpacked_length: bytes * 100 / packed,
+    })
+}
+
+/// The address and the sum of a version. None when there is none.
+priv fn published(agent: Agent, version: str, sources: AgentSources) -> Option<(str, str)> needs { std.sys.Process } fails { std.sys.IoError } {
+    let (url, sum) = if agent is .Pi {
+        let (folder, file) = ("${sources.pi}/v$version", "pi-linux-arm64.tar.gz")
+        let sums = asked("$folder/SHA256SUMS", [])? ?? return .None
+        let line = sums.lines().find({ line => line.ends_with("  $file") }) ?? return .None
+        ("$folder/$file", line.split(" ")[0].clone())
+    } else {
+        let name = if agent is .Codex { "@openai/codex/$version-linux-arm64" } else { "@anthropic-ai/claude-code-linux-arm64/$version" }
+        let said = asked("${sources.npm}/$name", [])? ?? return .None
+        let about: Published = std.json.decode(said) ?? return .None
+        (about.dist.tarball.clone(), about.dist.integrity.clone())
+    }
+    // Only a whole sum can tell one file from all others.
+    if is_sha256(sum) || is_sha512(sum) { .Some((url, sum)) } else { .None }
+}
+
+/// What the registry of npm says about a version.
+@derive(std.Json)
+priv struct Published { dist: PublishedFile }
+
+@derive(std.Json)
+priv struct PublishedFile { tarball: str, integrity: str }
+
+priv fn is_sha256(sum: str) -> bool {
+    if sum.len() != 64 { return false }
+    for i in 0..sum.len() { if !((sum.byte(i) >= '0' && sum.byte(i) <= '9') || (sum.byte(i) >= 'a' && sum.byte(i) <= 'f')) { return false } }
+    true
+}
+
+priv fn is_sha512(sum: str) -> bool { sum.starts_with(SHA512) && sum.len() == SHA512.len() + 88 }
+
+/// The answer of a server. None when it has none.
+priv fn asked(url: str, more: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["--proto", "=https,file", "--proto-redir", "=https", "--fail", "--silent", "--location", "--max-time", "30"]
+    args.append_cloned(more)
+    args.push(url.clone())
+    let said = std.sys.Process.run_status(std.sys.Command { args, ..std.sys.command("curl") })?
+    if said.status == .Code(0) { .Some(said.stdout.clone()) } else { .None }
+}
+
+/// How long the whole file is, from the headers of an answer with one byte of it.
+priv fn whole_length(headers: str) -> Option<u64> {
+    let line = [std.text.ascii_lower_str(line) for line in headers.lines()].find({ line => line.starts_with("content-range: bytes 0-0/") })?
+    number_in(line.split("/")[1].trim())
+}
+
+priv fn number_in(text: str) -> Option<u64> {
+    let number: Option<u64> = try std.num.parse_u64(text)
+    number
+}
