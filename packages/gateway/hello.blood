@@ -80,12 +80,9 @@ priv fn check_hello(client: std.os.Fd, wanted: Destination, early: std.bytes.Byt
                 .Unusable => fail .NotHttps(wanted.host.clone()),
             }
         }
-        let read = std.sys.Net.recv_upto(client, mut bytes, LONGEST_HEAD) catch {
-            std.sys.IoError { kind, .. } if kind is .WouldBlock => {
-                if !waiter.wait(.Some(HEAD_SECONDS)) { fail std.sys.io(.TimedOut, wanted.host) }
-                continue
-            }
-            _ => ?,
+        let .Some(read) = when_ready(try std.sys.Net.recv_upto(client, mut bytes, LONGEST_HEAD))? else {
+            if !waiter.wait(.Some(HEAD_SECONDS)) { fail std.sys.io(.TimedOut, wanted.host) }
+            continue
         }
         // A client that leaves again without a word did nothing wrong.
         if read == 0 { fail std.sys.io(.UnexpectedEof, wanted.host) }

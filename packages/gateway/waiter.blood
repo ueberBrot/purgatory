@@ -40,11 +40,9 @@ pub fn Waiter.unwatch(mut w: Waiter, socket: std.os.Fd) needs { std.sys.Poll } {
 /// False when the time is over, the task is cancelled, or the kernel can't watch the sockets any more.
 pub fn Waiter.wait(mut w: Waiter, seconds: Option<u64>) -> bool needs { std.sys.Poll, std.tasks.Tasks } {
     let timeout: Option<u64> = if seconds is .Some(n) { .Some(n * 1_000_000_000) } else { .None }
-    scope {
-        let count = std.sys.Poll.wait(mut w.poller, mut w.ready, timeout) ?? 0
-        // A signal can end the wait early, without an event.
-        (count > 0 || seconds.is_none()) && !std.tasks.scope_token().is_cancelled()
-    }
+    let count = std.sys.Poll.wait(mut w.poller, mut w.ready, timeout) ?? 0
+    // A signal can end the wait early, without an event.
+    (count > 0 || seconds.is_none()) && !is_cancelled()
 }
 
 /// Whether the last wait found that `socket` can be written to, or failed.
@@ -59,3 +57,11 @@ pub fn Waiter.close(mut w: Waiter) needs { std.sys.Poll } { std.sys.Poll.close(m
 
 /// Whether the task that this runs in is told to stop.
 pub fn is_cancelled() -> bool needs { std.tasks.Tasks } { scope { std.tasks.scope_token().is_cancelled() } }
+
+/// How many bytes went through a socket. None when it isn't ready.
+pub fn when_ready(moved: Result<u64, std.sys.IoError>) -> Option<u64> fails { std.sys.IoError } {
+    match moved {
+        .Ok(count) => .Some(count),
+        .Err(std.sys.IoError { kind, path }) => if kind is .WouldBlock { .None } else { fail std.sys.IoError { kind, path: path.clone() } },
+    }
+}

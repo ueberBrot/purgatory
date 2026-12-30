@@ -67,7 +67,7 @@ test "a key only goes to the host that the connection is for" {
         "GET / HTTP/1.1\r\nHost: a.example\r\nX: y\nHost: b.example", "GET / HTTP/1.1\r\nHost: a.example\r\nX: y\rHost: b.example", "GET / HTTP/1.1\r\nHost: a.example\r\nX: \0", "GET / HTTP/1.1\r\nHost: a.example\r\nX", "",
         "GET / HTTP/1.1\r\nHost: a.example\r\nX: \u{fffd}", "GET / HTTP/1.1\r\nHost: 1.1.1.1", "GET / HTTP/1.1\r\nHost: a.example:80",
         "TRACE / HTTP/1.1\r\nHost: a.example", "trace / HTTP/1.1\r\nHost: a.example", "\tTRACE / HTTP/1.1\r\nHost: a.example", " / HTTP/1.1\r\nHost: a.example",
-        "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5\r\nTransfer-Encoding: chunked", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5\r\ncontent-length: 6",
+        "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5\r\nTransfer-Encoding: chunked", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5\r\ncontent-length: 6", "GET / HTTP/1.1\r\nHost: a.example\r\n: x",
     ] {
         assert (try with_keys(head, "a.example", some_keys())) == .Err(.Malformed)
     }

@@ -91,13 +91,8 @@ priv fn Sandbox.merged_file(box: Sandbox, path: str) -> Option<MergedFile> needs
     let base = content_of(box.base(), path, .Some(then))?
     let original = content_of(box.original, path, .Some(ours))?
     let copy = content_of(box.project(), path, .Some(theirs))?
-    let text = merged_lines(text_in(base)?, text_in(original)?, text_in(copy)?)?
+    let text = merged_lines(base?.bytes?, original?.bytes?, copy?.bytes?)?
     .Some(MergedFile { text, mode: modes.mode, inode: theirs.inode })
-}
-
-priv fn text_in(content: Option<Content>) -> Option<std.bytes.Bytes> {
-    let .Some(side) = content else { return .None }
-    side.bytes.clone()
 }
 
 /// What one side put in place of the lines `from..to` of the base.
@@ -111,7 +106,7 @@ priv fn LineChange.is_same(a: LineChange, b: LineChange) -> bool {
 @derive(Copy)
 priv struct Hunk { from: u64, to: u64, start: u64, end: u64 }
 
-priv fn line_changes(base: [u8], side: [u8]) -> Vec<LineChange> {
+priv fn line_changes(base: [u8], was: Vec<u64>, side: [u8]) -> Vec<LineChange> {
     let hunks: Vec<Hunk> = []
     let is_going_on = false
     for edit in diff.diff_lines(base, side) {
@@ -125,7 +120,6 @@ priv fn line_changes(base: [u8], side: [u8]) -> Vec<LineChange> {
         if edit.op is .Delete { hunks[last].to = edit.a_start + edit.a_len } else { hunks[last].end = edit.b_start + edit.b_len }
     }
 
-    let was = split_text(base)
     let now = split_text(side)
     let whole: Vec<Hunk> = []
     for hunk in hunks {
@@ -175,8 +169,8 @@ priv fn repeats(text: [u8], starts: Vec<u64>, at: u64, distance: u64, count: u64
 /// each other, in different ways. Git draws the same line.
 priv fn merged_lines(base: [u8], ours: [u8], theirs: [u8]) -> Option<std.bytes.Bytes> {
     let lines = split_text(base)
-    let a = line_changes(base, ours)
-    let b = line_changes(base, theirs)
+    let a = line_changes(base, lines, ours)
+    let b = line_changes(base, lines, theirs)
     let text = std.bytes.Bytes.new()
     let (i, j, at) = (0u64, 0u64, 0u64)
     while i < a.len() || j < b.len() {

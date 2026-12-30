@@ -102,11 +102,7 @@ priv struct Published { dist: PublishedFile }
 @derive(std.Json)
 priv struct PublishedFile { tarball: str, integrity: str }
 
-priv fn is_sha256(sum: str) -> bool {
-    if sum.len() != 64 { return false }
-    for i in 0..sum.len() { if !((sum.byte(i) >= '0' && sum.byte(i) <= '9') || (sum.byte(i) >= 'a' && sum.byte(i) <= 'f')) { return false } }
-    true
-}
+priv fn is_sha256(sum: str) -> bool { sum.len() == 64 && std.enc.is_lower_hex(sum) }
 
 priv fn is_sha512(sum: str) -> bool { sum.starts_with(SHA512) && sum.len() == SHA512.len() + 88 }
 
@@ -125,7 +121,4 @@ priv fn whole_length(headers: str) -> Option<u64> {
     number_in(line.split("/")[1].trim())
 }
 
-priv fn number_in(text: str) -> Option<u64> {
-    let number: Option<u64> = try std.num.parse_u64(text)
-    number
-}
+priv fn number_in(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }

@@ -148,6 +148,8 @@ test "a command can't hide a commit from the review" {
             // This gives a commit other parents.
             ("echo x > h; git add h; git commit -qm hidden; git mv h i; git commit -qm shown; mkdir -p .git/info; echo \"$$(git rev-parse HEAD HEAD~2 | tr '\\n' ' ')\" > .git/info/grafts", "hidden: h, shown: h i"),
             ("git config log.showRoot false; git switch -q --orphan new; echo x > h; git add h; git commit -qm hidden", "hidden: h"),
+            // Git would print something about the signature before this commit.
+            ("git config log.showSignature true; echo x > h; git add h; git update-ref HEAD $$(printf 'tree %s\nparent %s\nauthor a <a> 1 +0000\ncommitter a <a> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n\nhidden\n' $$(git write-tree) $$(git rev-parse HEAD) | git hash-object -t commit -w --stdin)", "hidden: h"),
         ] {
             let box = put_history("$at/${hide.len()}")?
             shell_in(box.project(), hide)?

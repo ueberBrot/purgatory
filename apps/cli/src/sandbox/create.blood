@@ -215,16 +215,9 @@ priv fn folder_inodes(root: str, purgatory: str) -> Map<str, u64> needs { std.sy
 /// The project, or what is mounted in it, if `purgatory` belongs to another mount. On Linux, two of them can show the same
 /// file system, and even then nothing can move from one to the other. `mounts` is the kernel's list. It is empty on macOS.
 priv fn mount_between(mounts: str, project: str, purgatory: str) -> Option<str> {
-    let places = [mount.point.clone() for mount in mounts_in(mounts)]
-    for place in places { if place.starts_with("$project/") && !place[project.len()..place.len()].contains("/.git/") { return .Some(place.clone()) } }
-    if mount_of(places, project) == mount_of(places, purgatory) { .None } else { .Some(project.clone()) }
-}
-
-/// The last of these mounts on the way to `path`.
-priv fn mount_of(places: Vec<str>, path: str) -> str {
-    let found = "/"
-    for place in places { if place.len() > found.len() && (path == place || path.starts_with("$place/")) { found = place.clone() } }
-    found
+    let list = mounts_in(mounts)
+    for place in [mount.point.clone() for mount in list] { if place.starts_with("$project/") && !place[project.len()..place.len()].contains("/.git/") { return .Some(place.clone()) } }
+    if mount_of(project, list) == mount_of(purgatory, list) { .None } else { .Some(project.clone()) }
 }
 
 /// Where this folder is, and the folders in it.
@@ -269,12 +262,7 @@ priv fn is_id(name: str) -> bool { name.len() == ID_DIGITS && std.enc.is_lower_h
 
 /// Compares files, not text: one folder can be spelled in several ways on a case-insensitive volume.
 priv fn lies_in(path: str, folder: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let wanted = std.sys.Fs.lstat(folder)?.file_id()
-    let at = path.clone()
-    while std.sys.Fs.lstat(at)?.file_id() != wanted {
-        at = std.path.parent(at) ?? return false
-    }
-    true
+    path_in(path, folder)? is .Some(_)
 }
 
 /// The paths that git tracks in `project`, relative to it. None without a repository.
@@ -311,7 +299,7 @@ priv fn remove_secrets(box: Sandbox, secrets: Vec<str>) -> Vec<str> needs { std.
         let copy = "${box.project()}/$path"
         // The copy has the same folders. This makes sure that nothing outside of it goes.
         if !std.sys.Fs.exists(copy)? || std.sys.Fs.resolve(platform.folder_of(copy))? != platform.folder_of(copy) { continue }
-        if std.sys.Fs.lstat(copy)?.kind is .Dir { std.sys.Fs.remove_tree(copy)? } else { std.sys.Fs.remove(copy)? }
+        std.sys.Fs.remove_tree(copy)?
         removed.push(path)
     }
     removed
@@ -339,7 +327,6 @@ priv fn remove_env_files(box: Sandbox, elsewhere: bool) -> Vec<str> needs { std.
     let tracked = tracked_files(box.original)?
     let removed = [path.clone() for path in found if !tracked.contains(path)]
     for path in removed { std.sys.Fs.remove("${box.project()}/$path")? }
-    removed.sort()
     removed
 }
 

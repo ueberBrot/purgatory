@@ -66,9 +66,8 @@ pub fn shown_path(path: str) -> str {
 pub fn few_of(paths: Vec<str>, width: u64 = std.u64.MAX) -> str {
     let shown = [ui.tokens.fit_with(shown_path(path), width, .Middle, .Unicode) for path in paths.slice(0, std.num.min(paths.len(), 2))]
     if paths.len() == 1 { return shown[0].clone() }
-    let last = if paths.len() == 2 { shown[1].clone() } else { "${paths.len() - 2} more" }
-    let first = if paths.len() == 2 { shown[0].clone() } else { "${shown[0]}, ${shown[1]}" }
-    "$first and $last"
+    if paths.len() == 2 { return "${shown[0]} and ${shown[1]}" }
+    "${shown[0]}, ${shown[1]} and ${paths.len() - 2} more"
 }
 
 /// A path in a message: as it is, with letters such as ü. When something in it is hidden or could be mistaken, as git

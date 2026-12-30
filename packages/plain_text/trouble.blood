@@ -4,7 +4,6 @@ namespace plain_text
 @derive(Eq)
 pub struct Trouble { problem: str, fix: str }
 
-/// Both parts of it.
 pub fn trouble_of(problem: str, fix: str) -> Trouble { Trouble { problem: problem.clone(), fix: fix.clone() } }
 
 /// Both in one text, for a window or a tool.

@@ -40,7 +40,6 @@ const FETCH_PROGRAM: str = "git-upload-pack"
 const PUSH_PROGRAM: str = "git-receive-pack"
 
 /// A call of the user's ssh. All of it comes from the remotes of the project, and none of it from the sandbox.
-@derive(Eq)
 pub struct SshCall {
     remote: SshRemote
     pushes: bool

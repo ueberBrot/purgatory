@@ -310,7 +310,7 @@ test "a script of Purgatory can't use the user's terminal" {
     provide { Machine } {
         // The sixth word is the session, which has the number of its first process.
         let ask = std.sys.Command { args: ["-c", "echo $$$$; cut -d ' ' -f 6 /proc/$$$$/stat"], ..std.sys.command("/bin/sh") }
-        let said = std.text.from_utf8_lossy(output_of(ask, "")? ?? std.bytes.Bytes.new()).split("\n")
+        let said = std.text.from_utf8_lossy(output_of(ask)? ?? std.bytes.Bytes.new()).split("\n")
         assert said.len() == 3 && said[0] == said[1]
     }
 }

@@ -17,7 +17,7 @@ pub fn ProxyAddress.url(proxy: ProxyAddress) -> str {
 }
 
 pub fn new_proxy_key() -> str needs { std.sys.Random } fails { std.sys.IoError } {
-    try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { code } => fail std.sys.io_of(code, "getentropy") }
+    std.enc.hex_str(random_16()?)
 }
 
 /// Where connections come from: the clients of a listener, those that a server in the sandbox gets from outside, or the
@@ -82,8 +82,7 @@ pub fn serve_each(source: Source, serve: std.os.Fd -> ()) needs { std.os.Libc, s
             }
             match move clients.send(move client) {
                 .Ok(_) => {},
-                .Err(.Full { item: refused }) => std.sys.Net.close_quiet(move refused),
-                .Err(.Closed { item: refused }) => std.sys.Net.close_quiet(move refused),
+                .Err(.Full { item: refused } | .Closed { item: refused }) => std.sys.Net.close_quiet(move refused),
             }
         }
         std.sync.Channel.close(clients)

@@ -73,9 +73,7 @@ priv fn kill_run(leader: i32, run: str, mut others: Set<i32>) -> bool needs { Se
 const NO_LEADER: i32 = 2_000_000_000
 
 priv fn note_leftovers(box: Sandbox, leader: i32, run: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let file = std.sys.Fs.open(box.leftovers_file(), .Append)?
-    defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, "$leader $run\n")?
+    append_line(box.leftovers_file(), "$leader $run")?
 }
 
 /// Answers whether something that outlived its command still runs. On macOS, it first tries once more to end that.

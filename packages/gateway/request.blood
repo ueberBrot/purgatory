@@ -165,10 +165,9 @@ pub fn block_report(blocked: Vec<Refusal>) -> Vec<plain_text.Trouble> {
     report
 }
 
-/// What the log keeps of the hosts that a command didn't get to. An old log has nothing about `not_public`.
+/// What the log keeps of the hosts that a command didn't get to. An old log has no `refused`, only which of the hosts were not public.
 pub fn logged_refusal(host: str, not_public: Vec<str>) -> Refusal {
-    if full_host_name(host) != .Some(host.clone()) { return .NotAName(host.clone()) }
-    if not_public.contains(host) { .NotPublic(host.clone()) } else { .NotAllowed(host.clone()) }
+    Refused { host: host.clone(), reason: if not_public.contains(host) { .NotPublic } else { .NotAllowed } }.refusal()
 }
 
 /// The host that the command didn't get to.
@@ -255,12 +254,9 @@ priv fn read_head(client: std.os.Fd, mut waiter: Waiter) -> Received
     loop {
         if divided(bytes) is .Some(received) { break received }
         if bytes.len() >= LONGEST_HEAD { fail .Malformed }
-        let read = std.sys.Net.recv_upto(client, mut bytes, LONGEST_HEAD - bytes.len()) catch {
-            std.sys.IoError { kind, .. } if kind is .WouldBlock => {
-                if !waiter.wait(.Some(HEAD_SECONDS)) { fail .Malformed }
-                continue
-            }
-            _ => ?,
+        let .Some(read) = when_ready(try std.sys.Net.recv_upto(client, mut bytes, LONGEST_HEAD - bytes.len()))? else {
+            if !waiter.wait(.Some(HEAD_SECONDS)) { fail .Malformed }
+            continue
         }
         if read == 0 { fail .Malformed }
     }

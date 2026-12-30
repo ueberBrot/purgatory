@@ -85,10 +85,7 @@ priv fn Flow.step(mut flow: Flow, source: std.os.Fd, sink: std.os.Fd) -> bool
     if flow.ended { return false }
     flow.bytes.clear()
     flow.sent = 0
-    let read = std.sys.Net.recv_upto(source, mut flow.bytes, MOVED_AT_ONCE) catch {
-        std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
-        _ => ?,
-    }
+    let read = when_ready(try std.sys.Net.recv_upto(source, mut flow.bytes, MOVED_AT_ONCE))? ?? return false
     if read == 0 {
         flow.ended = true
         std.sys.Net.shutdown_write(sink)?
@@ -98,10 +95,7 @@ priv fn Flow.step(mut flow: Flow, source: std.os.Fd, sink: std.os.Fd) -> bool
 
 /// Whether the sink took something.
 pub fn Flow.send(mut flow: Flow, sink: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
-    let sent = std.sys.Net.send_from(sink, flow.bytes, flow.sent) catch {
-        std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
-        _ => ?,
-    }
+    let sent = when_ready(try std.sys.Net.send_from(sink, flow.bytes, flow.sent))? ?? return false
     flow.sent += sent
     sent > 0
 }

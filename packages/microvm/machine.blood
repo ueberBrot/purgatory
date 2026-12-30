@@ -15,8 +15,6 @@ pub struct Machine {
     pub own: str
     pub outward: Vec<Outward> = []
     pub served: Vec<Served> = []
-    pub cpus: u8 = 4
-    pub memory_mib: u32 = 4096
 }
 
 /// What `/` is in the machine.
@@ -215,9 +213,9 @@ priv fn start(machine: Machine) needs { Krun, Loader } fails { Broken } {
     }
 
     let builder = Krun.make(krun.at("krun_vmm_builder_new")?)
-    let _ = Krun.set_count(krun.at("krun_vmm_builder_vcpus")?, builder, machine.cpus, mut error)
+    let _ = Krun.set_count(krun.at("krun_vmm_builder_vcpus")?, builder, 4, mut error)
     krun.check("setting the processors", error)?
-    let _ = Krun.set_number(krun.at("krun_vmm_builder_ram_mib")?, builder, machine.memory_mib, mut error)
+    let _ = Krun.set_number(krun.at("krun_vmm_builder_ram_mib")?, builder, 4096, mut error)
     krun.check("setting the memory", error)?
     Krun.give(krun.at("krun_vmm_builder_payload")?, builder, payload)
     Krun.give(krun.at("krun_vmm_builder_devices")?, builder, devices)

@@ -113,8 +113,4 @@ priv fn Commit.key(commit: Commit) -> str { hash_text("commit ${commit.hash} ${c
 /// How long the hexadecimal text of a SHA-256 is.
 const KEY_LENGTH: u64 = 64
 
-priv fn hash_text(text: str) -> str {
-    let hash = std.crypto.Sha256.new()
-    hash.update(std.bytes.of_str(text))
-    std.enc.hex_str(hash.finish())
-}
+priv fn hash_text(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) }

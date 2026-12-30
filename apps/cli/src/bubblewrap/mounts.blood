@@ -59,16 +59,21 @@ priv fn ways_to(path: str, mounts: Vec<Mount>, with_parts: bool) -> Vec<str> {
             for way in others { if !ways.contains(way) { ways.push(way.clone()) } }
         }
     }
+    let .Some(near) = mount_of(path, mounts) else { return ways }
+    let place = path_of_parts(near.root, rest_below(near.point, path) ?? "")
+    for way in (Mount { system: near.system, root: place, point: "" }).ways(mounts, with_parts) { if !ways.contains(way) { ways.push(way.clone()) } }
+    ways
+}
+
+/// The mount that shows this path. None on macOS, where the list is empty.
+priv fn mount_of(path: str, mounts: Vec<Mount>) -> Option<Mount> {
     let own: Option<Mount> = .None
     for mount in mounts {
         let is_nearer = if own is .Some(known) { mount.point.len() >= known.point.len() } else { true }
         // Of those in the same place, only the last one can be seen.
         if is_nearer && rest_below(mount.point, path).is_some() { own = .Some(mount.clone()) }
     }
-    let .Some(near) = own else { return ways }
-    let place = path_of_parts(near.root, rest_below(near.point, path) ?? "")
-    for way in (Mount { system: near.system, root: place, point: "" }).ways(mounts, with_parts) { if !ways.contains(way) { ways.push(way.clone()) } }
-    ways
+    own
 }
 
 /// All paths that lead to the root of this mount.

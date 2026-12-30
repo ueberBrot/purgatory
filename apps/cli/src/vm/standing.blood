@@ -146,9 +146,7 @@ priv fn note_for_commands(box: Sandbox, attempt: gateway.Attempt, blocked: std.s
         .Refused(reason) => Seen { refused: .Some(reason.refused() ?? return) },
     }
     if (std.sys.Fs.lstat(box.refusals_file()) ?? return).len > LONGEST_REFUSALS { std.sys.write_text(box.refusals_file(), "") ?? () }
-    let .Ok(file) = try std.sys.Fs.open(box.refusals_file(), .Append) else { return }
-    defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, "${std.json.encode(seen)}\n") ?? ()
+    append_line(box.refusals_file(), std.json.encode(seen)) ?? ()
 }
 
 /// The machine takes its job within that time.

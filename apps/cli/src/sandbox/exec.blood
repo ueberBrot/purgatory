@@ -289,8 +289,7 @@ priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, lent: LentKey
 /// The folder that a command begins in, seen from the copy of the project.
 priv fn place_in(box: Sandbox, folder: str) -> str needs { std.sys.Fs } fails { Error } {
     let cwd = std.path.normalize(std.path.join(box.project(), folder))
-    let own: Vec<str> = [box.project(), box.home(), box.temp()]
-    if !(own.any() { known => cwd == known || cwd.starts_with("$known/") }) { fail .OutsideOfCopy(folder.clone()) }
+    if !platform.lies_at_any(cwd, [box.project(), box.home(), box.temp()]) { fail .OutsideOfCopy(folder.clone()) }
     if (try std.sys.Fs.list(cwd)).is_err() { fail .NoFolderInCopy(folder.clone()) }
     cwd
 }

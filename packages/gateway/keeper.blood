@@ -52,9 +52,8 @@ priv fn random_32() -> [u8; 32] needs { std.sys.Random } fails { std.sys.IoError
 }
 
 priv fn random_16() -> [u8; 16] needs { std.sys.Random } fails { std.sys.IoError } {
-    let bytes = random_32()?
     let taken: [u8; 16] = [0; 16]
-    for i in 0u64..16 { taken[i] = bytes[i] }
+    let _ = std.slice.copy_bytes(mut taken, random_32()?[0..16])
     taken
 }
 

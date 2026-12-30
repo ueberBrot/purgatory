@@ -253,9 +253,8 @@ priv fn key_for(part: Part) -> Option<str> needs { std.sys.Process } {
         .Unneeded => .None,
         .Fixed(key) => .Some(key.clone()),
         .From(address) => {
-            let asked = std.sys.Command { args: ["--proto", "=https,file", "--fail", "--silent", "--location", "--max-time", "30", address.clone()], ..std.sys.command("curl") }
-            let said = (try std.sys.Process.run_status(asked)).ok()?
-            .Some((std.json.decode<Given>(said.stdout) ?? return .None).token.clone())
+            let said = (try asked(address, [])).ok()? ?? return .None
+            .Some((std.json.decode<Given>(said) ?? return .None).token.clone())
         }
     }
 }
@@ -314,12 +313,11 @@ priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
     let inside: Vec<str> = match part.unpacking { .Whole | .Tree(_) => [], .Files(files) => [name.clone() for (name, _) in files], .Piece { file: name, .. } => [name.clone()], .Kept(name) => return std.sys.Fs.rename(file, "$new/$name")? }
     let into = if part.unpacking is .Whole { "$new/$ROOT_FOLDER" } else { new.clone() }
     std.sys.Fs.make_dir_all(into)?
-    let longest = if inside.is_empty() { "" } else { "$new/${inside[0]}" }
     let args: Vec<str> = ["-x", "-f", file.clone(), "-C", into]
     if part.unpacking is .Tree { steps } { args.append_move(["--strip-components", "$steps"]) }
     args.append_cloned(inside)
     let ran = run_until(std.sys.Command { args, ..std.sys.command("/usr/bin/tar") }, {
-        => goes_on(Progress { part: part.kind, stage: .Unpacking, done: length_of(longest), of: part.unpacked_length })
+        => goes_on(Progress { part: part.kind, stage: .Unpacking, done: if inside.is_empty() { 0 } else { length_of("$new/${inside[0]}") }, of: part.unpacked_length })
     })?
     if ran is .Some(reason) { fail .NotUnpacked { part: part.name.clone(), reason } }
     match part.unpacking {
@@ -348,6 +346,6 @@ priv fn free_room(folder: str) -> Option<u64> needs { std.sys.Process } {
     // The names of volumes can have spaces, but these numbers come before the one with a percent sign.
     let line: str = said.stdout.lines().get_cloned(1)?
     let words: Vec<str> = [word.clone() for word in line.split(" ") if !word.is_empty()]
-    for at in 1..words.len() { if words[at].ends_with("%") { return .Some((try std.num.parse_u64(words[at - 1])).ok()? * 1024) } }
+    for at in 1..words.len() { if words[at].ends_with("%") { return .Some(number_in(words[at - 1])? * 1024) } }
     .None
 }

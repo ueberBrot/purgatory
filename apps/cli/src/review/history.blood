@@ -23,13 +23,6 @@ pub struct Commit {
 
 pub fn History.is_empty(history: History) -> bool { history.commits.is_empty() && !history.is_unknown }
 
-/// How many commits have changes that an accept brings.
-pub fn History.count_taken(history: History) -> u64 {
-    let count: u64 = 0
-    for commit in history.commits { if commit.place.is_empty() { count += 1 } }
-    count
-}
-
 /// The commits whose changes an accept brings.
 pub fn History.taken(history: History) -> Vec<Commit> { [commit.clone() for commit in history.commits if commit.place.is_empty()] }
 
@@ -207,7 +200,7 @@ const NEW_COMMITS: str = """
     known=$$(cat)
     list() {
       place=$$1; shift
-      printf '%s\\n' "$$known" | git --no-pager -c log.showSignature=false -c log.showRoot=true log --no-color --max-count=20001 --ignore-missing -c --no-renames \\
+      printf '%s\\n' "$$known" | git --no-pager -c log.showRoot=true log --no-color --max-count=20001 --ignore-missing -c --no-renames \\
         --name-only -z --format="%x00/%H%x09$$place%x09%s" --stdin "$$@"
     }
     list '' HEAD || exit

@@ -1,7 +1,6 @@
 Package {
     name: "microvm"
     caps: [.Fs, .Clock, .Process]
-    test_caps: [.Env]
     ffi: Ffi { symbols: ["dlopen", "dlsym", "getppid", "pipe", "shutdown", "@indirect"] }
     deps: [
         Dep { name: "platform", caps: [.Fs], allow_ffi: true }

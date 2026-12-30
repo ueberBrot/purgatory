@@ -52,8 +52,10 @@ priv fn output_in_sandbox(call: ScriptCall, input: str, longest_ns: u64 = LONGES
 }
 
 /// What a program prints. None when it fails, prints too much or takes too long.
-priv fn output_of(command: std.sys.Command, input: str) -> Option<std.bytes.Bytes> needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
-    let printed = printed_within(command, input, LONGEST_SCRIPT_NS, LONGEST_ANSWER)?
+priv fn output_of(command: std.sys.Command, input: str = "", longest_ns: u64 = LONGEST_SCRIPT_NS, most: u64 = LONGEST_ANSWER) -> Option<std.bytes.Bytes>
+    needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError }
+{
+    let printed = printed_within(command, input, longest_ns, most)?
     if printed.is_whole { .Some(printed.text) } else { .None }
 }
 
