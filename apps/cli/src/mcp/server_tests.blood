@@ -2,9 +2,10 @@ namespace purgatory
 
 /// What the server answers at once, or nothing.
 priv fn answer_to(message: str, options: ServerOptions = ServerOptions {}) -> str {
-    match understand(message, options, tools_for(options)) {
-        .Answer(response) => jsonrpc.encode_response(response) ?? "",
-        .Initialize { response, .. } => jsonrpc.encode_response(response) ?? "",
+    let asked = understand(message, options, tools_for(options))
+    if asked.is_empty() { return "" }
+    match asked[0] {
+        .Answer(response) | .Initialize { response, .. } => jsonrpc.encode_response(response) ?? "",
         _ => "",
     }
 }
@@ -24,7 +25,7 @@ test "a client learns which revisions the server speaks" {
 
 test "a message that asks for nothing known gets an error, and a notification gets no answer" {
     assert answer_to("not json").contains("-32700")
-    assert answer_to("[${request_text("ping", "{}")}]").contains("-32600")
+    assert answer_to("[]").contains("-32600")
     assert answer_to(request_text("accept", "{}")).contains("-32601")
     assert answer_to(request_text("tools/call", "{\"name\":\"publish\"}")).contains("-32602")
     // The model has to read what is wrong with its arguments.
@@ -313,8 +314,8 @@ test "only older revisions expect a null id when the request is unreadable" {
         let tools = tools_for(ServerOptions {})
         for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
             let init = request_text("initialize", "{\"protocolVersion\":\"$version\"}")
-            let .Initialize { null_id, .. } = understand(init, ServerOptions {}, tools) else { assert false; return }
-            send(output, refused(jsonrpc.Id.null(), jsonrpc.RpcError.parse_error()), null_id)
+            let .Initialize { version: agreed, .. } = understand(init, ServerOptions {}, tools)[0] else { assert false; return }
+            send(output, refused(jsonrpc.Id.null(), jsonrpc.RpcError.parse_error()), expects_null_id(agreed))
         }
         let wire = std.sys.Stdio.Capture.stdout_text()?
         let lines = wire.lines()
@@ -322,6 +323,21 @@ test "only older revisions expect a null id when the request is unreadable" {
         assert lines[0].contains("\"id\":null") && lines[1].contains("\"id\":null")
         assert !lines[2].contains("\"id\"") && lines[2].contains("-32700")
     }
+}
+
+test "a batch is taken apart only in the revision that has them, and initialize must come alone" {
+    let options = ServerOptions {}
+    let tools = tools_for(options)
+    let ping = request_text("ping", "{}")
+    for version in ["", "2025-11-25", "2025-06-18"] {
+        let asked = understand("[$ping]", options, tools, true, version)
+        assert asked.len() == 1 && asked[0] is .Answer(refusal) && refusal.outcome is .Error(error) && error.code == -32600 && error.message.contains("2025-03-26")
+    }
+    let quiet = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    let parts = understand("[$ping,$quiet,1,${request_text("resources/list", "{}")},${request_text("initialize", "{}").replace("\"id\":1", "\"id\":7")}]", options, tools, true, "2025-03-26")
+    assert parts.len() == 5 && parts[0] is .Answer(pong) && pong.outcome is .Result && parts[1] is .Ready && parts[3] is .Call
+    assert parts[2] is .Answer(wrong) && wrong.id.is_null() && wrong.outcome is .Error
+    assert parts[4] is .Answer(refusal) && refusal.id == jsonrpc.Id.int(7) && refusal.outcome is .Error(error) && error.code == -32600
 }
 
 test "a disconnected client or full output stops both notifications and replies" {

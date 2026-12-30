@@ -3,7 +3,9 @@ namespace purgatory
 /// The revision in which every request stands alone and says which one it speaks.
 const MCP_VERSION: str = "2026-07-28"
 /// Older revisions, which begin with `initialize`. Tools look the same in all of them.
-const OLDER_MCP_VERSIONS: [str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"]
+const OLDER_MCP_VERSIONS: [str; 3] = ["2025-11-25", "2025-06-18", BATCH_VERSION]
+/// The only revision in which a client can send several messages as one list.
+const BATCH_VERSION: str = "2025-03-26"
 
 const READ_AT_ONCE: u64 = 65_536
 /// How long a signal to the server can go unnoticed.
@@ -173,7 +175,7 @@ priv struct Call {
 priv enum Asked {
     Nothing
     Answer { response: jsonrpc.Response }
-    Initialize { response: jsonrpc.Response, null_id: bool }
+    Initialize { response: jsonrpc.Response, version: str }
     Call { wanted: Call }
     Cancel { id: jsonrpc.Id }
     Ready
@@ -210,7 +212,7 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
     let available = !original.is_empty()
     let last_check: u64 = 0
     let legacy_level: Option<mcp.LogLevel> = .None
-    let null_id = false
+    let agreed = ""
     let making = std.sync.Mutex.new<()>(())
     defer { let _ = std.sync.Mutex.into_inner(move making) }
     let requests = std.sync.Channel.new<Inspection>(1)
@@ -253,73 +255,76 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
                     .NeedMore => break,
                     .TooLong(used) => {
                         at += used
-                        send(output, refused(jsonrpc.Id.null(), jsonrpc.RpcError.invalid_request_msg("Message too long.")), null_id)
+                        send(output, refused(jsonrpc.Id.null(), jsonrpc.RpcError.invalid_request_msg("Message too long.")), expects_null_id(agreed))
                         continue
                     }
                     .Line(used) => at += used,
                 }
                 let line = received.to_str() ?? "?"
                 received.clear()
-                match understand(line, options, tools, available) {
-                    .Nothing => {}
-                    .Answer(response) => send(output, response, null_id),
-                    .Initialize { response, null_id: use_null } => {
-                        null_id = use_null
-                        send(output, response)
-                    }
-                    .Ready => {
-                        subs.legacy.tools_list_changed = .Some(true)
-                        if (try start_monitor(mut monitor, mut poller, mut subs, state, options)).is_ok() {
-                            subs.legacy.resources_list_changed = .Some(true)
+                for asked in understand(line, options, tools, available, agreed) {
+                    match asked {
+                        .Nothing => {}
+                        .Answer(response) => send(output, response, expects_null_id(agreed)),
+                        .Initialize { response, version } => {
+                            agreed = version.clone()
+                            send(output, response)
                         }
-                    }
-                    .Subscribe(request) => {
-                        let id = request.id
-                        if busy(subs, id) || state.with({ now => now.running.contains(id) }) {
-                            send(output, refused(id, jsonrpc.RpcError.invalid_request_msg("Request id already in use.")))
-                            continue
-                        }
-                        if (try start_monitor(mut monitor, mut poller, mut subs, state, options)).is_err() {
-                            send(output, refused(id, jsonrpc.RpcError.internal_error("Could not observe sandbox activity.")))
-                            continue
-                        }
-                        subscribe(request, mut subs, mut monitor, output) catch { wrong => send(output, refused(id, wrong)) }
-                    }
-                    .Level { id, level } => {
-                        legacy_level = .Some(level)
-                        send(output, jsonrpc.Response.ok(id, NoSettings {}))
-                    }
-                    .Cancel(id) => {
-                        if busy(subs, id) {
-                            cancel_stream(mut subs, id)
-                            refresh_monitor(mut monitor, mut subs)
-                        } else {
-                            state.with { mut now =>
-                                if now.running.contains(id) && !now.cancelled.contains(id) { now.cancelled.push(id.clone()) }
+                        .Ready => {
+                            subs.legacy.tools_list_changed = .Some(true)
+                            if (try start_monitor(mut monitor, mut poller, mut subs, state, options)).is_ok() {
+                                subs.legacy.resources_list_changed = .Some(true)
                             }
                         }
-                    }
-                    .Call(wanted) => {
-                        if !wanted.modern { wanted.level = legacy_level }
-                        let running = if busy(subs, wanted.id) { 0u64 } else { state.with { mut now =>
-                            if now.running.contains(wanted.id) { return 0u64 }
-                            if now.running.len() >= MOST_CALLS { return MOST_CALLS + 1 }
-                            now.running.push(wanted.id.clone())
-                            now.running.len()
-                        } }
-                        if running == 0 || running > MOST_CALLS {
-                            let why = if running == 0 { "Request id already in use." } else { "$MOST_CALLS calls are running. Wait until one ends." }
-                            if running > MOST_CALLS && wanted.work is .Tool {
-                                send(output, jsonrpc.Response.ok(wanted.id, failure(why)))
-                            } else { send(output, refused(wanted.id, jsonrpc.RpcError.invalid_request_msg(why))) }
-                            continue
+                        .Subscribe(request) => {
+                            let id = request.id
+                            if busy(subs, id) || state.with({ now => now.running.contains(id) }) {
+                                send(output, refused(id, jsonrpc.RpcError.invalid_request_msg("Request id already in use.")))
+                                continue
+                            }
+                            if (try start_monitor(mut monitor, mut poller, mut subs, state, options)).is_err() {
+                                send(output, refused(id, jsonrpc.RpcError.internal_error("Could not observe sandbox activity.")))
+                                continue
+                            }
+                            subscribe(request, mut subs, mut monitor, output) catch { wrong => send(output, refused(id, wrong)) }
                         }
-                        let _ = waiting.try_send(wanted)
-                        // Keep at most the peak number of workers, even across a long session.
-                        if calls.len() < running {
-                            calls.push_linear(fork {
-                                while (try waiting.recv()).ok() is .Some(call) { answer_call(call, options, state, making, output) }
-                            })
+                        .Level { id, level } => {
+                            legacy_level = .Some(level)
+                            send(output, jsonrpc.Response.ok(id.clone(), NoSettings {}))
+                        }
+                        .Cancel(id) => {
+                            if busy(subs, id) {
+                                cancel_stream(mut subs, id)
+                                refresh_monitor(mut monitor, mut subs)
+                            } else {
+                                state.with { mut now =>
+                                    if now.running.contains(id) && !now.cancelled.contains(id) { now.cancelled.push(id.clone()) }
+                                }
+                            }
+                        }
+                        .Call(call) => {
+                            let wanted = call.clone()
+                            if !wanted.modern { wanted.level = legacy_level }
+                            let running = if busy(subs, wanted.id) { 0u64 } else { state.with { mut now =>
+                                if now.running.contains(wanted.id) { return 0u64 }
+                                if now.running.len() >= MOST_CALLS { return MOST_CALLS + 1 }
+                                now.running.push(wanted.id.clone())
+                                now.running.len()
+                            } }
+                            if running == 0 || running > MOST_CALLS {
+                                let why = if running == 0 { "Request id already in use." } else { "$MOST_CALLS calls are running. Wait until one ends." }
+                                if running > MOST_CALLS && wanted.work is .Tool {
+                                    send(output, jsonrpc.Response.ok(wanted.id, failure(why)))
+                                } else { send(output, refused(wanted.id, jsonrpc.RpcError.invalid_request_msg(why))) }
+                                continue
+                            }
+                            let _ = waiting.try_send(wanted)
+                            // Keep at most the peak number of workers, even across a long session.
+                            if calls.len() < running {
+                                calls.push_linear(fork {
+                                    while (try waiting.recv()).ok() is .Some(call) { answer_call(call, options, state, making, output) }
+                                })
+                            }
                         }
                     }
                 }
@@ -348,22 +353,40 @@ priv fn is_told_to_stop(signals: std.sys.SignalWatcher) -> bool needs { std.sys.
     signal.is_some()
 }
 
-priv fn understand(line: str, options: ServerOptions, tools: Catalog, available: bool = true) -> Asked {
-    if line.trim().is_empty() { return .Nothing }
-    let incoming = jsonrpc.parse_incoming(line) catch { jsonrpc.Error { .. } => return .Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.parse_error())) }
+/// What a line asks for: one thing, or everything in a batch. `agreed` is the revision that `initialize` settled on.
+/// Each request of a batch gets its own answer as soon as it is done, so a quick one doesn't wait for a slow one.
+priv fn understand(line: str, options: ServerOptions, tools: Catalog, available: bool = true, agreed: str = "") -> Vec<Asked> {
+    if line.trim().is_empty() { return [] }
+    let incoming = jsonrpc.parse_incoming(line) catch {
+        jsonrpc.Error { kind: .BatchEmpty | .BatchTooLarge, message, .. } => return [.Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.invalid_request_msg(message)))],
+        jsonrpc.Error { .. } => return [.Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.parse_error()))],
+    }
     match incoming {
-        .Single(.Request(request)) => asked_by(request, options, tools, available) catch { wrong => .Answer(refused(request.id, wrong)) },
-        .Single(.Notification(note)) => {
+        .Single(item) => [asked_in(item, options, tools, available)],
+        .Batch(items) if agreed == BATCH_VERSION => [
+            if item is .Request(request) && request.method == "initialize" {
+                .Answer(refused(request.id, jsonrpc.RpcError.invalid_request_msg("initialize can't be part of a batch.")))
+            } else { asked_in(item, options, tools, available) } for item in items
+        ],
+        .Batch(_) => [.Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.invalid_request_msg("Only revision $BATCH_VERSION has batches. Send each message by itself.")))],
+    }
+}
+
+priv fn asked_in(item: jsonrpc.IncomingItem, options: ServerOptions, tools: Catalog, available: bool) -> Asked {
+    match item {
+        .Request(request) => asked_by(request, options, tools, available) catch { wrong => .Answer(refused(request.id, wrong)) },
+        .Notification(note) => {
             if note.method == "notifications/initialized" { return .Ready }
             if note.method != "notifications/cancelled" { return .Nothing }
             let cancelled: CancelledParams = note.decode_params() catch { jsonrpc.RpcError { .. } => return .Nothing }
             .Cancel(cancelled.request)
         }
-        .Single(.Invalid { id, error }) => .Answer(refused(id, error)),
-        // The protocol has no batches.
-        .Batch(_) => .Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.invalid_request())),
+        .Invalid { id, error } => .Answer(refused(id, error)),
     }
 }
+
+/// Since 2025-11-25 the answer to an unreadable request has no id. Older clients expect JSON-RPC's null.
+priv fn expects_null_id(agreed: str) -> bool { agreed == "2025-06-18" || agreed == BATCH_VERSION }
 
 priv fn asked_by(request: jsonrpc.Request, options: ServerOptions, tools: Catalog, available: bool) -> Asked fails { jsonrpc.RpcError } {
     let params: RequestParams = if request.params.is_some() { request.decode_params()? } else { RequestParams { meta: .None, older_version: .None } }
@@ -381,8 +404,7 @@ priv fn asked_by(request: jsonrpc.Request, options: ServerOptions, tools: Catalo
             let wanted = params.older_version ?? ""
             let known = [version.clone() for version in OLDER_MCP_VERSIONS if version == wanted]
             let protocol_version = known.pop() ?? OLDER_MCP_VERSIONS[0].clone()
-            let use_null = protocol_version == "2025-06-18" || protocol_version == "2025-03-26"
-            .Initialize { response: jsonrpc.Response.ok(id, Initialized { protocol_version, instructions: instructions_for(options) }), null_id: use_null }
+            .Initialize { version: protocol_version.clone(), response: jsonrpc.Response.ok(id, Initialized { protocol_version, instructions: instructions_for(options) }) }
         }
         "logging/setLevel" if !modern => {
             let setting: SetLevel = request.decode_params()?
@@ -483,7 +505,6 @@ priv fn notify<T: std.Json>(output: std.sync.Mutex<bool>, method: str, params: T
 
 priv fn send(output: std.sync.Mutex<bool>, response: jsonrpc.Response, null_id: bool = false) needs { std.sys.Stdio } {
     let bytes = std.bytes.Bytes.new()
-    // Since 2025-11-25 an unreadable request has no id field. Older clients expect JSON-RPC's null.
     if !null_id && response.id.is_null() && response.outcome is .Error(error) {
         bytes.push_str("{\"jsonrpc\":\"2.0\",\"error\":")
         jsonrpc.encode_rpc_error_object_into(error, mut bytes)
