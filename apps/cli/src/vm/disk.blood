@@ -95,6 +95,8 @@ priv fn make_first_disk(home: str, signals: std.sys.SignalWatcher, mut shown: Sh
         defer std.sys.Fs.close_quiet(move disk)
         std.sys.Fs.truncate(disk, DISK_LENGTH)?
         fill_disk(home, making, signals, mut shown)?
+        // Whatever has its name later is whole, even after a power cut.
+        std.sys.Fs.sync(disk, .Stable)?
         std.sys.Fs.rename("$making/disk.raw", first_disk(purgatory_folder(home)?))?
     }
     for part in parts { if part.is_there(folder) { std.sys.Fs.remove_tree(part.place(folder))? } }

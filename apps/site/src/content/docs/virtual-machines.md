@@ -23,7 +23,7 @@ Purgatory first lists each part with its source, size, and license. It downloads
 | Node.js | From nodejs.org |
 | Debian packages | git, Python, a C compiler, and other tools |
 
-The preferred source for libkrun is Homebrew. If you have Homebrew, Purgatory runs `brew install libkrun` for you, and Homebrew keeps it up to date. If you do not have Homebrew, or if you add `--without-homebrew`, Purgatory downloads the same file itself. It compares the checksum of each file that it downloads itself.
+The preferred source for libkrun is Homebrew. If you have Homebrew without libkrun, Purgatory runs `brew install libkrun` for you, and Homebrew keeps it up to date. If you do not have Homebrew, if it has another version of libkrun, or if you add `--without-homebrew`, Purgatory downloads the same file itself. It compares the checksum of each file that it downloads itself.
 
 If the setup stops before the end, start it again. It continues where it stopped.
 

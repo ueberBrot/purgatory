@@ -128,10 +128,10 @@ test "a plan uses what is there, prefers Homebrew, and stands for exactly what i
         assert plan_of(parts, vm, brew, true, "$vm/disk.raw") == bare
         assert with_brew.digest() != bare.digest() && bare.digest() == plan_of(parts, vm, brew, true, "$vm/disk.raw").digest()
 
-        // Version 1 has other names, so it doesn't count.
+        // Another version has other names, so it doesn't count, and Homebrew has no better one.
         std.sys.Fs.make_dir_all("$brew/opt/libkrun/lib")?
         std.sys.write_text("$brew/opt/libkrun/lib/libkrun.1.dylib", "")?
-        assert plan_of(parts, vm, brew, false, "$vm/disk.raw") == with_brew
+        assert plan_of(parts, vm, brew, false, "$vm/disk.raw") == bare
         for name in ["libkrun.2.dylib", "libkrun_init.0.dylib"] { std.sys.write_text("$brew/opt/libkrun/lib/$name", "")? }
         for part in parts { if part.kind != .Library { std.sys.Fs.make_dir_all(part.place(vm))? } }
         let nearly = plan_of(parts, vm, brew, false, "$vm/disk.raw")

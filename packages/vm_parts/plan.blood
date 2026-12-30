@@ -29,13 +29,13 @@ pub const PACKAGES_BYTES: u64 = 110_000_000
 pub const DISK_BYTES: u64 = 900_000_000
 
 /// Looks for what is there. `homebrew` is where Homebrew would be, and `folder` where Purgatory puts what it downloads. With
-/// `alone`, Purgatory asks Homebrew for nothing, but still uses what that has installed. `disk` is where the disk for new machines
-/// belongs.
+/// `alone`, Purgatory asks Homebrew for nothing, but still uses what that has installed. Another version that Homebrew has
+/// already stays as it is, because other programs may need it. `disk` is where the disk for new machines belongs.
 pub fn plan_of(parts: Vec<Part>, folder: str, homebrew: str, alone: bool, disk: str) -> Plan needs { std.sys.Fs } {
     let has_disk = platform.is_there(disk)
     let library: LibraryWay = if homebrew_library(homebrew) is .Some(found) { .There { folder: found } }
         else if parts.find({ part => part.kind == .Library && part.is_there(folder) }) is .Some(own) { .There { folder: own.place(folder) } }
-        else if !alone && platform.is_there("$homebrew/bin/brew") { .Homebrew { command: ["$homebrew/bin/brew", "install", "libkrun"] } }
+        else if !alone && platform.is_there("$homebrew/bin/brew") && !platform.is_there("$homebrew/opt/libkrun") { .Homebrew { command: ["$homebrew/bin/brew", "install", "libkrun"] } }
         else { .Download }
     let downloads = [part.clone() for part in parts if if part.kind == .Library { library is .Download } else { !part.is_there(folder) && !(has_disk && part.is_for_disk()) }]
     Plan { library, downloads, makes_disk: !has_disk }
