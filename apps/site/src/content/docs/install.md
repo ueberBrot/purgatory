@@ -53,7 +53,7 @@ The package also has a [TypeScript interface](../programs/#typescript).
 
 ## Build from source
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.26. On Linux, you also need `clang` and `lld`.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.27. On Linux, you also need `clang` and `lld`.
 
 1. Clone the repository:
 
@@ -62,11 +62,11 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.26. On Linux, you also 
    cd purgatory
    ```
 
-2. If you do not have Blood 0.0.26, install it and add it to your `PATH`:
+2. If you do not have Blood 0.0.27, install it and add it to your `PATH`:
 
    ```sh
-   .github/install-blood.sh ~/.local/share/blood-0.0.26
-   export PATH="$HOME/.local/share/blood-0.0.26:$PATH"
+   .github/install-blood.sh ~/.local/share/blood-0.0.27
+   export PATH="$HOME/.local/share/blood-0.0.27:$PATH"
    ```
 
 3. Build Purgatory:
