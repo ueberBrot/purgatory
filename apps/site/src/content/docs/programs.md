@@ -232,7 +232,7 @@ for await (const { host, reason } of sandbox.events({ only: ["blocked"] })) {
 }
 ```
 
-The `reason` is a fixed word, such as `not_allowed` or `not_public`. When a command ends, the `ended` event has the list `refused`. It holds the blocked hosts and the allowed hosts that did not answer, at most 20 of each, with the reason.
+The `reason` is a fixed word, such as `not_allowed` or `not_public`. When a command ends, the `ended` event has the list `refused`. It holds everything that Purgatory blocked, with the reason, and the allowed hosts that did not answer. It also has what the list `blocked` leaves out, such as plain HTTP. It names at most 20 of each kind. If there are none, the list is missing.
 
 The loop runs until the sandbox is gone. To stop earlier, leave the loop or pass a `signal`. `followEvents` streams the events of all sandboxes, and `listSandboxes` returns all of them. For a sandbox with a virtual machine, `machine` is `on` or `off`.
 

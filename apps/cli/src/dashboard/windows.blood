@@ -193,7 +193,7 @@ priv fn draw_wish(mut v: tui.View<Message>, dashboard: Dashboard, wish: Wish, co
         .Branch { box, review } => {
             draw_frame(mut v, dashboard, colors, if is_busy { "Making the branch…" } else { "Accept into a branch?" }, colors.accent) { v =>
                 let parts: Vec<str> = []
-                let commits = review.history.taken().len()
+                let commits = review.history.commits.count() { commit => commit.place.is_empty() }
                 if commits > 0 { parts.push(plain_text.counted(commits, "commit")) }
                 if !review.changes.is_empty() { parts.push(tally(review)) }
                 draw_lines(mut v, dashboard, "${std.text.join(parts, " with ")} will go into a branch of", colors)

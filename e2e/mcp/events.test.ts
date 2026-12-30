@@ -187,7 +187,7 @@ const observe = async (world: World, ...options: string[]) => {
   };
 };
 
-test("a message over 16 MiB is refused without losing the next request", async ({
+test("a message of up to 16 MiB arrives, and a longer one is refused without losing the next request", async ({
   world,
 }) => {
   const { messages, received, request, response } = await observe(world);
@@ -201,6 +201,10 @@ test("a message over 16 MiB is refused without losing the next request", async (
   expect(messages[0]).toMatchObject({
     error: { code: -32_600, message: "Message too long." },
   });
+
+  await request(3, "tools/list", { padding: "x".repeat(15 * 1024 * 1024) });
+
+  await expect(response(3)).resolves.toHaveProperty("result.tools");
 });
 
 test("push and poll share history, even for external decisions with logging off", async ({
