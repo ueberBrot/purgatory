@@ -29,7 +29,13 @@ import type {
   Commands,
   SandboxOptions,
 } from "./commands.ts";
-import { discardPlace, findPlace, isOutside, makePlace } from "./folders.ts";
+import {
+  discardPlace,
+  findPlace,
+  isOutside,
+  makePlace,
+  powerOf,
+} from "./folders.ts";
 import type { SandboxPlace } from "./folders.ts";
 import { turnOff, turnOn } from "./power.ts";
 import { startRelay } from "./tanstack-ai/relay.ts";
@@ -47,7 +53,8 @@ type Complete = (
 
 interface Opened {
   commands: Commands;
-  takeTurn: ReturnType<typeof takeTurns>;
+  forCommands: ReturnType<typeof takeTurns>;
+  forFiles: ReturnType<typeof takeTurns>;
   watchers: Set<() => void>;
 }
 
@@ -66,7 +73,12 @@ const relayFor = async (id: string) => {
   const relay = relays.get(id) ?? startRelay();
   relays.set(id, relay);
 
-  return await relay;
+  try {
+    return await relay;
+  } catch (error) {
+    relays.delete(id);
+    throw error;
+  }
 };
 
 const endRelay = async (id: string) => {
@@ -122,35 +134,60 @@ const unlessAborted = async <Result>(
 };
 
 // WARNING: A machine takes up to 32 commands at once and refuses more. The rest is for processes, such as the agent.
-const MOST_IN_MACHINE = 16;
+const MOST_COMMANDS = 12;
+const MOST_FILE_WORK = 8;
 
 const takeTurns = (most: number) => {
-  const waiting: (() => void)[] = [];
+  const waiting = new Set<() => void>();
   let busy = 0;
 
-  return async <Result>(work: () => Promise<Result>) => {
-    if (busy >= most) {
-      const { promise, resolve } = Promise.withResolvers<null>();
+  const passOn = () => {
+    const [first] = waiting;
 
-      waiting.push(() => {
-        resolve(null);
-      });
-
-      await promise;
+    if (first) {
+      waiting.delete(first);
+      first();
     } else {
+      busy -= 1;
+    }
+  };
+
+  const waitForTurn = async (signal: AbortSignal | undefined) => {
+    const { promise, resolve } = Promise.withResolvers<null>();
+
+    const begin = () => {
+      resolve(null);
+    };
+
+    waiting.add(begin);
+
+    try {
+      await unlessAborted(promise, signal);
+    } catch (error) {
+      if (!waiting.delete(begin)) {
+        passOn();
+      }
+
+      throw error;
+    }
+  };
+
+  return async <Result>(
+    signal: AbortSignal | undefined,
+    work: () => Promise<Result>
+  ) => {
+    signal?.throwIfAborted();
+
+    if (busy < most) {
       busy += 1;
+    } else {
+      await waitForTurn(signal);
     }
 
     try {
       return await work();
     } finally {
-      const handOver = waiting.shift();
-
-      if (handOver) {
-        handOver();
-      } else {
-        busy -= 1;
-      }
+      passOn();
     }
   };
 };
@@ -381,7 +418,7 @@ export const purgatorySandbox = (options: SandboxOptions) => {
     writableStdin: true,
   };
 
-  const destroy = async (id: string) => {
+  const forget = async (id: string) => {
     const known = opened.get(id);
     opened.delete(id);
 
@@ -390,13 +427,14 @@ export const purgatorySandbox = (options: SandboxOptions) => {
     }
 
     await known?.commands.stop();
+    await endRelay(id);
+  };
 
-    if (options.vm === true) {
-      await endRelay(id);
+  const destroy = async (id: string) => {
+    await forget(id);
 
-      if ((await findPlace(options, id)) !== undefined) {
-        await turnOff(options, id);
-      }
+    if ((await powerOf(options, id)) !== undefined) {
+      await turnOff(options, id);
     }
 
     await discardPlace(options, id);
@@ -420,18 +458,33 @@ export const purgatorySandbox = (options: SandboxOptions) => {
     };
 
     if (options.vm === true) {
+      const isNew = !relays.has(id);
       const relay = await relayFor(id);
-      await turnOn(options, id, { allow: [`localhost:${relay.port}`] });
+
+      try {
+        await turnOn(options, id, { allow: [`localhost:${relay.port}`] });
+      } catch (error) {
+        if (isNew) {
+          await endRelay(id);
+        }
+
+        throw error;
+      }
+
       bridges = relay;
     }
 
-    const { commands, takeTurn, watchers } = opened.get(id) ?? {
+    const inMachine = options.vm === true;
+
+    const known: Opened = opened.get(id) ?? {
       commands: commandsIn(options, id),
-      takeTurn: takeTurns(options.vm === true ? MOST_IN_MACHINE : Infinity),
+      forCommands: takeTurns(inMachine ? MOST_COMMANDS : Infinity),
+      forFiles: takeTurns(inMachine ? MOST_FILE_WORK : Infinity),
       watchers: new Set(),
     };
 
-    opened.set(id, { commands, takeTurn, watchers });
+    opened.set(id, known);
+    const { commands, forCommands, forFiles, watchers } = known;
 
     const locate = (at: string) => {
       const inside = path.posix.relative(DEFAULT_WORKSPACE_ROOT, at);
@@ -449,8 +502,20 @@ export const purgatorySandbox = (options: SandboxOptions) => {
         env: { ...Object.fromEntries(variables), ...env },
       });
 
-    const complete: Complete = async (command, only, input) =>
-      await takeTurn(async () => await finish(run(command, only), input));
+    const completeIn = async (
+      takeTurn: typeof forCommands,
+      ...[command, only, input]: Parameters<Complete>
+    ) =>
+      await takeTurn(
+        only?.signal,
+        async () => await finish(run(command, only), input)
+      );
+
+    const complete: Complete = async (...asked) =>
+      await completeIn(forCommands, ...asked);
+
+    const completeFileWork: Complete = async (...asked) =>
+      await completeIn(forFiles, ...asked);
 
     const exec: SandboxProcess["exec"] = async (command, only) => {
       const ran = await complete(command, only);
@@ -532,7 +597,7 @@ export const purgatorySandbox = (options: SandboxOptions) => {
           await Promise.resolve();
         },
       },
-      fs: filesOf(complete, locate, watchers),
+      fs: filesOf(completeFileWork, locate, watchers),
       git: createExecBackedGit(process, project),
       ports: {
         connect: async (port) => {
@@ -592,7 +657,13 @@ export const purgatorySandbox = (options: SandboxOptions) => {
       signal?.throwIfAborted();
       const sandbox = await findPlace(options, id);
 
-      return sandbox === undefined ? null : await open(sandbox);
+      if (sandbox === undefined) {
+        await forget(id);
+
+        return null;
+      }
+
+      return await open(sandbox);
     },
   };
 

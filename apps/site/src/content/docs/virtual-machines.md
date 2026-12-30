@@ -48,7 +48,7 @@ purgatory run --vm --allow deb.debian.org sh -c 'sudo apt-get update && sudo apt
 
 The package stays in this sandbox. It is gone when you accept or discard the sandbox.
 
-`--allow`, `--key`, `--listen`, and `--env` work as they do [without a machine](../network/).
+`--allow`, `--key`, `--listen`, and `--env` work as they do [without a machine](../network/). One port of your Mac leads to one machine. If two machines get the same port with `--listen`, you reach the server that started first.
 
 ## Keep the machine on
 

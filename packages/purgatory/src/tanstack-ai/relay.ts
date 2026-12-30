@@ -1,19 +1,48 @@
 import { once } from "node:events";
 import { createServer, request } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 
 const HERE = "127.0.0.1";
 const PLACE = /^\/(?<port>\d+)(?<rest>\/.*)$/u;
+
+const forward = (
+  asked: IncomingMessage,
+  answer: ServerResponse,
+  port: string,
+  rest: string
+) => {
+  const giveUp = () => {
+    answer.destroy();
+  };
+
+  // WARNING: Node.js throws when a request without a chunked body has this one, and then the whole app would end.
+  const { trailer: _, ...headers } = asked.headers;
+
+  const onward = request(
+    { headers, port, host: HERE, method: asked.method, path: rest },
+    (answered) => {
+      answer.writeHead(answered.statusCode ?? 502, answered.headers);
+      answer.flushHeaders();
+      answered.on("error", giveUp).pipe(answer);
+    }
+  );
+
+  answer.on("close", () => {
+    onward.destroy();
+  });
+
+  onward.on("error", giveUp);
+  // WARNING: What Node.js refuses in the headers has to be thrown here, not in an event.
+  onward.flushHeaders();
+  asked.pipe(onward);
+};
 
 /** A virtual machine gets its ports when it starts, so this one leads to servers of the app that start later. */
 export const startRelay = async () => {
   const open = new Set<number>();
 
   const server = createServer((asked, answer) => {
-    const giveUp = () => {
-      answer.destroy();
-    };
-
-    const { port = "", rest } = PLACE.exec(asked.url ?? "")?.groups ?? {};
+    const { port = "", rest = "" } = PLACE.exec(asked.url ?? "")?.groups ?? {};
 
     if (!open.has(Number(port))) {
       answer.writeHead(404).end();
@@ -21,25 +50,11 @@ export const startRelay = async () => {
       return;
     }
 
-    const onward = request(
-      {
-        headers: asked.headers,
-        host: HERE,
-        method: asked.method,
-        path: rest,
-        port,
-      },
-      (answered) => {
-        answer.writeHead(answered.statusCode ?? 502, answered.headers);
-        answered.on("error", giveUp).pipe(answer);
-      }
-    );
-
-    answer.on("close", () => {
-      onward.destroy();
-    });
-
-    asked.pipe(onward.on("error", giveUp));
+    try {
+      forward(asked, answer, port, rest);
+    } catch {
+      answer.writeHead(400).end();
+    }
   });
 
   server.listen(0, HERE).unref();

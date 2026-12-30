@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import nodePath from "node:path";
 import { env as own, getActiveResourcesInfo, platform } from "node:process";
 import { text } from "node:stream/consumers";
@@ -537,12 +538,13 @@ test("a policy can't promise what Purgatory doesn't do", async ({ world }) => {
 
 test.skipIf(!hasMachines)(
   "TanStack AI works in a virtual machine that stays on",
-  async ({ world: { logs, project } }) => {
+  async ({ world: { logs, project, purgatory } }) => {
     await cloneParts(nodePath.dirname(logs));
     const options = { project, listen: [38_921], purgatory: PURGATORY };
     const provider = purgatorySandbox({ ...options, vm: true });
     const { destroy, fs, id, ports, process } = await provider.create({});
     const heard: string[] = [];
+    const ended = new AbortController();
 
     const watching = await fs.watch?.("/workspace", ({ path }) => {
       heard.push(path);
@@ -574,8 +576,29 @@ test.skipIf(!hasMachines)(
       })
       .toBe("made\n");
 
+    const stuck = Array.from({ length: 12 }, async () => {
+      await process.exec("sleep 600", { signal: ended.signal });
+    });
+
+    await expect(
+      process.exec("true", { signal: AbortSignal.timeout(500) })
+    ).rejects.toThrow("timeout");
+
+    await expect(fs.read("a/b.txt")).resolves.toBe("made\n");
+
+    ended.abort();
+    await Promise.allSettled(stuck);
+
+    await expect(process.exec("true")).resolves.toMatchObject({ exitCode: 0 });
+
+    await purgatory("vm", "stop", id);
+
     const again = purgatorySandbox({ ...options, vm: true });
-    const resumed = await again.resume({ id });
+
+    const [resumed] = await Promise.all([
+      again.resume({ id }),
+      again.resume({ id }),
+    ]);
 
     await expect(resumed?.fs.list("/workspace/a")).resolves.toStrictEqual([
       { name: "b.txt", path: "/workspace/a/b.txt", type: "file" },
@@ -588,6 +611,10 @@ test.skipIf(!hasMachines)(
     const plain = await createSandbox(options);
 
     await expect(again.resume({ id: plain.id })).rejects.toThrow("machine");
+
+    await again.destroy({ id: plain.id });
+
+    await expect(listSandboxes(options)).resolves.toStrictEqual([]);
   }
 );
 
@@ -633,6 +660,14 @@ test("one port leads to the tools of several runs, and to nothing else", async (
     "one POST /mcp hi",
     "two POST /mcp hi",
   ]);
+
+  const { hostname, pathname, port } = new URL(relay.urlOf(one.url));
+  const odd = connect(Number(port), hostname);
+  odd.write(
+    `GET ${pathname} HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTrailer: x\r\n\r\n`
+  );
+
+  await expect(text(odd)).resolves.toContain("one GET /mcp");
 
   relay.close(Number(one.url.port));
 

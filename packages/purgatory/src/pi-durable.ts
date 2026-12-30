@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-env";
 
 import { PurgatoryError } from "./call.ts";
+import type { PurgatoryProject } from "./call.ts";
 import { execCall, forCommand } from "./commands.ts";
 import type {
   KnownKey,
@@ -15,7 +16,7 @@ import type {
   OtherKey,
   SandboxOptions,
 } from "./commands.ts";
-import { seenFromInside } from "./folders.ts";
+import { powerOf, seenFromInside } from "./folders.ts";
 import { createSandbox, openSandbox } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
 
@@ -43,7 +44,10 @@ export interface PurgatoryEnvOptions extends Omit<
 }
 
 export interface PurgatoryEnv {
-  /** Stops what still runs, also the virtual machine. The sandbox stays, so that you can read and accept its changes. */
+  /**
+   * Stops what still runs, also the virtual machine, unless that was on before or another environment uses it. The sandbox
+   * stays, so that you can read and accept its changes.
+   */
   close: () => Promise<void>;
   /** The environment for Pi Durable. */
   env: RemoteExecutionEnv;
@@ -54,6 +58,35 @@ export interface PurgatoryEnv {
 // WARNING: Only what is in the sandbox's own folders is there in a machine, and the daemon can still run when this comes again.
 const PUT_IN_HOME = `
 at=$(mktemp "$HOME/.pi-env.XXXXXX") && cat > "$at" && chmod 700 "$at" && mv -f "$at" "$HOME/.pi-env" && printf %s "$HOME/.pi-env"`;
+
+const users = new Map<string, number>();
+
+// WARNING: A machine that was on before the first environment belongs to someone else, so no environment turns it off.
+const useMachine = async (sandbox: Sandbox, options: PurgatoryProject) => {
+  const { id } = sandbox;
+  const power = await powerOf(options, id);
+  let isUsing = users.has(id) || power !== "on";
+
+  if (isUsing) {
+    users.set(id, (users.get(id) ?? 0) + 1);
+  }
+
+  return async () => {
+    if (!isUsing) {
+      return;
+    }
+
+    isUsing = false;
+    const left = (users.get(id) ?? 1) - 1;
+
+    if (left > 0) {
+      users.set(id, left);
+    } else {
+      users.delete(id);
+      await sandbox.stopMachine();
+    }
+  };
+};
 
 const putInMachine = async (sandbox: Sandbox, daemon: string) => {
   await sandbox.startMachine();
@@ -84,6 +117,9 @@ export const purgatoryEnv = async (options: PurgatoryEnvOptions) => {
       ? await createSandbox(options)
       : await openSandbox(options.sandbox, options);
 
+  const release =
+    options.vm === true ? await useMachine(sandbox, options) : undefined;
+
   const daemonInside = async () => {
     if (options.vm !== true) {
       return seenFromInside(sandbox, daemon);
@@ -92,6 +128,8 @@ export const purgatoryEnv = async (options: PurgatoryEnvOptions) => {
     try {
       return await putInMachine(sandbox, daemon);
     } catch (error) {
+      await release?.().catch(() => null);
+
       // WARNING: Another app can have the machine of a sandbox that was there before.
       if (options.sandbox === undefined) {
         await sandbox.discard();
@@ -116,10 +154,7 @@ export const purgatoryEnv = async (options: PurgatoryEnvOptions) => {
   const environment: PurgatoryEnv = {
     close: async () => {
       await connection.close();
-
-      if (options.vm === true) {
-        await sandbox.stopMachine();
-      }
+      await release?.();
     },
     env: new RemoteExecutionEnv({
       connection,

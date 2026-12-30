@@ -135,7 +135,7 @@ test("Pi Durable's tools stay in the sandbox", async ({ world }) => {
 
 test.skipIf(!hasMachines)(
   "Pi Durable's tools run in a virtual machine",
-  async ({ world: { logs, notes, project } }) => {
+  async ({ world: { logs, notes, project, purgatory } }) => {
     await cloneParts(path.dirname(logs));
     const options = { project, purgatory: PURGATORY, vm: true };
     const first = await purgatoryEnv(options);
@@ -144,9 +144,9 @@ test.skipIf(!hasMachines)(
       await first.env.writeFile("notes.txt", "changed\n", BACKGROUND_CONTEXT)
     );
 
-    const beside = await first.sandbox.run("cat notes.txt");
+    const shown = await first.sandbox.run("cat notes.txt");
 
-    expect(beside.stdout).toBe("changed\n");
+    expect(shown.stdout).toBe("changed\n");
 
     await first.close();
 
@@ -169,7 +169,20 @@ test.skipIf(!hasMachines)(
     );
 
     const denied = await env.readTextFile(notes, BACKGROUND_CONTEXT);
+    const beside = await purgatoryEnv({ ...options, sandbox: sandbox.id });
     await close();
+    await close();
+    const goesOn = await sandbox.run("cat notes.txt");
+    await beside.close();
+
+    await sandbox.startMachine();
+    const guest = await purgatoryEnv({ ...options, sandbox: sandbox.id });
+    await guest.close();
+    const listed = await purgatory("list", "--json");
+    await sandbox.stopMachine();
+
+    expect(goesOn.stdout).toBe("changed\n");
+    expect(listed.stdout).toContain('"vm":"on"');
 
     expect(output).toBe("Linux\nchanged\n");
     expect(denied.ok).toBeFalsy();

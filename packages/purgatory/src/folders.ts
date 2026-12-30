@@ -18,31 +18,36 @@ interface Printed {
   id: string;
   original: string;
   project: string;
+  vm?: string | null;
 }
 
 const isPrinted = (value: unknown): value is Printed =>
   holds(value, ["id", "original", "project"]);
 
-const placesIn = (output: string) =>
+const printedIn = (output: string) =>
   output.split("\n").flatMap((line) => {
     const parsed: unknown = line === "" ? undefined : JSON.parse(line);
 
-    if (!isPrinted(parsed)) {
-      return [];
-    }
+    return isPrinted(parsed) ? [parsed] : [];
+  });
 
-    const place: SandboxPlace = {
-      id: parsed.id,
-      path: parsed.project,
-      project: parsed.original,
-    };
+const placesIn = (output: string) =>
+  printedIn(output).map(({ id, original, project }) => {
+    const place: SandboxPlace = { id, path: project, project: original };
 
-    return [place];
+    return place;
   });
 
 /** Tells where all sandboxes are, those of other projects too. */
 export const listSandboxes = async (options: PurgatoryProject = {}) =>
   placesIn(await call(options, ["list", "--json"]));
+
+/** `on` or `off` for a sandbox with a virtual machine, and nothing for another one. */
+export const powerOf = async (options: PurgatoryProject, id: string) => {
+  const all = printedIn(await call(options, ["list", "--json"]));
+
+  return all.find((printed) => printed.id === id)?.vm ?? undefined;
+};
 
 export const findPlace = async (options: PurgatoryProject, id: string) => {
   const all = await listSandboxes(options);
