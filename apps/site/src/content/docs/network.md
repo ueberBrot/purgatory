@@ -39,7 +39,7 @@ purgatory: example.com can't be reached: it doesn't answer.
 ```
 
 - Use `https://`. Plain `http://` does not work.
-- Make sure that the program uses the variable `HTTPS_PROXY`. curl, git, npm, and the `fetch` of Node.js do.
+- Make sure that the program uses the variable `HTTPS_PROXY`. curl, git, npm, and the `fetch` of Node.js 24 or later do.
 - For a host behind a VPN, allow its exact name. A wildcard or `internet` does not include it.
 - If a program on macOS reports a certificate error, add `--macos-certificates`. With this option, macOS also fetches URLs that certificates name. These requests go around the sandbox and your allowed hosts.
 
