@@ -103,6 +103,12 @@ export interface SandboxOptions extends Access, PurgatoryProject {
   log?: boolean;
   /** Whether the log of a new sandbox also holds what the commands write. That can contain secrets. */
   logOutput?: boolean;
+  /**
+   * Gives a new sandbox a Linux virtual machine, and runs all its commands there, one at a time. It needs `setUpMachines` or
+   * `purgatory vm setup` once, or else rejects with the code `vm_not_ready`. Logins for SSH, `localhost` without a port, and
+   * `macosCertificates` do not work there.
+   */
+  vm?: boolean;
 }
 
 /**

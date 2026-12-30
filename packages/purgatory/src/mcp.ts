@@ -14,7 +14,8 @@ import { accessFor } from "./commands.ts";
 import type { SandboxOptions } from "./commands.ts";
 import { isEvent } from "./events.ts";
 import type { PurgatoryEvent } from "./events.ts";
-import { logArguments } from "./folders.ts";
+import { newSandboxArguments } from "./folders.ts";
+import type { MachineAgent } from "./machines.ts";
 
 /** Starts one project server. A reader sees all copies of this project and cannot run commands. */
 export type McpOptions =
@@ -44,6 +45,12 @@ export interface McpTools {
   edit: Selected & { new_text: string; old_text: string; path: string };
   logs: Selected & { format?: "json" | "otel" | "text" };
   read: Selected & { from_line?: number; lines?: number; path: string };
+  /** Only with the option `vm`. Without `agreed_digest`, it answers what machines need and downloads nothing. */
+  setup_vm: {
+    agents?: MachineAgent[];
+    agreed_digest?: string;
+    without_homebrew?: boolean;
+  };
   run: Selected & { command: string; cwd?: string; timeout_seconds?: number };
   write: Selected & { content: string; path: string };
 }
@@ -157,8 +164,14 @@ export interface PurgatoryMcp<
   ) => Promise<EventSubscription<McpEventData[Name]>>;
 }
 
-const serverTimeoutWithGrace = (args: McpTools[keyof McpTools]) => {
-  const seconds = "timeout_seconds" in args ? args.timeout_seconds : undefined;
+const SETUP_SECONDS = 3600;
+
+const serverTimeoutWithGrace = (
+  name: keyof McpTools,
+  args: McpTools[keyof McpTools]
+) => {
+  const wished = "timeout_seconds" in args ? args.timeout_seconds : undefined;
+  const seconds = name === "setup_vm" ? SETUP_SECONDS : wished;
 
   return (Math.min(seconds ?? 240, 86_400) + 60) * 1000;
 };
@@ -186,7 +199,7 @@ const connection = (client: Client, events: EventsClientExtension) => {
     call: async (name, args, options) =>
       await client.callTool(
         { name, arguments: { ...args } },
-        { timeout: serverTimeoutWithGrace(args), ...options }
+        { timeout: serverTimeoutWithGrace(name, args), ...options }
       ),
     preview: async (id) => await read(id, "diff"),
     logs: async (id) => savedEvents(id, await read(id, "logs")),
@@ -207,7 +220,10 @@ const connection = (client: Client, events: EventsClientExtension) => {
 };
 
 interface Connect {
-  (options?: WritableOptions): Promise<PurgatoryMcp>;
+  (options: WritableOptions & { vm: true }): Promise<PurgatoryMcp>;
+  (
+    options?: WritableOptions
+  ): Promise<PurgatoryMcp<Exclude<keyof McpTools, "setup_vm">>>;
   (options: McpOptions): Promise<PurgatoryMcp<"diff" | "logs" | "read">>;
 }
 
@@ -233,7 +249,7 @@ export const connectPurgatoryMcp: Connect = async (
   const args = [
     "mcp",
     ...access.args,
-    ...(options.readOnly === true ? [] : logArguments(options)),
+    ...(options.readOnly === true ? [] : newSandboxArguments(options)),
   ];
 
   const ssh =

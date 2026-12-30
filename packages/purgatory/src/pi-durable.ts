@@ -23,7 +23,7 @@ import type { Sandbox } from "./sandbox.ts";
  */
 export interface PurgatoryEnvOptions extends Omit<
   SandboxOptions,
-  "keys" | "logOutput"
+  "keys" | "logOutput" | "vm"
 > {
   /** As for `createSandbox`, but each key comes from `process.env` or from `purgatory key set`. */
   keys?: readonly (

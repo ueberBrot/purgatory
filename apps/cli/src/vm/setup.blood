@@ -17,11 +17,19 @@ priv struct SetupPlan {
 }
 
 @derive(std.Json)
-priv struct SetupDownload { name: str, version: Option<str>, from: str, license: str, url: str, bytes: u64 }
+priv struct SetupDownload {
+    name: str
+    @std.Json(omit_empty)
+    version: Option<str>
+    from: str
+    license: str
+    url: str
+    bytes: u64
+}
 
 /// A line for each thing that a program may want to follow.
-@derive(Copy, std.Json)
-priv struct SetupStep { part: vm_parts.Kind, stage: vm_parts.Stage, done: u64, of: u64 }
+@derive(std.Json)
+priv struct SetupStep { part: str, stage: vm_parts.Stage, done: u64, of: u64 }
 
 /// Looks for what is missing. This changes nothing, and asks no server. With `alone`, Homebrew doesn't have to do anything.
 /// `agents` are those from `missing_agents`.
@@ -182,7 +190,7 @@ priv fn ShownProgress.show(mut shown: ShownProgress, progress: vm_parts.Progress
     if shown.in_place {
         std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\u{1b}[K${ink_for(2).paint(QUIET, "purgatory:")} $text")) ?? ()
     } else if shown.json {
-        print_line(std.json.encode(SetupStep { part: progress.part, stage: progress.stage, done: progress.done, of: progress.of })) ?? ()
+        print_line(std.json.encode(SetupStep { part: progress.part.word(), stage: progress.stage, done: progress.done, of: progress.of })) ?? ()
     } else { say(text) }
 }
 

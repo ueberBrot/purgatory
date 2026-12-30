@@ -295,7 +295,7 @@ const filesOf = (
  * source `{ type: "none" }`. The changes stay in the sandbox: review them with `purgatory diff` and `purgatory accept` before
  * it is destroyed.
  */
-export const purgatorySandbox = (options: SandboxOptions) => {
+export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
   const { allow = [], listen = [] } = options;
   const opened = new Map<string, Opened>();
 

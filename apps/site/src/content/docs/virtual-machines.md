@@ -85,6 +85,8 @@ purgatory vm setup --yes            # agree in advance
 
 To agree only to the plan that you read, add `--digest` with the digest from the plan. Use the same `--agents` for both commands. If the plan is different by then, the setup stops with the code `not_agreed`.
 
+From TypeScript, use [`planMachines` and `setUpMachines`](../programs/#virtual-machines).
+
 ## What is different in a machine
 
 - Programs that you built or installed on macOS do not run in it. This includes native packages in `node_modules`, so install the packages of your project again.
