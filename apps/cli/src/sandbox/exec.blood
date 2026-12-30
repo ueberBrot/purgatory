@@ -136,7 +136,6 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     let run = recorder.run.clone()
     defer { begun = .Some(move recorder) }
     let folder = if launch.stays && gates is .Some(own) { std.sys.Fs.resolve(own.folder)? } else { "" }
-    if launch.stays { note_standing(box, launch, folder, inner_port, lent)? }
     scope {
         let serving = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         serving.push_linear(fork { serve_proxy(proxy, address.key, launch.allow, lent.keeper, blocked, box, run) })
@@ -246,7 +245,7 @@ const WITHOUT_READING: str = """
 
 /// The call that starts the command in the sandbox, with this proxy.
 priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
-    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError }
+    needs { SessionReading, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     let cwd = place_in(box, launch.cwd)?
     if box.isolation is .Vm && gates is .Some(own) { return machine_command(box, home, launch, lent, own, proxy, cwd, run)? }

@@ -1,16 +1,10 @@
 import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
 
-import { call, untilEnded } from "./call.ts";
+import { untilEnded } from "./call.ts";
 import { acceptChanges, readChanges } from "./changes.ts";
 import type { AcceptOptions, Changes } from "./changes.ts";
-import {
-  accessFor,
-  commandsIn,
-  finish,
-  keepUnread,
-  statusOf,
-} from "./commands.ts";
+import { commandsIn, finish, keepUnread, statusOf } from "./commands.ts";
 import type {
   Command,
   CommandOptions,
@@ -21,6 +15,7 @@ import { follow } from "./events.ts";
 import type { EventKind, EventOf, FollowOptions } from "./events.ts";
 import { discardPlace, findPlace, makePlace, requirePlace } from "./folders.ts";
 import type { SandboxPlace } from "./folders.ts";
+import { turnOff, turnOn } from "./power.ts";
 
 export interface RunOptions extends CommandOptions {
   /** What the command reads from its input. */
@@ -100,7 +95,7 @@ const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
   let isOn = false;
 
   const stopMachine = async () => {
-    await call(options, ["vm", "stop", id]);
+    await turnOff(options, id);
     isOn = false;
   };
 
@@ -150,12 +145,7 @@ const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
       };
     },
     startMachine: async (more) => {
-      const { args, env } = accessFor({ ...options, env: {} }, more);
-      await call(
-        options,
-        ["vm", "start", id, `--with=${process.pid}`, ...args],
-        env
-      );
+      await turnOn(options, id, more);
       isOn = true;
     },
     stopMachine,

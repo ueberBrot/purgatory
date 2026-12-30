@@ -271,6 +271,42 @@ test.skipIf(!hasMachines)(
 );
 
 test.skipIf(!hasMachines)(
+  "nothing is left of a machine that is stopped while it starts",
+  async ({ world: { env, logs, project, purgatory } }) => {
+    const home = path.dirname(logs);
+    await cloneParts(home);
+    const made = await purgatory("create", "--vm", "--json");
+    const id = /"id":"(?<id>\w+)"/u.exec(made.stdout)?.groups?.id ?? "";
+    const machine = path.join(home, id, "machine.json");
+    const app = spawn("sleep", ["60"]);
+
+    const starting = spawn(
+      PURGATORY,
+      ["vm", "start", id, "--with", String(app.pid)],
+      { env, cwd: project, stdio: "ignore" }
+    );
+
+    const closed = once(starting, "close");
+
+    try {
+      await vi.waitFor(() => {
+        expect(existsSync(machine)).toBeTruthy();
+      });
+    } finally {
+      app.kill();
+      starting.kill();
+      await closed;
+    }
+
+    expect(existsSync(machine)).toBeFalsy();
+
+    const discarded = await purgatory("discard", id);
+
+    expect(discarded.status).toBe(0);
+  }
+);
+
+test.skipIf(!hasMachines)(
   "a machine with a broken disk says so",
   async ({ world }) => {
     await cloneParts(path.dirname(world.logs));

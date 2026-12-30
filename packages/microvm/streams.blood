@@ -16,6 +16,7 @@ const WELL_ENDED: [u8; 1] = ['.']
 
 const CAN_READ: i16 = 1
 const LOOK_AGAIN_MS: i32 = 20
+const LONGEST_UNSEEN_END_MS: i32 = 250
 const MOVED_AT_ONCE: u64 = 262_144
 
 /// Takes a free place in the machine, which may already run.
@@ -90,6 +91,8 @@ priv fn bring_input(program: std.os.Fd, is_over: std.sync.Atomic<bool>) needs { 
 priv fn bring_output(program: std.os.Fd, target: i32) needs { Loader, std.os.Libc } {
     let bytes: Vec<u8> = Vec.filled(MOVED_AT_ONCE, 0u8)
     loop {
+        // On macOS, a read that waits sometimes doesn't notice that the other side ended, and would wait forever.
+        if std.os.term_poll(program.borrow().raw_fd(), CAN_READ, LONGEST_UNSEEN_END_MS) == 0 { continue }
         let length = std.sys.read_raw(program.borrow().raw_fd(), mut bytes) ?? 0
         if length == 0 || (try std.os.write_raw_all(target, bytes[0..length])).is_err() { break }
     }

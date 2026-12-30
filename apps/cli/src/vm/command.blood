@@ -7,7 +7,7 @@ const MACHINE_PATH: str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sb
 /// The call that starts the command in a machine of its own. The machine runs under the rules of the sandbox itself, so
 /// whoever broke out of it would be in there.
 priv fn machine_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys, gates: Gates, proxy: gateway.ProxyAddress, cwd: str, run: str) -> std.sys.Command
-    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError }
+    needs { SessionReading, std.os.Libc, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
     check_for_machine(launch)?
     let purgatory = purgatory_folder(home)?
@@ -31,7 +31,10 @@ priv fn machine_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys,
     rules.writable.push(box.disk())
     rules.own_terminal = launch.terminal.is_some()
     rules.run = .Some(run.clone())
-    machine_call(machine, job, gates, move rules, vm_folder(purgatory))?
+    let call = machine_call(machine, job, gates, move rules, vm_folder(purgatory))?
+    // Whoever hears of the machine uses the files in its folder at once.
+    if launch.stays { note_standing(box, launch, own, proxy.port, lent)? }
+    call
 }
 
 /// The call of Purgatory that starts the machine for this job, or without one until somebody ends it, under these rules. `parts` is the folder with the parts.

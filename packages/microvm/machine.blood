@@ -136,11 +136,18 @@ pub fn Machine.end(machine: Machine) needs { Krun, Loader } fails { Broken } {
 
 /// Waits until the machine is up.
 priv fn reach(machine: Machine, starter: Library) -> u64 needs { Krun, Loader } fails { Broken } {
-    let error: [u64; 1] = [0]
-    let controller = Krun.reach(starter.at("krun_init_controller_open")?, std.bytes.of_str(machine.control()), LONGEST_START_MS, mut error)
-    starter.check("reaching the machine", error)?
-    controller
+    for _ in 0..MOST_REFUSALS {
+        let error: [u64; 1] = [0]
+        let controller = Krun.reach(starter.at("krun_init_controller_open")?, std.bytes.of_str(machine.control()), LONGEST_START_MS, mut error)
+        if error[0] == 0 || starter.code_of(error)? != NO_CONNECTION { starter.check("reaching the machine", error)?; return controller }
+    }
+    fail Broken { what: "the machine closes every connection" }
 }
+
+/// `KRUN_INIT_ERROR_CONTROL_IO`. While the machine starts, libkrun closes each connection at once and `Krun.reach` tries again.
+/// But macOS also refuses to set a time limit for a connection that is closed already, and then `Krun.reach` gives up.
+const NO_CONNECTION: u32 = 1
+const MOST_REFUSALS: u64 = 50
 
 priv fn spawn_machine(start_machine: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     std.sys.spawn_io(start_machine, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })?

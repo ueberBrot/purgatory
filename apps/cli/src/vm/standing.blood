@@ -318,14 +318,30 @@ const LONGEST_LAST_WORK_NS: u64 = 5_000_000_000
 priv fn is_alive(process: i32) -> bool needs { std.sys.ProcSys } { std.sys.ProcSys.kill(process, 0) == 0 }
 
 /// Turns off a machine when the program that wanted it is gone. Its task is cancelled when the machine ends before that.
-priv fn turn_off_without(program: i32, box: Sandbox, home: str, folder: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+priv fn turn_off_without(program: i32, box: Sandbox, home: str, folder: str) needs { SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let failures: u64 = 0
     while !gateway.is_cancelled() {
         std.sys.Clock.sleep(std.time.nanos(SIGNAL_CHECK_NS))
         if is_alive(program) { continue }
-        // This waits for a machine that is still starting, and a second call would wait for one that is gone.
-        let answer = try { std.sys.Process.run_status(calling_machine(box, home, folder, [END_MACHINE, folder.clone()], random_id()?, false)?)? }
-        if answer is .Ok(ended) && ended.status == .Code(0) { return }
+        if (try ends_when_asked(box, home, folder)) is .Ok(true) { return }
+        failures += 1
+        // What the call needs can be deleted by now, for example ~/.purgatory. Then the machine ends as after Ctrl-C.
+        if failures == MOST_FAILED_ENDS { let _ = std.sys.ProcSys.kill(SessionReading.own_number(), 15) }
     }
+}
+
+const MOST_FAILED_ENDS: u64 = 20
+
+/// Asks the machine to end, and waits for the answer until the task is cancelled. The question waits for a machine that is still
+/// starting, and it would do so for a minute after that machine was stopped in another way.
+priv fn ends_when_asked(box: Sandbox, home: str, folder: str) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let question = std.sys.spawn_io(calling_machine(box, home, folder, [END_MACHINE, folder.clone()], random_id()?, false)?,
+        std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    defer question.abort()
+    while !gateway.is_cancelled() {
+        if question.wait_within(SIGNAL_CHECK_NS)? is .Some(exit) { return exit == .Code(0) }
+    }
+    false
 }
 
 /// Deletes the folder of a machine whose Purgatory was killed. Nobody may use the disk of the sandbox meanwhile.
