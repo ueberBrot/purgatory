@@ -138,4 +138,6 @@ pub fn Part.place(part: Part, folder: str) -> str {
 /// Machines work without it.
 pub fn Part.is_extra(part: Part) -> bool { part.kind is .Agent(_) }
 
-pub fn Part.is_there(part: Part, folder: str) -> bool needs { std.sys.Fs } { platform.is_there(part.place(folder)) }
+pub fn Part.is_there(part: Part, folder: str) -> bool needs { std.sys.Fs } {
+    if part.kind is .Agent(agent) { agent.has_version(part.version, folder) } else { platform.is_there(part.place(folder)) }
+}

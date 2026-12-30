@@ -9,6 +9,9 @@ test "the plan names every part, its source, and the sum" {
     assert text.contains("from $PACKAGES_HOST") && text.contains("about ${vm_parts.size_text(plan.bytes())} to download")
     for part in downloads { assert text.contains("${part.name} ${part.version}, the ") && text.contains("from ${host_in(part.url)}, license: ${part.license}") }
     assert !about.is_ready && about.homebrew == .Some("brew install libkrun") && about.digest == plan.digest() && about.downloads.len() == downloads.len() + 1
+    // Homebrew says itself how much it downloads.
+    let alone = vm_parts.Plan { library: .Homebrew { command: ["/opt/homebrew/bin/brew", "install", "libkrun"] }, downloads: [], makes_disk: false }
+    assert text.contains("besides what Homebrew downloads") && !plan_text(alone).contains(" to download")
     let ready = vm_parts.Plan { library: .There { folder: "/x" }, downloads: [], makes_disk: false }
     assert plan_text(ready).contains("are ready") && described_plan(ready).downloads.is_empty()
 }

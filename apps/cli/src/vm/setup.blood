@@ -58,7 +58,8 @@ priv fn homebrew_line(command: Vec<str>) -> str { "brew ${plain_text.shell_line(
 priv fn plan_text(plan: vm_parts.Plan) -> str {
     if plan.is_done() { return "Virtual machines are ready. Use them with: purgatory run --vm COMMAND" }
     let lines: Vec<str> = [if plan.is_ready() { "Virtual machines are ready, but these coding agents aren't in them yet:" } else { "Virtual machines need these parts, and nothing was downloaded yet:" }]
-    if plan.library is .Homebrew(command) { lines.push("  libkrun, which runs the machines. Homebrew installs it: ${homebrew_line(command)}") }
+    let by_homebrew = plan.library is .Homebrew(_)
+    if plan.library is .Homebrew(command) { lines.push("  libkrun, which runs the machines, license: Apache-2.0. Homebrew installs it: ${homebrew_line(command)}") }
     let about = described_plan(plan)
     for part in about.downloads {
         let version = if part.version is .Some(number) { " $number" } else { "" }
@@ -72,7 +73,10 @@ priv fn plan_text(plan: vm_parts.Plan) -> str {
         }
         lines.push("  ${part.name}$version$use_of: ${vm_parts.size_text(part.bytes)} from ${host_in(part.url)}, license: ${part.license}")
     }
-    lines.push("Together that is about ${vm_parts.size_text(about.download_bytes)} to download, and it needs ${vm_parts.size_text(about.room_bytes)} of disk space.")
+    if about.download_bytes > 0 {
+        let more = if by_homebrew { ", besides what Homebrew downloads" } else { "" }
+        lines.push("Together that is about ${vm_parts.size_text(about.download_bytes)} to download, and it needs ${vm_parts.size_text(about.room_bytes)} of disk space$more.")
+    }
     std.text.join(lines, "\n")
 }
 
@@ -80,16 +84,29 @@ priv fn host_in(url: str) -> str { url.split("/").get_cloned(2) ?? url.clone() }
 
 /// Does what the plan says, step by step. What is there already stays, so it can be called again after any failure. A signal
 /// stops it.
-priv fn set_up_machines(home: str, plan: vm_parts.Plan, signals: std.sys.SignalWatcher, mut shown: ShownProgress) needs { Machine } fails { Error, std.sys.IoError } {
+priv fn set_up_machines(home: str, agreed: vm_parts.Plan, signals: std.sys.SignalWatcher, mut shown: ShownProgress) needs { Machine } fails { Error, std.sys.IoError } {
     let folder = vm_folder(purgatory_folder(home)?)
     try {
-        if plan.library is .Homebrew(command) { vm_parts.install_library(command, { progress => shown.goes_on(progress, signals) })? }
+        let lock = vm_parts.hold_folder(folder, { progress => shown.goes_on(progress, signals) })?
+        defer std.sys.Fs.close_quiet(move lock)
+        // Another Purgatory may have done some of it meanwhile.
+        let agents = [part.clone() for part in agreed.downloads if part.is_extra()]
+        let plan = machine_plan(home, !(agreed.library is .Homebrew(_)), agents)?
+        if !plan.is_within(agreed) { fail .NotAgreed { has_changed: true } }
+        vm_parts.check_room(folder, plan.room())?
+        if plan.library is .Homebrew(command) {
+            vm_parts.install_library(command, { progress => shown.goes_on(progress, signals) })?
+            // Homebrew can also be content with something that doesn't work here.
+            if !(machine_plan(home, false)?.library is .There(_)) { fail vm_parts.Problem.HomebrewFailed { reason: "it installed no libkrun that Purgatory can use." } }
+        }
         vm_parts.fetch_parts(plan.downloads, folder, { progress => shown.goes_on(progress, signals) })?
         if plan.makes_disk { make_first_disk(home, signals, mut shown)? }
+        delete_disk_parts(folder)?
     } catch {
         vm_parts.Problem.Cancelled => fail .SetupFailed(.Cancelled),
         vm_parts.Problem.NoRoom { needed, free } => fail .SetupFailed(.NoRoom { needed, free }),
         vm_parts.Problem.NotDownloaded { part, reason } => fail .SetupFailed(.NotDownloaded { part, reason }),
+        vm_parts.Problem.NoVersion(program) => fail .SetupFailed(.NoVersion(program)),
         vm_parts.Problem.WrongSum { part, url } => fail .SetupFailed(.WrongSum { part, url }),
         vm_parts.Problem.NotUnpacked { part, reason } => fail .SetupFailed(.NotUnpacked { part, reason }),
         vm_parts.Problem.HomebrewFailed(reason) => fail .SetupFailed(.HomebrewFailed(reason)),
@@ -174,7 +191,8 @@ pub fn ShownProgress.goes_on(mut shown: ShownProgress, progress: vm_parts.Progre
     needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Signals, std.sys.Stdio }
 {
     shown.show(progress)
-    shown.stopped_by = (try std.sys.Signals.try_recv(signals)).ok() ?? .None
+    // Some steps can't stop at once, and ask again.
+    if shown.stopped_by.is_none() { shown.stopped_by = (try std.sys.Signals.try_recv(signals)).ok() ?? .None }
     shown.stopped_by.is_none()
 }
 

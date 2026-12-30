@@ -75,7 +75,10 @@ priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool,
             "[The first $left_out bytes are left out.]\n$text"
         }
     }
-    if is_late { text.push("\n[Stopped after ${plain_text.counted(call.seconds, "second")}. For more time, set timeout_seconds.]") }
+    if is_late {
+        let more = if call.tells_steps { "To go on, call it again." } else { "For more time, set timeout_seconds." }
+        text.push("\n[Stopped after ${plain_text.counted(call.seconds, "second")}. $more]")
+    }
     if exit.is_none() { text.push("\n[Purgatory itself had to be killed, so something of this may still run.]") }
     CallOutcome { status: exit_status(exit ?? .Unknown), output: text }
 }
