@@ -230,9 +230,8 @@ test "a program that git starts for a review can't change what an accept brings"
 
 test "git in the sandbox has the name of the user, and doesn't ask for signatures" {
     provide { Machine } {
-        let (temp, home) = temp_folder()?
+        let (temp, home) = temp_folder(["work"])?
         defer temp.close_quiet()
-        std.sys.Fs.make_dir_all("$home/work")?
         shell_in("$home/work", "git init -q -b main; git config user.name 'Ä \"B\" \\ C'; git config user.email a@example.com; git config commit.gpgsign true; git config tag.gpgsign true; git config alias.x status")?
         let box = create_sandbox("$home/work", home)?
         let said = run_script(box, home, "git config --file \"$$HOME/.gitconfig\" --list; git config --unset user.name; git config --unset user.email; echo 1 > a; git add a; git commit -qm one; git tag -am t v1; git log --format='%an <%ae> %s %G?'", [])?

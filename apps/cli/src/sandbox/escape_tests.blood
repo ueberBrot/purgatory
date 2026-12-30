@@ -139,8 +139,7 @@ test "another sandbox can't be read" {
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
-        put_victim(at)?
-        let other = create_sandbox("$at/work", "$at/home")?
+        let other = put_victim_sandbox(at)?
         put_file("${other.home()}/token", "secret\n")?
         let box = create_sandbox("$at/work", "$at/home")?
         let look = "for path in \"$$@\"; do cat \"$$path\"; ls \"$$path\"; done; cat file; cat \"$$PWD/file\"; realpath ."

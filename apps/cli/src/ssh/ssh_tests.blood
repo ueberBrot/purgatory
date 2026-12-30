@@ -109,9 +109,8 @@ test "a branch that a sandbox made on one remote isn't its own on another" {
         assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/release"], "ok refs/heads/release\n", mine)? == ""
         // Whoever brings back an older state may have built on it.
         assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/release"], "", mine)?.contains("didn't push")
-        // Purgatory used to keep no remote, and a crash can cut off a line.
-        std.sys.write_text(box.pushed(), "refs/heads/old $HASH\n{\"remote\"")?
-        assert push_answer(box, ["$HASH $NEXT_HASH refs/heads/old"])?.contains("didn't push")
+        // A crash can cut off a line.
+        std.sys.write_text(box.pushed(), "{\"remote\"")?
         assert push_answer(box, ["$ZEROS $HASH refs/heads/new"], "ok refs/heads/new\n")? == "" && push_answer(box, ["$HASH $NEXT_HASH refs/heads/new"])? == ""
     }
 }

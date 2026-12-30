@@ -128,10 +128,8 @@ test "a review tells what became of an entry, also when no patch can hold it" {
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
-        let box = put_sandbox(home, ["logo", "open", "tool"])?
-        std.sys.write_text("$home/work/logo", "a\0b")?
-        std.sys.write_text("${box.project()}/logo", "a\0b")?
-        let box = create_sandbox("$home/work", home)?
+        put_file("$home/work/logo", "a\0b")?
+        let box = put_sandbox(home, ["open", "tool"])?
         run_script(box, home, "umask 022; rm logo open tool; ln -s '/a b/..' logo; mkdir -m 777 open; echo x > tool; chmod 755 tool; printf 'a\\0b' > new; chmod 755 new", [])?
         let report = report_text(box)?
         for line in [
@@ -216,10 +214,9 @@ test "the patch of a file with a new spelling holds both names" {
 
 test "the list tells when everybody may write to something new" {
     provide { Machine } {
-        let (temp, home) = temp_folder()?
+        let (temp, home) = temp_folder(["work"])?
         defer temp.close_quiet()
         let work = "$home/work"
-        std.sys.Fs.make_dir_all(work)?
         let box = create_sandbox(work, home)?
         run_script(box, home, "umask 022; mkdir open closed; echo x > file; echo x > usual; chmod 777 open; chmod 666 file", [])?
         let report = report_text(box)?

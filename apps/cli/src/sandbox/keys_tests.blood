@@ -2,22 +2,19 @@ namespace purgatory
 
 /// Every host is the server at this local port, which doesn't encrypt.
 layer gateway.SecureLines.ToLocal(port: u16): gateway.SecureLines needs { std.sys.Net } {
-    fn open(_host: str, _addresses: Vec<std.sys.SocketAddr>) -> gateway.SecureLine fails { gateway.Refusal, std.sys.IoError } { line_to_local(port)? }
-}
-
-priv fn line_to_local(port: u16) -> gateway.SecureLine from {} needs { std.sys.Net } fails { std.sys.IoError } {
-    let socket = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
-    errdefer std.sys.Net.close_quiet(move socket)
-    std.sys.Net.set_nonblocking(socket, true)?
-    gateway.new_line(move socket, .None)
+    fn open(_host: str, _addresses: Vec<std.sys.SocketAddr>) -> gateway.SecureLine fails { gateway.Refusal, std.sys.IoError } {
+        let socket = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        errdefer std.sys.Net.close_quiet(move socket)
+        std.sys.Net.set_nonblocking(socket, true)?
+        gateway.new_line(move socket, .None)
+    }
 }
 
 /// Answers every request with its head, the length of its body, and many lines. Two paths are for a host that says nothing, and
 /// for one that answers before it reads the body. The next request has to wait until the one before it has ended.
 priv fn serve_echo(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
-    let waiter = gateway.Waiter.new() catch { std.sys.IoError { .. } => return }
+    let waiter = gateway.Waiter.on(listener) catch { std.sys.IoError { .. } => return }
     defer waiter.close()
-    waiter.watch(listener, .Listener) catch { std.sys.IoError { .. } => return }
     while waiter.wait(.None) {
         let client = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
         defer std.sys.Net.close_quiet(move client)
@@ -159,13 +156,9 @@ test "only what can stand in a header is a key" {
 }
 
 test "a placeholder begins like its key, and stays the same in a sandbox" {
-    provide { Machine } {
-        let (temp, home) = temp_folder()?
-        defer temp.close_quiet()
-        let box = put_sandbox(home, ["file"])?
-        let placeholder = placeholder_for(box, "A", "sk-ant-api03-real")
-        assert placeholder.starts_with("sk-ant-api03-purgatory") && !placeholder.contains("real")
-        assert placeholder == placeholder_for(box, "A", "sk-ant-api03-other") && placeholder != placeholder_for(box, "B", "sk-ant-api03-real")
-        assert placeholder_for(box, "A", "secret").starts_with("purgatory")
-    }
+    let box = Sandbox { id: "box", root: "/box", original: "/work" }
+    let placeholder = placeholder_for(box, "A", "sk-ant-api03-real")
+    assert placeholder.starts_with("sk-ant-api03-purgatory") && !placeholder.contains("real")
+    assert placeholder == placeholder_for(box, "A", "sk-ant-api03-other") && placeholder != placeholder_for(box, "B", "sk-ant-api03-real")
+    assert placeholder_for(box, "A", "secret").starts_with("purgatory")
 }

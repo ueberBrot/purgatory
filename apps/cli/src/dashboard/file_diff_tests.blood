@@ -15,7 +15,7 @@ priv fn drawn_diff(shown: FileDiff) -> Vec<str> {
     rows
 }
 
-/// The diffs of all changes that `script` makes in a sandbox of a project with a file `long` of ten lines.
+/// The diffs of all changes that `script` makes in a sandbox of a project with a file `long`.
 priv fn diffs_after(script: str) -> Map<str, Vec<str>>
     needs { Machine } fails { Error, std.sys.IoError, std.NotFound, std.Malformed }
 {

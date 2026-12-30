@@ -64,8 +64,7 @@ test "every size can be drawn" {
             let is_small = cols < 40 || rows < 10
             let _ = dashboard.press(.Discard)
             assert draw_at(mut dashboard, cols, rows).contains("esc") || is_small
-            let _ = dashboard.press(.Escape)
-            let _ = dashboard.press(.Help)
+            for key in [Key.Escape, Key.Help] { let _ = dashboard.press(key) }
             assert draw_at(mut dashboard, cols, rows).contains("esc") || is_small
         }
     }
@@ -190,8 +189,7 @@ test "a long reason can be read to its end" {
     let paths = ["file$i" for i in 0..50]
     learn_changes(mut dashboard, "box0", Review { changes: added(paths), conflicts: [], left_out: [], in_the_way: paths })
     dashboard.fit(80, 24, .Unicode)
-    let _ = dashboard.press(.Enter)
-    let _ = dashboard.press(.Accept)
+    for key in [Key.Enter, Key.Accept] { let _ = dashboard.press(key) }
     let app = draw_at(mut dashboard, 80, 24)
     assert app.contains("Not accepted") && !app.contains("file49")
     for _ in 0..9 { let _ = dashboard.press(.PageDown) }

@@ -125,7 +125,6 @@ test "one change can go into the project alone, and the others stay" {
 
 test "a machine that is on has to go off before an accept or a discard" {
     let dashboard = listing(1)
-    learn_changes(mut dashboard, "box0", Review { changes: added(["one"]), conflicts: [], left_out: [] })
     learn_power(mut dashboard, true, true)
     learn_changes(mut dashboard, "box0", Review { changes: added(["one"]), conflicts: [], left_out: [] })
     assert dashboard.entries[0].status() is .MachineOn
@@ -137,8 +136,7 @@ test "a machine that is on has to go off before an accept or a discard" {
         let _ = dashboard.press(.Enter)
         assert dashboard.window is .None
     }
-    let _ = dashboard.press(.TurnOff)
-    let _ = dashboard.press(.Yes)
+    for key in [Key.TurnOff, Key.Yes] { let _ = dashboard.press(key) }
     let .Some(wish) = dashboard.wish() else { fail std.NotFound {} }
     assert wish is .TurnOff(_)
     dashboard.learn(.Decided { wish, trouble: "", missing: "" })
@@ -360,9 +358,7 @@ test "the status tells what accept would do" {
 
     let _ = dashboard.press(.Accept)
     assert dashboard.window is .Confirm(.Accept)
-    let _ = dashboard.press(.Escape)
-    let _ = dashboard.press(.Down)
-    let _ = dashboard.press(.Accept)
+    for key in [Key.Escape, Key.Down, Key.Accept] { let _ = dashboard.press(key) }
     assert dashboard.window is .None && dashboard.note.contains("nothing to accept")
 
     // Commits alone are nothing that accept brings, but they are lost with the sandbox.
@@ -382,8 +378,7 @@ test "the status tells what accept would do" {
     // The other one can still go alone, once the user heard what is new.
     for _ in 0..3 { let _ = dashboard.press(.AcceptFile) }
     assert dashboard.window is .Confirm(.Accept)
-    let _ = dashboard.press(.Escape)
-    let _ = dashboard.press(.Accept)
+    for key in [Key.Escape, Key.Accept] { let _ = dashboard.press(key) }
     assert dashboard.entries[0].status() is .Conflict
     assert [file.note.clone() for file in dashboard.entries[0].files] == ["changed in your project too", "doesn't fit your changes"]
     assert dashboard.window is .Failed { reason, .. } && reason.contains("  b\n") && reason.contains("/project")
@@ -399,38 +394,25 @@ test "the keys move the focus and what it is on" {
     let dashboard = listing(3)
     learn_changes(mut dashboard, "box0", Review { changes: added(["a", "b", "c"]), conflicts: [], left_out: [] })
     // Nothing is chosen in a pane that is empty.
-    let _ = dashboard.press(.Down)
-    let _ = dashboard.press(.Enter)
-    let _ = dashboard.press(.Enter)
+    for key in [Key.Down, Key.Enter, Key.Enter] { let _ = dashboard.press(key) }
     assert dashboard.at.chosen == 1 && dashboard.focus is .Files
-    let _ = dashboard.press(.Escape)
-    let _ = dashboard.press(.Top)
-
-    let _ = dashboard.press(.Enter)
-    let _ = dashboard.press(.Down)
-    let _ = dashboard.press(.Enter)
+    for key in [Key.Escape, Key.Top, Key.Enter, Key.Down, Key.Enter] { let _ = dashboard.press(key) }
     assert dashboard.focus is .Diff && dashboard.entries[0].at.chosen == 1
-    let _ = dashboard.press(.NextFile)
-    let _ = dashboard.press(.NextFile)
+    for _ in 0..2 { let _ = dashboard.press(.NextFile) }
     assert dashboard.focus is .Diff && dashboard.entries[0].at.chosen == 2
     let _ = dashboard.press(.NextPane)
     assert dashboard.focus is .Sandboxes
-    let _ = dashboard.press(.PreviousPane)
-    let _ = dashboard.press(.Left)
-    let _ = dashboard.press(.Top)
+    for key in [Key.PreviousPane, Key.Left, Key.Top] { let _ = dashboard.press(key) }
     assert dashboard.focus is .Files && dashboard.entries[0].at.chosen == 0
-    let _ = dashboard.press(.Escape)
-    let _ = dashboard.press(.Bottom)
+    for key in [Key.Escape, Key.Bottom] { let _ = dashboard.press(key) }
     assert dashboard.at.chosen == 2
 
     // A low window scrolls.
     dashboard.fit(60, 10, .Unicode)
-    let _ = dashboard.press(.Help)
-    let _ = dashboard.press(.Down)
+    for key in [Key.Help, Key.Down] { let _ = dashboard.press(key) }
     dashboard.turn_wheel(true, 1, 1)
     assert dashboard.window is .Help { top: 2 }
-    let _ = dashboard.press(.PageDown)
-    let _ = dashboard.press(.PageDown)
+    for _ in 0..2 { let _ = dashboard.press(.PageDown) }
     assert dashboard.window is .Help { top } && top == KEYS.len() - 6
     let _ = dashboard.press(.Escape)
 
@@ -443,9 +425,7 @@ test "the keys move the focus and what it is on" {
 test "news from the reader leaves the user's place alone" {
     let dashboard = listing(3)
     learn_changes(mut dashboard, "box1", Review { changes: added(["b", "c"]), conflicts: [], left_out: [] })
-    let _ = dashboard.press(.Down)
-    let _ = dashboard.press(.Enter)
-    let _ = dashboard.press(.Down)
+    for key in [Key.Down, Key.Enter, Key.Down] { let _ = dashboard.press(key) }
     dashboard.learn(.Listed { found: found_sandboxes(1, 5), now: 2, trouble: "" })
     learn_changes(mut dashboard, "box1", Review { changes: added(["a", "b", "c"]), conflicts: [], left_out: [] })
     assert dashboard.at.chosen == 0 && dashboard.focus is .Files
@@ -470,7 +450,6 @@ test "the chosen file and the place in its diff stay on the screen when others c
     let more = ["a$i" for i in 10..40u64]
     more.append_move(files)
     learn_changes(mut dashboard, "box0", Review { changes: added(more), conflicts: [], left_out: [] })
-    dashboard.fit(120, 36, .Unicode)
     assert dashboard.entries[0].at.chosen == 49 && dashboard.entries[0].at.chosen - dashboard.entries[0].at.top == row
 
     // Its new diff takes a moment.
@@ -480,10 +459,9 @@ test "the chosen file and the place in its diff stay on the screen when others c
     let _ = dashboard.press(.Enter)
     dashboard.fit(120, 36, .Unicode)
     dashboard.scroll_to(.Diff, 50)
-    let changed = [other.clone() for other in added(more)]
+    let changed = added(more)
     changed[49].before = changed[49].after
     learn_changes(mut dashboard, "box0", Review { changes: changed.clone(), conflicts: [], left_out: [] })
-    dashboard.fit(120, 36, .Unicode)
     dashboard.learn(.Compared { id: "box0", change: changed[49].clone(), diff: long })
     dashboard.fit(120, 36, .Unicode)
     assert dashboard.entries[0].diff_top == 50

@@ -3,7 +3,7 @@ namespace purgatory
 priv fn standing_with(options: Vec<str>) -> Standing fails { Misuse } {
     let launch = parse_machine_options(options)?
     Standing {
-        folder: "/f", keeper: 1, proxy: 1, allow: [rule.text() for rule in launch.allow], listen: launch.listen, keys: launch.keys,
+        folder: "/f", keeper: 1, proxy: 1, allow: launch.allow, listen: launch.listen, keys: launch.keys,
         codex_login: launch.codex_login, variables: Map.new(), certificates: "",
     }
 }
@@ -43,11 +43,10 @@ test "a machine starts again with the options that it names" {
 test "a machine can start again with what a command lacks, too" {
     let standing = standing_with(["--key", "MY_KEY@a.b", "--allow", "e.f", "--listen", "3000"])?
     let more = parse_machine_options(["--key", "MY_KEY@c.d", "--allow", "*.g.h", "--allow", "e.f", "--listen", "3001", "--auth", "codex"])?
-    assert std.text.join(standing.options_with(more), " ") == "--auth codex --key MY_KEY@c.d,a.b --allow e.f --allow *.g.h --listen 3000 --listen 3001"
-    assert standing_with(parse_words(standing.options_with(more)))?.lacks(more).is_empty()
+    let options = std.text.join(standing.options_with(more), " ")
+    assert options == "--auth codex --key MY_KEY@c.d,a.b --allow e.f --allow *.g.h --listen 3000 --listen 3001"
+    assert standing_with(options.split(" "))?.lacks(more).is_empty()
 }
-
-priv fn parse_words(options: Vec<str>) -> Vec<str> { std.text.join(options, " ").split(" ") }
 
 test "a file that a killed Purgatory left behind is no machine" {
     provide { Machine } {

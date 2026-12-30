@@ -10,11 +10,10 @@ layer std.sys.Net.Rerouted(port: u16): std.sys.Net needs { std.sys.Net } {
 
 const BODY_LINES: u64 = 200_000
 
-/// Answers every connection with its request and many lines, like a web server that closes when it is done.
+/// Answers every connection with many lines, like a web server that closes when it is done.
 priv fn serve_web(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
-    let waiter = gateway.Waiter.new() catch { std.sys.IoError { .. } => return }
+    let waiter = gateway.Waiter.on(listener) catch { std.sys.IoError { .. } => return }
     defer waiter.close()
-    waiter.watch(listener, .Listener) catch { std.sys.IoError { .. } => return }
     let body = "line\n".repeat(BODY_LINES)
     while waiter.wait(.None) {
         let client = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
@@ -161,10 +160,7 @@ test "a command without any allowed host reaches none, and Purgatory names those
 
 /// Puts a file into the copy as soon as the log names a blocked host.
 priv fn answer_block(home: str, box: Sandbox) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
-    for _ in 0..1200 {
-        if logged_events(home, box.id)?.contains(.Blocked { host: "web.example" }) { return put_file("${box.project()}/seen", "")? }
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
+    if (comes_true(60_000) { ((try logged_events(home, box.id)).ok() ?? []).contains(.Blocked { host: "web.example" }) }) { put_file("${box.project()}/seen", "")? }
 }
 
 test "the log names a blocked host while the command still runs" {

@@ -111,7 +111,7 @@ priv fn name_at(place: u64) -> str needs { NetworkReading } {
 priv fn memory_at(place: u64, length: u64) -> Vec<u8> needs { NetworkReading } {
     let bytes = std.bytes.Bytes.zeroed(length)
     let _ = NetworkReading.copy_memory(mut bytes.slice_mut(0, length), place, std.ffi.CSize.from_u64(length))
-    bytes.view_of().to_vec()
+    bytes.into_vec()
 }
 
 /// The address in a `struct sockaddr`. None for one that isn't of the internet, such as that of a network card.

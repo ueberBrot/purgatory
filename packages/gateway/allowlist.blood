@@ -1,7 +1,7 @@
 namespace gateway
 
 /// Something that a command may reach.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub enum NetworkRule {
     Host(str)
     /// Every host below this one.

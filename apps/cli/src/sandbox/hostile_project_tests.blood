@@ -4,9 +4,8 @@ namespace purgatory
 
 test "a project can't name any place of the user as a part of its repository" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home"])?
         defer temp.close_quiet()
-        std.sys.Fs.make_dir_all("$at/home")?
         for (name, setup) in [
             ("env", "ln -s ../.env state/rr-cache"),
             ("env-as-folder", "ln -s ../.env state/info"),

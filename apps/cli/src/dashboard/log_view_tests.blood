@@ -131,8 +131,7 @@ test "the log is one key away, and accept shows the changes first" {
         let _ = dashboard.press(back)
         assert !dashboard.shows_log && dashboard.focus is .Files
     }
-    let _ = dashboard.press(.Escape)
-    for key in [Key.Log, Key.Escape] { let _ = dashboard.press(key) }
+    for key in [Key.Escape, Key.Log, Key.Escape] { let _ = dashboard.press(key) }
     assert dashboard.focus is .Sandboxes
 
     // Back in the list of a narrow screen, the log is gone, so the key opens it again.
@@ -144,8 +143,7 @@ test "the log is one key away, and accept shows the changes first" {
 
 test "each sandbox shows its own log" {
     let dashboard = dashboard_with_log([printed("mine\n")])
-    let _ = dashboard.press(.Left)
-    let _ = dashboard.press(.Down)
+    for key in [Key.Left, Key.Down] { let _ = dashboard.press(key) }
     assert dashboard.shows_log && dashboard.wish() == .Some(.Follow { id: "box1" })
     assert !draw_at(mut dashboard, 120, 36).contains("│ mine")
     dashboard.asked = dashboard.wish()

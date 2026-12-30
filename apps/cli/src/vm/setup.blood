@@ -95,7 +95,7 @@ priv fn set_up_machines(home: str, agreed: vm_parts.Plan, signals: std.sys.Signa
         if plan.library is .Homebrew(command) {
             vm_parts.install_library(command, { progress => shown.goes_on(progress, signals) })?
             // Homebrew can also be content with something that doesn't work here.
-            if !(machine_plan(home, false)?.library is .There(_)) { fail vm_parts.Problem.HomebrewFailed { reason: "it installed no libkrun that Purgatory can use." } }
+            if !(machine_plan(home, false)?.library is .There) { fail vm_parts.Problem.HomebrewFailed { reason: "it installed no libkrun that Purgatory can use." } }
         }
         vm_parts.fetch_parts(plan.downloads, folder, { progress => shown.goes_on(progress, signals) })?
         if plan.makes_disk { make_first_disk(home, signals, mut shown)? }
