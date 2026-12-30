@@ -123,7 +123,7 @@ priv fn fill_disk(home: str, making: str, signals: std.sys.SignalWatcher, mut sh
     }
     let job = microvm.Job { program: ["/bin/sh", "-c", MAKE_DISK, "sh", "$PROXY_PORT"], env: ["PATH=$MACHINE_PATH", "HOME=/root"], cwd: "/", user: 0 }
     let rules = SandboxRules { writable: [making.clone()], unreadable: secret_paths(home), sandboxes: .Some(purgatory.clone()) }
-    let command = machine_call(machine, job, gates, move rules, vm_folder(purgatory))?
+    let command = machine_call(machine, .Some(job), gates, move rules, vm_folder(purgatory))?
     let blocked = std.sync.Mutex.new<Vec<gateway.Refusal>>([])
     defer { let _ = std.sync.Mutex.into_inner(move blocked) }
     let said = scope {

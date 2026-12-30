@@ -9,8 +9,9 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
     try {
         provide { Machine } {
             match args.get_cloned(0) ?? "" {
-                word if word == AS_MACHINE || word == IN_MACHINE => provide { std.Unsafe } { provide { microvm.Krun, microvm.Loader } { run_machine_mode(args)? } },
+                word if word == AS_MACHINE || word == IN_MACHINE || word == KEEP_MACHINE || word == JOIN_MACHINE || word == END_MACHINE => provide { std.Unsafe } { provide { microvm.Krun, microvm.Loader } { run_machine_mode(args)? } },
                 word if word == AS_REACHING => provide { std.Unsafe } { provide { gateway.Curl } { gateway.reach_host(args.get_cloned(1) ?? "", args.get_cloned(2) ?? "", args.get_cloned(3) ?? "")? } },
+                word if word == AS_KEEPER => run_as_keeper(args),
                 word if word == INSIDE => run_inside(args)?,
                 word if word == AS_SSH => run_as_ssh(args)?,
                 _ => answer(parse_request(args)?)?,
@@ -24,6 +25,10 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
         }
         Error.Stopped(status) => {
             let _ = refuse(Error.Stopped(status))
+            status
+        }
+        Error.MachineStopped(status) => {
+            let _ = refuse(Error.MachineStopped(status))
             status
         }
         std.sys.IoError { kind, path } => failed(.SystemFailed, system_trouble(kind, path))
@@ -97,7 +102,9 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             let now = std.sys.Clock.wall()
             let ink = ink_for(1)
             for box in boxes {
-                print_line(if json { json_line(box.described()) } else { "${ink.paint(STRONG, box.id)}  ${ink.paint(QUIET, plain_text.padded(age_of(box.copy_began, now.ns), 10))}  ${plain_text.named(box.original)}" })?
+                let power: Option<Power> = if box.isolation is .Vm { .Some(if box.standing().is_some() { .On } else { .Off }) } else { .None }
+                let about_vm = if power is .Some(.On) { ink.paint(QUIET, "  (virtual machine is on)") } else { "" }
+                print_line(if json { json_line(Description { vm: power, ..box.described() }) } else { "${ink.paint(STRONG, box.id)}  ${ink.paint(QUIET, plain_text.padded(age_of(box.copy_began, now.ns), 10))}  ${plain_text.named(box.original)}$about_vm" })?
             }
             if boxes.is_empty() && !json { say("No sandboxes. 'purgatory run' makes one.") }
         }
@@ -125,6 +132,25 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             say("Removed the key for $name.")
         }
         .VmSetup(wish) => return set_up_and_report(home, wish)?,
+        .VmStart { id, launch, options, json, log } => {
+            let is_new = id.is_none()
+            if is_new { check_for_machine(launch)? }
+            let box = if is_new { new_sandbox(home, log, .Vm)? } else { find_sandbox(home, ".", id)? }
+            let standing = turn_on(box, home, launch, options) catch {
+                e => {
+                    if is_new { discard_and_log(box)? }
+                    fail e
+                }
+            }
+            let given = standing.options()
+            if json { print_line(json_line(Description { vm: .Some(.On), ..box.described() }))? }
+            say("The virtual machine of sandbox ${box.id} is on. ${if given.is_empty() { "Nothing in it can reach the network." } else { "Everything in it runs with ${std.text.join(given, " ")}." }}")
+            say("To run commands in it: purgatory exec ${box.id} COMMAND. To turn it off: purgatory vm stop ${box.id}")
+        }
+        .VmStop(id) => {
+            let box = find_sandbox(home, ".", id)?
+            say(if turn_off(box, home)? { "The virtual machine of sandbox ${box.id} is off. Its files stay." } else { "The virtual machine of sandbox ${box.id} was already off." })
+        }
         .MakeConfig { json } => say("Made ${plain_text.named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
         .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
         .Diff { id, paths, only_list, format } => print_diff(find_sandbox(home, ".", id)?, home, paths, only_list, format)?,

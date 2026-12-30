@@ -21,6 +21,9 @@ priv enum Request {
     KeyRemove { name: str }
     /// Gets the parts for virtual machines.
     VmSetup(SetupWish)
+    /// Lets the machine of this sandbox stay on, or without an id that of a new one. `options` are those of `launch`.
+    VmStart { id: Option<str>, launch: Launch, options: Vec<str>, json: bool, log: LogWish }
+    VmStop { id: Option<str> }
     /// The log of one sandbox, or without an id of all.
     Logs { id: Option<str>, format: LogFormat, follow: bool }
     /// About the changes at these paths, or without one about all of them.
@@ -257,10 +260,48 @@ priv fn parse_key_request(args: Vec<str>) -> Request fails { Misuse } {
     if doing == "set" { .KeySet(name) } else { .KeyRemove(name) }
 }
 
-/// `setup [--plan] [--json] [--yes] [--digest DIGEST] [--agents AGENTS] [--without-homebrew]`
+/// `setup`, `start` or `stop`
 priv fn parse_vm_request(args: Vec<str>) -> Request fails { Misuse } {
-    if args.get_cloned(0) != .Some("setup") { fail misuse("'purgatory vm' takes setup.", "To see what virtual machines need: purgatory vm setup --plan") }
-    let rest = args.slice(1, args.len())
+    let rest = args.slice(std.num.min(args.len(), 1), args.len())
+    match args.get_cloned(0) ?? "" {
+        "setup" => parse_setup(rest)?,
+        "start" => parse_start(rest)?,
+        "stop" => {
+            if rest.len() > 1 || (rest.get_cloned(0) ?? "").starts_with("-") { fail misuse("'purgatory vm stop' takes the ID of one sandbox and nothing else.", "Type it like this: purgatory vm stop ID. 'purgatory list' shows the IDs.") }
+            .VmStop { id: rest.get_cloned(0) }
+        }
+        _ => fail misuse("'purgatory vm' takes setup, start or stop.", "To see what virtual machines need: purgatory vm setup --plan"),
+    }
+}
+
+/// `[ID] [--json] [LOG OPTION...] [OPTION...]`
+priv fn parse_start(args: Vec<str>) -> Request fails { Misuse } {
+    let id: Option<str> = if (args.get_cloned(0) ?? "-").starts_with("-") { .None } else { args.get_cloned(0) }
+    let (options, log, json): (Vec<str>, LogWish, bool) = ([], LogWish {}, false)
+    for arg in args.slice(if id.is_some() { 1 } else { 0 }, args.len()) {
+        if arg == "--json" { json = true } else if !parse_log_option(mut log, arg) { options.push(arg.clone()) }
+    }
+    if id is .Some(known) && log != (LogWish {}) { fail misuse("Sandbox $known keeps the log that it began with.", "Leave the option out.") }
+    let launch = parse_machine_options(options)?
+    .VmStart { id, launch, options, json, log }
+}
+
+/// What a machine that stays on allows to everything in it.
+priv fn parse_machine_options(options: Vec<str>) -> Launch fails { Misuse } {
+    let launch = Launch { command: [] }
+    let at: u64 = 0
+    while at < options.len() {
+        let option = plain_text.split_value(options[at]).0.clone()
+        if option == "--vm" || !option.starts_with("-") { fail misuse("'purgatory vm start' can't take '$option'.", "It takes the ID of a sandbox, or none for a new one, and then options such as --allow npm.") }
+        if option == "--env" || option == "--cwd" { fail misuse("$option belongs to a command, and not to the machine.", "Give it to each command: purgatory exec ID $option VALUE COMMAND") }
+        at = parse_option(mut launch, options, at)?
+    }
+    launch
+}
+
+/// `[--plan] [--json] [--yes] [--digest DIGEST] [--agents AGENTS] [--without-homebrew]`
+priv fn parse_setup(args: Vec<str>) -> Request fails { Misuse } {
+    let rest = args.clone()
     let wish = SetupWish { digest: take_value(mut rest, "--digest", "--digest needs the digest of the plan.", "purgatory vm setup --yes --digest DIGEST")? }
     if take_value(mut rest, "--agents", "--agents needs the names of coding agents, or none.", "purgatory vm setup --agents codex,pi")? is .Some(names) { wish.agents = parse_agents(names)? }
     for option in rest {

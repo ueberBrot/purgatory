@@ -46,12 +46,12 @@ pub struct Served { pub port: u16, pub lines: str, pub servers: str }
 
 /// Only the kernels know these numbers.
 const STREAMS: u32 = 5_000
-priv fn channel_out(i: u64) -> u32 { STREAMS + 1 + i.to_u32() }
+priv fn channel_out(i: u64) -> u32 { 50_000 + i.to_u32() }
 priv fn channel_in(i: u64) -> u32 { 100_000 + 2 * i.to_u32() }
 
 /// The sockets of the host that the machine can reach, each with its number.
 priv fn channels_of(machine: Machine) -> Vec<(u32, str)> {
-    let channels: Vec<(u32, str)> = [(STREAMS, machine.streams())]
+    let channels: Vec<(u32, str)> = [(STREAMS + place.to_u32(), machine.streams(place)) for place in 0..MOST_JOBS]
     for i in 0..machine.outward.len() { channels.push((channel_out(i), machine.outward[i].socket.clone())) }
     for i in 0..machine.served.len() {
         channels.push((channel_in(i), machine.served[i].lines.clone()))
@@ -75,8 +75,11 @@ const MOST_CONNECTIONS: u32 = 512
 /// The socket by which other processes start programs in the machine.
 pub fn Machine.control(machine: Machine) -> str { "${machine.own}/control" }
 
-/// Where programs bring their input, output and errors.
-pub fn Machine.streams(machine: Machine) -> str { "${machine.own}/streams" }
+/// How many programs can run in a machine at once. Each one has a place there.
+pub const MOST_JOBS: u64 = 32
+
+/// Where the program at this place brings its input, output and errors.
+pub fn Machine.streams(machine: Machine, place: u64) -> str { "${machine.own}/streams-$place" }
 
 /// What the machine sees as `/` until it has its disk. It makes folders in there to reach that.
 pub fn Machine.first_root(machine: Machine) -> str { "${machine.own}/root" }
@@ -101,6 +104,46 @@ priv fn end_with(owner: i32) needs { Loader, std.os.Libc, std.sys.Clock, std.tas
             std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS))
         }
     }
+}
+
+/// Runs the machine without a program, until somebody ends it. Answers whether it ended as it should. `start_machine` is
+/// the one of `Job.run`.
+pub fn keep_running(start_machine: std.sys.Command) -> bool needs { Loader, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    let owner = Loader.parent()
+    let child = spawn_machine(start_machine)?
+    defer child.abort()
+    let complaints = std.bytes.Bytes.new()
+    loop {
+        if Loader.parent() != owner { return false }
+        let ended = child.wait_within(LOOK_AGAIN_NS)?
+        let _ = child.read_stderr_within(mut complaints, 0) catch { std.sys.IoError { .. } => 0 }
+        if ended is .Some(exit) {
+            std.os.write_raw_all(2, complaints) ?? ()
+            break exit == .Code(0)
+        }
+        if complaints.len() > MOST_COMPLAINTS { complaints.clear() }
+    }
+}
+
+/// Ends a machine that runs, with everything in it, once its disk has everything.
+pub fn Machine.end(machine: Machine) needs { Krun, Loader } fails { Broken } {
+    let starter = load(machine.starter)?
+    let error: [u64; 1] = [0]
+    let controller = reach(machine, starter)?
+    let _ = Krun.signal(starter.at("krun_init_controller_signal_entrypoint")?, controller, END, mut error)
+    starter.check("ending the machine", error)?
+}
+
+/// Waits until the machine is up.
+priv fn reach(machine: Machine, starter: Library) -> u64 needs { Krun, Loader } fails { Broken } {
+    let error: [u64; 1] = [0]
+    let controller = Krun.reach(starter.at("krun_init_controller_open")?, std.bytes.of_str(machine.control()), LONGEST_START_MS, mut error)
+    starter.check("reaching the machine", error)?
+    controller
+}
+
+priv fn spawn_machine(start_machine: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.spawn_io(start_machine, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })?
 }
 
 priv fn start(machine: Machine) needs { Krun, Loader } fails { Broken } {

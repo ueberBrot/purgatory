@@ -96,32 +96,61 @@ const MAIN: str = """
     while :; do sleep 1000 & wait $$!; done
     """
 
-/// Starts the program in its folder, once the folders and the ways to the host are there. With a channel, it brings the
+/// Starts the program in its folder, once the folders and the ways to the host are there. Outside a terminal, it brings the
 /// program's input, output and errors over three connections of its own, because the control socket moves one byte at a time.
 /// Pipes are in between, because no program can open a socket as `/dev/stdout`. What still runs when the program has ended
-/// doesn't hold up the end.
+/// doesn't hold up the end. When the host is gone before that, everything in the program's session ends.
 const START: str = """
     use strict;
+    use POSIX ();
     use Socket;
-    my ($$channel, $$folder, @program) = @ARGV;
+    my ($$way, $$channel, $$folder, @program) = @ARGV;
     select(undef, undef, undef, 0.005) until -e "/run/purgatory-ready";
     chdir $$folder or die "$$folder: $$!\n";
     sub become { exec { $$program[0] } @program or do { print STDERR "$$program[0]: $$!\n"; exit($$!{ENOENT} ? 127 : 126) } }
-    become() unless $$channel;
-
-    $$SIG{PIPE} = "IGNORE";
-    my @host = map {
+    sub session_of {
+        open(my $$file, "<", "/proc/$$_[0]/stat") or return 0;
+        (split " ", (<$$file> // "") =~ s/.*[)] //sr)[3] // 0;
+    }
+    sub line_out {
         my $$line;
         socket($$line, 40, SOCK_STREAM, 0) && connect($$line, pack("S S L L C x3", 40, 0, $$channel, 2, 0)) or die "channel: $$!\n";
         $$line;
-    } 0 .. 2;
+    }
+    # In a process that isn't a child of the program, which could wonder about it.
+    sub end_with_host {
+        my ($$host, $$session, @others) = @_;
+        my $$first = fork // die "fork: $$!\n";
+        if ($$first) { waitpid($$first, 0); return }
+        exit if fork;
+        POSIX::setsid();
+        close $$_ for @others, *STDIN, *STDOUT, *STDERR;
+        exit if sysread($$host, my $$word, 1);
+        while (my @left = grep { session_of($$_) == $$session } map { m{([0-9]+)$$} } glob "/proc/[0-9]*") {
+            kill "KILL", @left;
+            select(undef, undef, undef, 0.01);
+        }
+        exit;
+    }
+    my $$presence = line_out();
+    if ($$way eq "terminal") {
+        end_with_host($$presence, session_of($$$$));
+        close $$presence;
+        become();
+    }
+
+    $$SIG{PIPE} = "IGNORE";
+    my @host = map { line_out() } 0 .. 2;
     pipe(my $$input, my $$to_input) && pipe(my $$output, my $$to_output) && pipe(my $$errors, my $$to_errors) or die "pipe: $$!\n";
     my $$program = fork // die "fork: $$!\n";
     if (!$$program) {
+        POSIX::setsid();
         open(STDIN, "<&", $$input) && open(STDOUT, ">&", $$to_output) && open(STDERR, ">&", $$to_errors) or exit 126;
         $$SIG{PIPE} = "DEFAULT";
         become();
     }
+    end_with_host($$presence, $$program, @host, $$input, $$to_input, $$output, $$to_output, $$errors, $$to_errors);
+    close $$presence;
     close $$_ for $$input, $$to_output, $$to_errors;
     if (!fork) {
         close $$_ for $$output, $$errors, @host[1, 2];

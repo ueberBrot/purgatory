@@ -21,6 +21,10 @@ test "programs read a word that says what they can do" {
         (.SetupFailed(.HomebrewFailed("no")), "setup_failed"),
         (.SetupFailed(.Cancelled), "stopped"),
         (.MachineBusy("ab12"), "still_running"),
+        (.MachineOn("ab12"), "still_running"),
+        (.OtherMachine { id: "ab12", missing: ["--allow npm"], options: [] }, "still_running"),
+        (.KeeperFailed { code: .NoLogin, problem: "No.", fix: "Yes." }, "no_login"),
+        (.NoMachine("ab12"), "misuse"),
         (.NoKey("A"), "no_login"),
         (.NoCurl, "sandbox_unavailable"),
     ]
@@ -28,6 +32,12 @@ test "programs read a word that says what they can do" {
         assert e.code().word() == word
         assert e.text().ends_with("\n\ncode: $word")
     }
+}
+
+test "a machine that lacks something can be started again with everything" {
+    let e = Error.OtherMachine { id: "ab12", missing: ["--allow npm"], options: ["--auth codex", "--listen 3000"] }
+    assert e.trouble().problem.contains("without --allow npm")
+    assert e.trouble().fix.ends_with("purgatory vm stop ab12 && purgatory vm start ab12 --auth codex --listen 3000 --allow npm")
 }
 
 test "a message shows a hostile name in quotes" {

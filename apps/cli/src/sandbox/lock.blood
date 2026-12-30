@@ -11,7 +11,7 @@ priv fn hold_sandbox(box: Sandbox, how: std.os.FlockMode) -> std.os.Fd
     }
     errdefer std.sys.Fs.close_quiet(move fd)
     try { std.sys.Fs.lock(fd, how)? } catch {
-        std.sys.IoError { kind, .. } if kind is .WouldBlock => fail .StillRunning(box.id.clone()),
+        std.sys.IoError { kind, .. } if kind is .WouldBlock => if box.standing().is_some() { fail .MachineOn(box.id.clone()) } else { fail .StillRunning(box.id.clone()) },
         _ => ?,
     }
     // Meanwhile, an accept or a discard can have ended.
@@ -20,9 +20,12 @@ priv fn hold_sandbox(box: Sandbox, how: std.os.FlockMode) -> std.os.Fd
 }
 
 /// Whether a command holds the sandbox. Asking takes no lock, so it is in nobody's way.
-priv fn is_running(box: Sandbox) -> bool needs { std.sys.Fs } {
+priv fn is_running(box: Sandbox) -> bool needs { std.sys.Fs } { is_locked(box.lock_file()) }
+
+/// Whether another process has a lock on the file.
+priv fn is_locked(file: str) -> bool needs { std.sys.Fs } {
     // The first command makes the file. Without it, or without the sandbox, nothing runs.
-    let lock = std.sys.Fs.open(box.lock_file(), .ReadNonBlockNoFollow) catch {
+    let lock = std.sys.Fs.open(file, .ReadNonBlockNoFollow) catch {
         std.sys.IoError { .. } => return false
     }
     defer std.sys.Fs.close_quiet(move lock)

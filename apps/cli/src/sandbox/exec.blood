@@ -28,6 +28,8 @@ pub struct Launch {
     /// The terminal that an interactive command talks to. Without one, the command gets Purgatory's own input and output,
     /// but nothing that is typed.
     pub terminal: Option<UserTerminal> = .None
+    /// Whether this is no command, but a virtual machine that stays on for others.
+    pub stays: bool = false
 }
 
 /// How a command ended.
@@ -99,12 +101,16 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     let lock = hold_sandbox(box, .Shared)?
     defer std.sys.Fs.close_quiet(move lock)
     let in_machine = box.isolation is .Vm
+    if in_machine && !launch.stays && box.standing() is .Some(standing) { return run_in_standing(box, home, launch, standing, held, blocked, mut begun)? }
     let disks = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with(move disks) { move disk => std.sys.Fs.close_quiet(move disk) }
     if in_machine {
         disks.push_linear(hold_disk(box)?)
         disks.push_linear(vm_parts.hold_use(vm_folder(purgatory_folder(home)?))?)
+        // One that was killed can have left it.
+        forget_standing(box)
     }
+    defer { if launch.stays { forget_standing(box) } }
     let lent = lend_keys(box, home, launch)?
     defer delete_certificates(lent)
     let gates: Option<Gates> = if in_machine || platform.is_linux() { .Some(make_gates()?) } else { .None }
@@ -127,6 +133,7 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     announce(box, .Started)
     let run = recorder.run.clone()
     defer { begun = .Some(move recorder) }
+    if launch.stays && gates is .Some(own) { note_standing(box, launch, std.sys.Fs.resolve(own.folder)?, inner_port, lent)? }
     scope {
         let serving = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         serving.push_linear(fork { serve_proxy(proxy, address.key, launch.allow, lent.keeper, blocked, box, run) })
@@ -145,7 +152,10 @@ priv fn serve_proxy(listener: std.os.Fd, key: str, allowed: Vec<gateway.NetworkR
     needs { SessionReading, gateway.NetworkReading, gateway.SecureLines, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks }
 {
     gateway.serve_each(.Clients(listener.borrow().raw_fd())) { client =>
-        gateway.serve_proxy_client(client, key, allowed, keeper, { => key.is_empty() || is_from_run(client, run) }) { attempt => note_attempt(box, run, blocked, attempt) }
+        gateway.serve_proxy_client(client, key, allowed, keeper, { => key.is_empty() || is_from_run(client, run) }) { attempt =>
+            if platform.is_there(box.refusals_file()) { note_for_commands(box, attempt, blocked) }
+            note_attempt(box, run, blocked, attempt)
+        }
     }
 }
 
@@ -234,10 +244,7 @@ const WITHOUT_READING: str = """
 priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys, gates: Option<Gates>, proxy: gateway.ProxyAddress, door: Option<SshDoor>, run: str) -> std.sys.Command
     needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Error, std.sys.IoError }
 {
-    let cwd = std.path.normalize(std.path.join(box.project(), launch.cwd))
-    let own: Vec<str> = [box.project(), box.home(), box.temp()]
-    if !(own.any() { folder => cwd == folder || cwd.starts_with("$folder/") }) { fail .OutsideOfCopy(launch.cwd.clone()) }
-    if (try std.sys.Fs.list(cwd)).is_err() { fail .NoFolderInCopy(launch.cwd.clone()) }
+    let cwd = place_in(box, launch.cwd)?
     if box.isolation is .Vm && gates is .Some(own) { return machine_command(box, home, launch, lent, own, proxy, cwd, run)? }
     let env = command_environment(box, launch.env, proxy, launch.allow, door, lent)
     check_program(launch.command[0], cwd, env)?
@@ -274,6 +281,15 @@ priv fn sandboxed_command(box: Sandbox, home: str, launch: Launch, lent: LentKey
     command.append_cloned(launch.command)
     call.append_move(confined(rules, command)?)
     command_of(call, cwd, others)
+}
+
+/// The folder that a command begins in, seen from the copy of the project.
+priv fn place_in(box: Sandbox, folder: str) -> str needs { std.sys.Fs } fails { Error } {
+    let cwd = std.path.normalize(std.path.join(box.project(), folder))
+    let own: Vec<str> = [box.project(), box.home(), box.temp()]
+    if !(own.any() { known => cwd == known || cwd.starts_with("$known/") }) { fail .OutsideOfCopy(folder.clone()) }
+    if (try std.sys.Fs.list(cwd)).is_err() { fail .NoFolderInCopy(folder.clone()) }
+    cwd
 }
 
 priv fn loads_code(entry: str) -> bool { entry.starts_with("DYLD_") || entry.starts_with("LD_") }

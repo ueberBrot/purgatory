@@ -41,7 +41,7 @@ The text can change in a new version, but the code stays the same. These are the
 | `review_outdated` | Something changed after you read the changes. Read them again |
 | `partly_accepted` | The project changed during the accept. The other changes are still in the sandbox |
 | `nothing_to_accept` | The sandbox has no such change |
-| `still_running` | A command still runs in the sandbox |
+| `still_running` | A command still runs in the sandbox, or its [virtual machine is on](../virtual-machines/#keep-the-machine-on) |
 | `unknown_sandbox` | You accepted or discarded the sandbox, or it never existed |
 | `cannot_copy` | Purgatory cannot copy this project |
 | `no_login` | A key or a login that the command should use is missing or too old |
@@ -208,7 +208,7 @@ const sandbox = await createSandbox({ vm: true });
 
 `planMachines` downloads nothing. `setUpMachines` gets only what the plan names. If something else is missing by then, it throws an error with the code `not_agreed`. To stop it, pass a `signal`. The next setup continues where it stopped.
 
-One command at a time runs in a machine. The adapters for TanStack AI and Pi Durable do not have this option yet.
+One command at a time runs in a machine, unless you [keep it on](../virtual-machines/#keep-the-machine-on). The adapters for TanStack AI and Pi Durable do not have this option yet.
 
 ### Events
 

@@ -1,0 +1,183 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+import { expect, vi } from "vite-plus/test";
+
+import { PURGATORY } from "../build-purgatory.ts";
+import { test as base } from "../world.ts";
+import type { World } from "../world.ts";
+import { cloneParts, hasMachines } from "./parts.ts";
+
+const start = async (world: World, ...options: string[]) => {
+  await cloneParts(path.dirname(world.logs));
+
+  const { stdout } = await world.purgatory("vm", "start", "--json", ...options);
+
+  return /"id":"(?<id>\w+)"/u.exec(stdout)?.groups?.id ?? "";
+};
+
+const test = base.extend<{ machine: { id: string; world: World } }>({
+  machine: async ({ world }, use) => {
+    const id = await start(world, "--listen", "38417");
+
+    try {
+      await use({ id, world });
+    } finally {
+      await world.purgatory("vm", "stop", id);
+    }
+  },
+});
+
+test.skipIf(!hasMachines)(
+  "several commands run at once in a machine that stays on",
+  async ({ machine: { id, world } }) => {
+    const wait =
+      "touch $TMPDIR/$0; until [ -e $TMPDIR/$1 ]; do sleep 0.1; done; echo $0";
+
+    const [one, two] = await Promise.all([
+      world.purgatory("exec", id, "sh", "-c", `${wait}; exit 3`, "one", "two"),
+      world.purgatory("exec", id, "sh", "-c", wait, "two", "one"),
+    ]);
+
+    expect(one).toMatchObject({ status: 3, stdout: "one\n" });
+    expect(two).toMatchObject({ status: 0, stdout: "two\n" });
+
+    const listed = await world.purgatory("list", "--json");
+
+    expect(listed.stdout).toContain('"vm":"on"');
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a server goes on in a machine until that is turned off",
+  async ({ machine: { id, world } }) => {
+    const served = await world.purgatory(
+      "exec",
+      id,
+      "sh",
+      "-c",
+      "nohup python3 -m http.server 38417 > /dev/null 2>&1 &"
+    );
+
+    expect(served.status).toBe(0);
+
+    await vi.waitFor(
+      async () => {
+        const answer = await fetch("http://127.0.0.1:38417/notes.txt");
+
+        await expect(answer.text()).resolves.toBe("original\n");
+      },
+      { interval: 200, timeout: 10_000 }
+    );
+
+    const stopped = await world.purgatory("vm", "stop", id);
+
+    expect(stopped.status).toBe(0);
+    await expect(fetch("http://127.0.0.1:38417/")).rejects.toThrow("fetch");
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a stopped command takes its processes along",
+  async ({ machine: { id, world } }) => {
+    const work = "sleep 60 & echo $! > pid; echo up; wait";
+
+    const running = spawn(PURGATORY, ["exec", id, "sh", "-c", work], {
+      cwd: world.project,
+      env: world.env,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+
+    await once(running.stdout, "data");
+    const look = ["exec", id, "sh", "-c", "kill -0 $(cat pid)"];
+
+    await expect(world.purgatory(...look)).resolves.toMatchObject({
+      status: 0,
+    });
+
+    running.kill("SIGKILL");
+
+    await vi.waitFor(
+      async () => {
+        const { status } = await world.purgatory(...look);
+
+        expect(status).toBe(1);
+      },
+      { interval: 100, timeout: 10_000 }
+    );
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a command gets no more than its machine has",
+  async ({ machine: { id, world } }) => {
+    const refused = await world.purgatory(
+      "exec",
+      id,
+      "--allow",
+      "example.com",
+      "true"
+    );
+
+    expect(refused.status).toBe(125);
+    expect(refused.stderr).toContain("code: still_running");
+    expect(refused.stderr).toContain(
+      `purgatory vm stop ${id} && purgatory vm start ${id} --listen 38417 --allow example.com`
+    );
+
+    const blocked = await world.purgatory(
+      "exec",
+      id,
+      "curl",
+      "-s",
+      "-m",
+      "5",
+      "https://example.com"
+    );
+
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toContain("example.com");
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "changes are accepted only after the machine is off",
+  async ({ machine: { id, world } }) => {
+    await world.purgatory("exec", id, "sh", "-c", "echo changed > notes.txt");
+
+    for (const command of ["accept", "discard"]) {
+      // oxlint-disable-next-line no-await-in-loop -- The second must not run while the first one looks at the sandbox.
+      const refused = await world.purgatory(command, id);
+
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain(
+        `fix: Turn it off first: purgatory vm stop ${id}`
+      );
+    }
+
+    await world.purgatory("vm", "stop", id);
+
+    const accepted = await world.purgatory("accept", id);
+
+    expect(accepted.status).toBe(0);
+    await expect(readFile(world.notes, "utf-8")).resolves.toBe("changed\n");
+  }
+);
+
+test.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
+  "no sandbox is left when its machine can't start",
+  async ({ world }) => {
+    const refused = await world.purgatory("vm", "start");
+
+    expect(refused.status).toBe(125);
+    expect(refused.stderr).toContain("code: vm_not_ready");
+    expect(existsSync(path.join(path.dirname(world.logs), "vm"))).toBeFalsy();
+
+    const listed = await world.purgatory("list", "--json");
+
+    expect(listed.stdout).not.toContain('"id"');
+  }
+);

@@ -1,7 +1,7 @@
 namespace purgatory
 
 /// A key that a command uses without seeing it, as `--key` asks for it.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct KeyWish {
     /// The variable that the command reads it from.
     pub name: str
@@ -45,6 +45,12 @@ priv fn parse_key_wish(text: str) -> Option<KeyWish> {
         if !hosts.contains(host) { hosts.push(host.clone()) }
     }
     .Some(KeyWish { name, hosts, header })
+}
+
+/// The wish as after `--key`.
+pub fn KeyWish.text(wish: KeyWish) -> str {
+    let header = if wish.header is .Some(only) { ":$only" } else { "" }
+    "${wish.name}$header${if header.is_empty() && wish.hosts == hosts_of_key(wish.name) { "" } else { "@${std.text.join(wish.hosts, ",")}" }}"
 }
 
 /// Whether it can be the name of a variable, and of a file.

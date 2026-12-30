@@ -1,0 +1,54 @@
+namespace purgatory
+
+priv fn standing_with(options: Vec<str>) -> Standing fails { Misuse } {
+    let launch = parse_machine_options(options)?
+    Standing {
+        folder: "/f", keeper: 1, proxy: 1, allow: [rule.text() for rule in launch.allow], listen: launch.listen, keys: launch.keys,
+        codex_login: launch.codex_login, variables: Map.new(), certificates: "",
+    }
+}
+
+test "a command may leave out what its machine has, and can't add to it" {
+    let standing = standing_with(["--allow", "npm", "--allow", "*.example.com", "--allow", "localhost:5432", "--listen", "3000", "--key", "MY_KEY@a.b", "--auth", "codex"])?
+    let cases: Vec<(str, str)> = [
+        ("--listen 3000", ""),
+        ("--allow registry.npmjs.org", ""),
+        ("--allow api.example.com --allow *.example.com", ""),
+        ("--allow localhost:5432 --key MY_KEY@a.b --auth codex", ""),
+        ("--allow a.b", ""),
+        ("--allow other.org --listen 3001", "--allow other.org --listen 3001"),
+        ("--allow *.other.org", "--allow *.other.org"),
+        ("--allow internet", "--allow internet"),
+        ("--allow localhost:80", "--allow localhost:80"),
+        ("--key MY_KEY@c.d", "--key MY_KEY@c.d"),
+        ("--key OPENAI_API_KEY", "--key OPENAI_API_KEY"),
+    ]
+    for (options, missing) in cases { assert std.text.join(standing.lacks(parse_machine_options(options.split(" "))?), " ") == missing }
+    assert standing.lacks(Launch { command: ["ls"] }).is_empty()
+    assert standing_with([])?.lacks(parse_machine_options(["--auth", "codex"])?) == ["--auth codex"]
+    assert standing_with(["--allow", "internet"])?.lacks(parse_machine_options(["--allow", "npm", "--allow", "*.other.org"])?).is_empty()
+}
+
+test "a machine starts again with the options that it names" {
+    for options in ["", "--auth codex", "--key MY_KEY@a.b,c.d --allow e.f --listen 3000 --listen 3001", "--allow *.example.com --allow localhost:5432"] {
+        let words: Vec<str> = if options.is_empty() { [] } else { options.split(" ") }
+        assert std.text.join(standing_with(words)?.options(), " ") == options
+    }
+}
+
+test "a file that a killed Purgatory left behind is no machine" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = Sandbox { id: "ab12", root: at, original: "/o", isolation: .Vm }
+        assert box.standing().is_none()
+        let standing = standing_with(["--listen", "3000"])?
+        std.sys.write_text(box.standing_file(), std.json.encode(standing))?
+        assert box.standing().is_none()
+        let disk = hold_disk(box)?
+        defer std.sys.Fs.close_quiet(move disk)
+        assert box.standing() == .Some(standing)
+        std.sys.write_text(box.standing_file(), "not json")?
+        assert box.standing().is_none()
+    }
+}

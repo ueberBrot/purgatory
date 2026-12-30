@@ -2,6 +2,7 @@ namespace purgatory
 
 /// Tells which processes there are, and which session each one belongs to.
 pub shareable extern service SessionReading {
+    fn own_number() -> i32 = "getpid";
     @target(os: "macos")
     fn list_processes(kind: u32, filter: u32, mut into: [u8]) -> i32 = "proc_listpids";
     @target(os: "macos")
