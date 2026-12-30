@@ -24,6 +24,8 @@ priv enum Request {
     /// Lets the machine of this sandbox stay on, or without an id that of a new one. `options` are those of `launch`.
     VmStart { id: Option<str>, launch: Launch, options: Vec<str>, json: bool, log: LogWish }
     VmStop { id: Option<str> }
+    /// Deletes the parts for virtual machines.
+    VmRemove
     /// The log of one sandbox, or without an id of all.
     Logs { id: Option<str>, format: LogFormat, follow: bool }
     /// About the changes at these paths, or without one about all of them.
@@ -39,8 +41,8 @@ priv enum Request {
     McpConfig { server: ServerOptions }
     Ui { look: Option<Look> }
     Upgrade
-    /// With `purge`, the sandboxes, the logs and the settings go, too.
-    Uninstall { purge: bool }
+    /// With `purge`, the sandboxes, the logs, the keys and the settings go, too. With `agreed`, nobody is asked about that.
+    Uninstall { purge: bool, agreed: bool = false }
 }
 
 @derive(Eq, Copy)
@@ -87,7 +89,10 @@ priv fn parse_request(args: Vec<str>) -> Request fails { Misuse } {
         "version" | "--version" | "-V" | "-v" => .Version,
         "guide" => { expect_nothing(command, rest)?; .Guide }
         "upgrade" => { expect_nothing(command, rest)?; .Upgrade }
-        "uninstall" => .Uninstall { purge: parse_flag(command, "--purge", rest)? },
+        "uninstall" => {
+            for option in rest { if option != "--purge" && option != "--yes" { fail unknown_option(option, ["--purge", "--yes"]) } }
+            .Uninstall { purge: rest.contains("--purge"), agreed: rest.contains("--yes") }
+        }
         "run" => {
             let (launch, accept, log, isolation) = parse_launch(rest, "purgatory run")?
             .Run { launch, accept, log, isolation }
@@ -260,7 +265,7 @@ priv fn parse_key_request(args: Vec<str>) -> Request fails { Misuse } {
     if doing == "set" { .KeySet(name) } else { .KeyRemove(name) }
 }
 
-/// `setup`, `start` or `stop`
+/// `setup`, `start`, `stop` or `remove`
 priv fn parse_vm_request(args: Vec<str>) -> Request fails { Misuse } {
     let rest = args.slice(std.num.min(args.len(), 1), args.len())
     match args.get_cloned(0) ?? "" {
@@ -270,7 +275,11 @@ priv fn parse_vm_request(args: Vec<str>) -> Request fails { Misuse } {
             if rest.len() > 1 || (rest.get_cloned(0) ?? "").starts_with("-") { fail misuse("'purgatory vm stop' takes the ID of one sandbox and nothing else.", "Type it like this: purgatory vm stop ID. 'purgatory list' shows the IDs.") }
             .VmStop { id: rest.get_cloned(0) }
         }
-        _ => fail misuse("'purgatory vm' takes setup, start or stop.", "To see what virtual machines need: purgatory vm setup --plan"),
+        "remove" => {
+            if !rest.is_empty() { fail misuse("'purgatory vm remove' takes nothing else.", "It deletes the parts that all virtual machines share. To delete a sandbox: purgatory discard ID") }
+            .VmRemove
+        }
+        _ => fail misuse("'purgatory vm' takes setup, start, stop or remove.", "To see what virtual machines need: purgatory vm setup --plan"),
     }
 }
 

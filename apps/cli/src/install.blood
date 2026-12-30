@@ -77,10 +77,30 @@ priv fn run_in_view(command: Vec<str>) needs { std.sys.Process } fails { Error, 
     if child.wait()? != .Code(0) { fail .InstallerFailed { program: command[0].clone() } }
 }
 
-/// Deletes all sandboxes, logs and settings. Before anything is gone, it fails when a command still runs.
+/// What Purgatory has in `~/.purgatory`.
+priv struct KeptData { boxes: Vec<Sandbox>, parts_bytes: u64 }
+
+/// Fails when something in there still runs.
+priv fn kept_data(home: str) -> KeptData needs { Machine } fails { Error, std.sys.IoError } {
+    let purgatory = purgatory_folder(home)?
+    check_nothing_runs(purgatory)?
+    let parts = vm_folder(purgatory)
+    KeptData { boxes: list_sandboxes(home)?, parts_bytes: if vm_parts.has_parts(parts) { vm_parts.used_room(parts) } else { 0 } }
+}
+
+/// The disks of the sandboxes share most of their room with other files, so only the parts have a size.
+priv fn kept_text(data: KeptData) -> str {
+    let parts = if data.parts_bytes > 0 { ", and about ${vm_parts.size_text(data.parts_bytes)} of parts for virtual machines" } else { "" }
+    "${if data.boxes.len() == 1 { "1 sandbox" } else { "${data.boxes.len()} sandboxes" }}, the logs, the keys and the settings$parts"
+}
+
+/// The sandboxes with changes that aren't in the project. One that can't be read may have some.
+priv fn unaccepted(boxes: Vec<Sandbox>) -> Vec<Sandbox> needs { Machine } { [box.clone() for box in boxes if (try has_changes(box)).ok() ?? true] }
+
+/// Deletes all sandboxes, logs, keys and settings. Before anything is gone, it fails when something still runs.
 priv fn delete_everything(home: str) needs { Machine } fails { Error, std.sys.IoError } {
     let purgatory = purgatory_folder(home)?
-    for box in list_sandboxes(home)? { if is_running(box) { fail if box.standing().is_some() { Error.MachineOn(box.id.clone()) } else { Error.StillRunning(box.id.clone()) } } }
+    check_nothing_runs(purgatory)?
     let paths = ["$purgatory/${entry.name}" for entry in std.sys.Fs.list(purgatory)?]
     // It waits for what still deletes the sandboxes that were discarded before.
     let call = deleting(paths, purgatory, "$purgatory/deleted")?

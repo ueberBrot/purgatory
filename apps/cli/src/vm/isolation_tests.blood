@@ -5,6 +5,9 @@ test "a sandbox from before there were machines has none" {
     let record = std.json.encode(box)
     assert record.contains("\"isolation\":\"vm\"") && std.json.decode<Sandbox>(record)? == box
     assert std.json.decode<Sandbox>(record.replace(",\"isolation\":\"vm\"", ""))?.isolation == .Native
+    // One from a later release can have a kind that nobody here knows. Then no command may run with another one.
+    let later: Option<Sandbox> = try std.json.decode<Sandbox>(record.replace("\"vm\"", "\"other\""))
+    assert later.is_none()
 }
 
 test "what only the host can do is refused in a machine" {

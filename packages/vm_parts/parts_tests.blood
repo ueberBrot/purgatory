@@ -251,3 +251,24 @@ test "a new version of an agent takes the place of the one before, and machines 
 test "a program says its version in its own words" {
     for (text, version) in [("codex-cli 0.180.0\n", "0.180.0"), ("2.1.352 (Claude Code)", "2.1.352"), ("1.12.0", "1.12.0"), ("pi 1.2", ""), ("1.2.x", ""), ("../../a", ""), ("", "")] { assert (version_in(text) ?? "") == version }
 }
+
+test "the parts go all at once, unless a machine or a setup needs them" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (folder, to) = ("${temp.path()}/vm", "${temp.path()}/old")
+        assert !has_parts(folder)
+        for name in ["agents/pi-1", "downloads", "kernel"] { std.sys.Fs.make_dir_all("$folder/$name")? }
+        assert has_parts(folder) && used_room("$folder/none") == 0
+        std.sys.write_text("$folder/downloads/half", "x")?
+        let use = hold_use(folder)?
+        let while_used = (try move_parts(folder, to)).ok() ?? true
+        std.sys.Fs.close_quiet(move use)
+        let setup = hold_folder(folder, { _progress => false })?
+        let while_set_up = (try move_parts(folder, to)).ok() ?? true
+        std.sys.Fs.close_quiet(move setup)
+        assert !while_used && !while_set_up && platform.is_there("$folder/agents/pi-1")
+        assert move_parts(folder, to)? && !has_parts(folder) && platform.is_there("$folder/downloads")
+        assert [platform.is_there("$to-$n") for n in 0u64..4] == [true, true, true, false]
+    }
+}

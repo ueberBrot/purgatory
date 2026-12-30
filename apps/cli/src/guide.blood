@@ -48,6 +48,7 @@ const HELP: str = """
                                                 --agents codex,pi gets only these coding agents for them, and
                                                 --agents none gets none. Otherwise, it gets those you have.
                                                 --without-homebrew downloads libkrun without Homebrew
+      purgatory vm remove                       delete these parts. The sandboxes and their files stay
 
     Keys and settings
       purgatory key set NAME                    store an API key or a token, which it asks for. A command uses it
@@ -67,7 +68,8 @@ const HELP: str = """
     Purgatory itself
       purgatory upgrade                         install the latest release
       purgatory uninstall [--purge]             remove it, also from the agents. --purge deletes the sandboxes,
-                                                the logs, the keys and the settings, too
+                                                the logs, the keys and the settings, too. It asks first, in a
+                                                terminal and without --yes
 
     Options for run, exec and mcp
       --allow HOST             a host it may reach: example.com, *.example.com, internet for all of them,

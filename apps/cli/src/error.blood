@@ -27,6 +27,8 @@ pub enum Error {
     /// Nobody said yes to the downloads, or only to others.
     NotAgreed { has_changed: bool }
     SetupFailed { problem: vm_parts.Problem }
+    /// Another Purgatory gets the parts for machines right now.
+    SetupRunning
     MachineBusy { id: str }
     NotInMachine { option: str }
     /// It stays on, so nobody can review or delete the sandbox yet.
@@ -140,7 +142,7 @@ pub fn Error.code(e: Error) -> Code {
         .NoMachinesHere => .SandboxUnavailable,
         .NotAgreed(_) => .NotAgreed,
         .SetupFailed(problem) => if problem is .Cancelled { .Stopped } else { .SetupFailed },
-        .MachineBusy(_) | .MachineOn(_) | .OtherMachine { .. } => .StillRunning,
+        .MachineBusy(_) | .MachineOn(_) | .SetupRunning | .OtherMachine { .. } => .StillRunning,
         .MachineFailed(_) | .MachineGone(_) => .SandboxUnavailable,
         .KeeperFailed { code, .. } => code,
         .MachineStopped(_) => .Stopped,
@@ -212,6 +214,7 @@ pub fn Error.trouble(e: Error) -> plain_text.Trouble {
         .NotAgreed(true) => plain_text.trouble_of("Nothing was downloaded, because the plan is another one by now.", "Read it again with 'purgatory vm setup --plan', and ask the user."),
         .NotAgreed(_) => plain_text.trouble_of("Nothing was downloaded, because nobody agreed to it.", "Read what it needs with 'purgatory vm setup --plan', and ask the user. If they agree: purgatory vm setup --yes"),
         .SetupFailed(problem) => problem.trouble(),
+        .SetupRunning => plain_text.trouble_of("Another Purgatory is getting the parts for virtual machines right now.", "Wait until it is done, or stop it where you started it."),
         .MachineBusy(id) => plain_text.trouble_of("The virtual machine of sandbox $id is busy. It runs one command at a time.", "Wait until the command ends, or stop it where you started it. For several at once, let the machine stay on: purgatory vm start $id"),
         .MachineOn(id) => plain_text.trouble_of("The virtual machine of sandbox $id is on, so what is in the sandbox can still change.", "Turn it off first: purgatory vm stop $id"),
         .OtherMachine { id, missing, options } => plain_text.trouble_of(

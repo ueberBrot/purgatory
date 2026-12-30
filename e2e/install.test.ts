@@ -1,8 +1,16 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  readdir,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { arch, platform } from "node:process";
@@ -359,9 +367,73 @@ test("the script uninstalls Purgatory, even one that does not start", async ({
   expect(broken.stdout).toContain("which did not start");
   expect(existsSync(purgatory)).toBeFalsy();
 
+  await symlink("../lib/node_modules/@ueberbrot/purgatory/run", purgatory);
+  const packaged = await run("sh", ["-c", `${script} | sh`]);
+
+  expect(packaged.stdout).toContain("npm uninstall --global");
+  expect(packaged.status).toBe(1);
+
+  await unlink(purgatory);
+
   env.PATH = `${bin}:/usr/bin:/bin:/usr/sbin`;
   const none = await run("sh", ["-c", `${script} | sh`]);
 
   expect(none).toMatchObject({ status: 0, stderr: "" });
   expect(none.stdout).toContain("There is no Purgatory in");
+});
+
+test("in a terminal, nothing is deleted before somebody says yes", async ({
+  releases: { bin },
+  world,
+}) => {
+  const { env, project, run } = world;
+  await replaceAgents(bin);
+  const data = path.join(env.HOME ?? "", ".purgatory");
+  const purgatory = await installOwn(world);
+  await run(purgatory, ["run", "sh", "-c", "echo mine > new"]);
+  await run(purgatory, ["create"]);
+  const command = `'${purgatory}' uninstall --purge`;
+
+  const answer = async (word: string) => {
+    // WARNING: The script of macOS reads no socket, and that is what Node gives it.
+    const inTerminal =
+      platform === "linux"
+        ? `cat | script -qc "${command}" /dev/null`
+        : `cat | script -q /dev/null ${command}`;
+
+    const child = spawn("sh", ["-c", inTerminal], {
+      cwd: project,
+      stdio: ["pipe", "pipe", "ignore"],
+      env,
+    });
+
+    let shown = "";
+
+    child.stdout.setEncoding("utf-8").on("data", (part: string) => {
+      const before = shown;
+      shown += part;
+
+      if (!before.includes("[y/N]") && shown.includes("[y/N]")) {
+        child.stdin.write(`${word}\n`);
+      } else if (/Nothing was|Removed/u.test(shown)) {
+        child.stdin.end();
+      }
+    });
+
+    await once(child, "close");
+
+    return shown;
+  };
+
+  const refused = await answer("n");
+
+  expect(refused).toContain("This deletes 2 sandboxes, the logs");
+  expect(refused.split(project)).toHaveLength(2);
+  expect(refused).toContain("Nothing was deleted.");
+  expect(existsSync(purgatory) && existsSync(data)).toBeTruthy();
+
+  const agreed = await answer("y");
+
+  expect(agreed).toContain("Deleted 2 sandboxes, the logs");
+  expect(existsSync(purgatory) || existsSync(data)).toBeFalsy();
 });

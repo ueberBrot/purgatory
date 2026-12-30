@@ -390,3 +390,41 @@ test.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
     expect(listed.stdout).not.toContain('"id"');
   }
 );
+
+test.skipIf(!hasMachines)(
+  "the parts of a machine can't go while it is on, and a sandbox stays without them",
+  async ({ machine: { id, world } }) => {
+    await world.purgatory("exec", id, "sh", "-c", "echo mine > new");
+    const inUse = await world.purgatory("vm", "remove");
+
+    expect(inUse.status).toBe(125);
+    expect(inUse.stderr).toContain(`purgatory vm stop ${id}`);
+
+    const uninstalled = await world.purgatory("uninstall", "--purge");
+
+    expect(uninstalled.status).toBe(125);
+    expect(uninstalled.stderr).toContain(`purgatory vm stop ${id}`);
+
+    await world.purgatory("vm", "stop", id);
+    const removed = await world.purgatory("vm", "remove");
+
+    expect(removed.status).toBe(0);
+    expect(removed.stderr).toMatch(/Deleted the parts .*, about [\d.]+ GB/u);
+    expect(removed.stderr).toContain(`You can still review ${id}.`);
+
+    const again = await world.purgatory("vm", "remove");
+
+    expect(again.stderr).toContain("There are no parts");
+
+    const without = await world.purgatory("exec", id, "true");
+
+    expect(without.stderr).toContain("purgatory vm setup");
+
+    const accepted = await world.purgatory("accept", id);
+
+    expect(accepted.status).toBe(0);
+    await expect(
+      readFile(path.join(world.project, "new"), "utf-8")
+    ).resolves.toBe("mine\n");
+  }
+);

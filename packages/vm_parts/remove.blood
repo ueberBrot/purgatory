@@ -1,0 +1,37 @@
+namespace vm_parts
+
+/// Whether a setup left something in `folder` that takes room.
+pub fn has_parts(folder: str) -> bool needs { std.sys.Fs } { !((try part_paths(folder)).ok() ?? []).is_empty() }
+
+/// How much room `folder` takes on the disk. 0 when nobody can tell.
+pub fn used_room(folder: str) -> u64 needs { std.sys.Process } {
+    let said = (try std.sys.Process.run_status(std.sys.Command { args: ["-s", "-k", folder.clone()], ..std.sys.command("/usr/bin/du") })).ok() ?? return 0
+    (std.num.parse_u64(said.stdout.split("\t")[0]) ?? 0) * 1024
+}
+
+/// Moves all parts to names that begin with `to`, so none is ever half there. The answer is false, and nothing has moved, when
+/// a machine or a setup needs them right now.
+pub fn move_parts(folder: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$folder/downloads")?
+    let setup = std.sys.Fs.open(setup_lock(folder), .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move setup)
+    if !takes_lock(setup)? { return false }
+    let use = std.sys.Fs.open("$folder/$USE_FILE", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move use)
+    if !takes_lock(use)? { return false }
+    let count: u64 = 0
+    for path in part_paths(folder)? {
+        std.sys.Fs.rename(path, "$to-$count")?
+        count += 1
+    }
+    true
+}
+
+/// Everything but the files that only hold the locks.
+priv fn part_paths(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths = ["$folder/${entry.name}" for entry in std.sys.Fs.list(folder)? if entry.name != "downloads" && entry.name != USE_FILE]
+    if platform.is_there("$folder/downloads") {
+        for entry in std.sys.Fs.list("$folder/downloads")? { if entry.name != "lock" { paths.push("$folder/downloads/${entry.name}") } }
+    }
+    paths
+}
