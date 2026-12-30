@@ -226,13 +226,13 @@ const observe = async (world: World, ...options: string[]) => {
   };
 };
 
-test("a message over 4 MiB is refused without losing the next request", async ({
+test("a message over 16 MiB is refused without losing the next request", async ({
   world,
   onTestFinished,
 }) => {
   const { close, messages, received, request, response } = await observe(world);
   onTestFinished(close);
-  await request(1, "tools/list", { padding: "x".repeat(4 * 1024 * 1024) });
+  await request(1, "tools/list", { padding: "x".repeat(16 * 1024 * 1024) });
   await request(2, "resources/list");
 
   await expect(response(2)).resolves.toMatchObject({
