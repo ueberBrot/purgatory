@@ -1,3 +1,4 @@
+import { presets } from "@effect/tsgo/oxlint-presets";
 import fmt from "ultracite/oxfmt";
 import antiSlop from "ultracite/oxlint/anti-slop";
 import core from "ultracite/oxlint/core";
@@ -9,6 +10,12 @@ import { defineConfig } from "vite-plus";
 const plugins = selectJsPlugins(["sonarjs"]);
 const site = "apps/site";
 const toolFolders = [".agents/**", ".claude/**"];
+
+const effectRules = Object.fromEntries(
+  Object.values(presets)
+    .flatMap(({ rules }) => Object.keys(rules ?? {}))
+    .map((name) => [name, "error" as const])
+);
 
 export default defineConfig({
   fmt: {
@@ -43,6 +50,35 @@ export default defineConfig({
         },
       },
       {
+        files: [
+          "packages/purgatory-effect/src/**",
+          "e2e/typescript/effect.test.ts",
+        ],
+        plugins: presets.strict.plugins,
+        rules: {
+          ...effectRules,
+          "effecttsgo/api-stability-leak": "off",
+          "effecttsgo/async-function": "off",
+          "effecttsgo/missing-pipeable-signature": "off",
+          "effecttsgo/no-static-layer-on-service": "off",
+          "effecttsgo/node-builtin-import": "off",
+          "effecttsgo/prefer-effect-array": "off",
+          "effecttsgo/prefer-effect-number": "off",
+          "effecttsgo/prefer-effect-record": "off",
+          "effecttsgo/prefer-effect-string": "off",
+          "effecttsgo/prefer-schema-tagged-error": "off",
+          "effecttsgo/strict-boolean-expressions": "off",
+        },
+      },
+      {
+        files: ["e2e/typescript/effect.test.ts"],
+        plugins: presets.strict.plugins,
+        rules: {
+          "effecttsgo/global-json": "off",
+          "effecttsgo/strict-effect-provide": "off",
+        },
+      },
+      {
         files: ["vite.config.ts"],
         rules: { "landmines/no-flake-masking": "off" },
       },
@@ -71,11 +107,12 @@ export default defineConfig({
         "blood check --all-errors",
         "blood lint",
         "vp run site:check",
-        "vp check",
+        "vp run lint",
         "vp run semguard",
         "vp run spock",
       ],
       deps: "taze",
+      lint: "effect-tsgo vp check",
       pack: "vpx scripts/pack.ts",
       semguard: "semguard check --no-server",
       setup: ["blood pkg fetch", "vp run site:setup"],

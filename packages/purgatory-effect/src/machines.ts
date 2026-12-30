@@ -8,7 +8,9 @@ import type {
   MachineWish,
   PurgatoryProject,
 } from "@ueberbrot/purgatory";
-import { Effect, Queue, Stream } from "effect";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 
 import { attempt } from "./error.ts";
 import type { PurgatoryError } from "./error.ts";

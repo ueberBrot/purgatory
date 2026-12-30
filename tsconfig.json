@@ -8,6 +8,14 @@
     "noEmit": true,
     "skipLibCheck": true,
     "types": ["bun"],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": false,
+        "namespaceImportPackages": ["effect"],
+        "allowedUnstableApis": ["effect/ai"]
+      }
+    ],
     "paths": {
       "@ueberbrot/purgatory": ["./packages/purgatory/src/index.ts"]
     }

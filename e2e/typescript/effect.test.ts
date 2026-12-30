@@ -4,8 +4,11 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { Effect, Fiber, Layer, Stream } from "effect";
-import { LanguageModel } from "effect/ai";
+import * as LanguageModel from "effect/ai/LanguageModel";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { expect, expectTypeOf, vi } from "vite-plus/test";
 
 import {
@@ -49,7 +52,8 @@ test("an effect accepts what a command changed, and leaves no sandbox", async ({
       )
     );
 
-    yield* sandbox.accept(yield* sandbox.changes, { paths: ["notes.txt"] });
+    const read = yield* sandbox.changes;
+    yield* sandbox.accept(read, { paths: ["notes.txt"] });
 
     return { ran, refused };
   });
@@ -78,7 +82,7 @@ test("a sandbox can stay after its scope, and another one goes on in it", async 
     return id;
   });
 
-  const id = await Effect.runPromise(Effect.scoped(first));
+  const id = await first.pipe(Effect.scoped, Effect.runPromise);
 
   const second = Effect.gen(function* second() {
     const { changes, discard, isMachine, run } = yield* Sandbox;
@@ -98,8 +102,10 @@ test("a sandbox can stay after its scope, and another one goes on in it", async 
     )
   ).resolves.toStrictEqual({ paths: ["one"], stdout: "one\n" });
 
-  const gone = await Effect.runPromise(
-    Effect.flip(Effect.scoped(Sandbox.open(id, options)))
+  const gone = await Sandbox.open(id, options).pipe(
+    Effect.scoped,
+    Effect.flip,
+    Effect.runPromise
   );
 
   expect(gone.reason._tag).toBe("unknown_sandbox");
@@ -110,7 +116,11 @@ test("a program that is missing is an error with its cause", async ({
   world: { project },
 }) => {
   const options = { project, purgatory: "/no/such/purgatory" };
-  const failed = await Effect.runPromise(Effect.flip(listSandboxes(options)));
+
+  const failed = await listSandboxes(options).pipe(
+    Effect.flip,
+    Effect.runPromise
+  );
 
   expect(failed.reason._tag).toBe("system_failed");
   expect(failed.message).toContain("ENOENT");
@@ -129,7 +139,8 @@ test("an interruption ends the command before the next one begins", async ({
 
     expect(inTime._tag).toBe("None");
 
-    yield* accept(yield* changes);
+    const read = yield* changes;
+    yield* accept(read);
   });
 
   await Effect.runPromise(
@@ -152,11 +163,10 @@ test("an effect talks to a command, which ends with its scope", async ({
     const cat = yield* spawn("cat; echo oops >&2; exit 4");
     yield* Stream.run(Stream.make("ü ", Buffer.from("hello")), cat.stdin);
 
-    const said = yield* Effect.all([
-      Stream.mkString(cat.stdout),
-      Stream.mkString(cat.stderr),
-      cat.exitCode,
-    ]);
+    const said = yield* Effect.all(
+      [Stream.mkString(cat.stdout), Stream.mkString(cat.stderr), cat.exitCode],
+      { concurrency: "unbounded" }
+    );
 
     const brief = yield* spawn("head -c 1 > /dev/null");
     yield* Stream.run(
@@ -250,7 +260,7 @@ test("a sandbox that someone else uses stays, and the program goes on", async ({
     return { id, other };
   });
 
-  const { id, other } = await Effect.runPromise(Effect.scoped(program));
+  const { id, other } = await program.pipe(Effect.scoped, Effect.runPromise);
 
   await expect(
     Effect.runPromise(listSandboxes(options))
@@ -331,17 +341,17 @@ test.skipIf(!canHaveMachines)(
     const options = { project, purgatory: PURGATORY };
 
     const program = Effect.gen(function* program() {
-      const missing = yield* Effect.flip(
-        Effect.scoped(Sandbox.make({ ...options, vm: true }))
+      const missing = yield* Sandbox.make({ ...options, vm: true }).pipe(
+        Effect.scoped,
+        Effect.flip
       );
 
       const plan = yield* planMachines(options);
 
-      const other = yield* Effect.flip(
-        Stream.runDrain(
-          setUpMachines({ ...plan, digest: "0123456789abcdef" }, options)
-        )
-      );
+      const other = yield* setUpMachines(
+        { ...plan, digest: "0123456789abcdef" },
+        options
+      ).pipe(Stream.runDrain, Effect.flip);
 
       return [missing.reason._tag, plan.isReady, other.reason._tag];
     });
@@ -535,9 +545,11 @@ test.skipIf(!hasMachines)(
 
       expect(many).toStrictEqual(Array.from({ length: 40 }, () => linux));
 
-      const early = yield* Effect.flip(accept(yield* changes));
+      const before = yield* changes;
+      const early = yield* Effect.flip(accept(before));
       yield* stopMachine;
-      yield* accept(yield* changes);
+      const after = yield* changes;
+      yield* accept(after);
 
       expect(answers).toStrictEqual([linux, linux, "original\n"]);
 

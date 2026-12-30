@@ -21,6 +21,7 @@ vp install           # once
 vp run setup         # once, after vp install
 vp run build         # builds ./purgatory
 vp run check         # checks Blood, TypeScript, Semguard, Spock, and the website
+vp run lint --fix    # formats TypeScript and repairs what it can, with the rules for Effect that `vp check` does not know
 vp run semguard      # checks dependency boundaries, rules and specs
 vp run spock         # checks the models in spec/ and their deliberate counterexamples
 vp run test          # runs both kinds of tests

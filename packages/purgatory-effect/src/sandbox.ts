@@ -20,8 +20,12 @@ import type {
   SandboxOptions,
   SandboxPlace,
 } from "@ueberbrot/purgatory";
-import { Context, Effect, Layer } from "effect";
-import type { Scope, Sink, Stream } from "effect";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
+import type * as Sink from "effect/Sink";
+import type * as Stream from "effect/Stream";
 
 import { attempt } from "./error.ts";
 import type { PurgatoryError } from "./error.ts";
@@ -204,7 +208,7 @@ const serve = Effect.fnUntraced(function* serve(
 
 /** A copy of the project in which commands run. */
 export class Sandbox extends Context.Service<Sandbox, Opened>()(
-  "@ueberbrot/purgatory-effect/Sandbox"
+  "@ueberbrot/purgatory-effect/sandbox"
 ) {
   /**
    * Copies the project into a new sandbox, which is discarded at the end of the scope, unless you accepted it or set `keep`. If
