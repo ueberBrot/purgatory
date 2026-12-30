@@ -330,10 +330,10 @@ priv fn turn_off_without(program: i32, box: Sandbox, home: str, folder: str) nee
 
 /// Deletes the folder of a machine whose Purgatory was killed. Nobody may use the disk of the sandbox meanwhile.
 priv fn clean_up_after_killed(box: Sandbox) needs { std.sys.Fs } {
+    defer forget_standing(box)
     let .Ok(standing) = try std.json.decode<Standing>(platform.text_at(box.standing_file())) else { return }
     let name = standing.folder.strip_prefix("${std.sys.Fs.resolve("/tmp") ?? "/tmp"}/purgatory-") ?? return
     if is_id(name) { std.sys.Fs.remove_tree(standing.folder) ?? () }
-    forget_standing(box)
 }
 
 priv fn is_off_within(box: Sandbox, longest: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
