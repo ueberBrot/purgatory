@@ -309,7 +309,7 @@ test "a gap in the journal is explicit, including across server restarts" {
 
 test "only older revisions expect a null id when the request is unreadable" {
     provide { std.sys.Stdio.Capture } {
-        let output = std.sync.Mutex.new<Output>(Output {})
+        let output = std.sync.Mutex.new<bool>(true)
         defer { let _ = std.sync.Mutex.into_inner(move output) }
         let tools = tools_for(ServerOptions {})
         for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
@@ -325,47 +325,24 @@ test "only older revisions expect a null id when the request is unreadable" {
     }
 }
 
-test "a batch is taken apart only in the revision that has them, and never holds a request that must come alone" {
+test "a batch is taken apart only in the revision that has them, and initialize must come alone" {
     let options = ServerOptions {}
     let tools = tools_for(options)
     let ping = request_text("ping", "{}")
-    let quiet = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
     for version in ["", "2025-11-25", "2025-06-18"] {
         let asked = understand("[$ping]", options, tools, true, version)
         assert asked.len() == 1 && asked[0] is .Answer(refusal) && refusal.outcome is .Error(error) && error.code == -32600 && error.message.contains("2025-03-26")
     }
-    let parts = understand("[$ping,$quiet,1,${request_text("tools/list", "{}")}]", options, tools, true, BATCH_VERSION)
-    assert parts.len() == 5 && parts[0] is .Batch(ids) && ids == [jsonrpc.Id.int(1), jsonrpc.Id.null(), jsonrpc.Id.int(1)] && parts[2] is .Ready
-    let silent = understand("[$quiet]", options, tools, true, BATCH_VERSION)
-    assert silent.len() == 1 && silent[0] is .Ready
-    for method in NEVER_IN_BATCH {
-        let alone = understand("[${request_text(method, "{}")}]", options, tools, true, BATCH_VERSION)
-        assert alone.len() == 2 && alone[1] is .Answer(refusal) && refusal.outcome is .Error(error) && error.message.contains("$method can't be part of a batch")
-    }
-}
-
-test "the answers to a batch go out together when the last request is done, without those that nobody waits for" {
-    provide { std.sys.Stdio.Capture } {
-        let ids: Vec<jsonrpc.Id> = [jsonrpc.Id.int(1), jsonrpc.Id.int(2), jsonrpc.Id.int(3)]
-        let output = std.sync.Mutex.new<Output>(Output { batches: [Batch { open: ids }, Batch { open: [jsonrpc.Id.int(5)] }] })
-        send(output, jsonrpc.Response.ok(jsonrpc.Id.int(3), NoSettings {}))
-        send(output, jsonrpc.Response.ok(jsonrpc.Id.int(4), NoSettings {}))
-        output.with { mut now =>
-            assert settle_in_batch(mut now, jsonrpc.Id.int(2), .None) && settle_in_batch(mut now, jsonrpc.Id.int(5), .None)
-            assert !settle_in_batch(mut now, jsonrpc.Id.int(5), .None)
-        }
-        send(output, jsonrpc.Response.ok(jsonrpc.Id.int(1), NoSettings {}))
-        assert std.sync.Mutex.into_inner(move output).batches.is_empty()
-        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
-        assert lines.len() == 2 && lines[0].contains("\"id\":4") && !lines[0].starts_with("[")
-        let answers: Vec<std.json.Value> = std.json.decode(lines[1])?
-        assert answers.len() == 2 && lines[1].contains("\"id\":3") && lines[1].contains("\"id\":1")
-    }
+    let quiet = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    let parts = understand("[$ping,$quiet,1,${request_text("resources/list", "{}")},${request_text("initialize", "{}")}]", options, tools, true, "2025-03-26")
+    assert parts.len() == 5 && parts[0] is .Answer(pong) && pong.outcome is .Result && parts[1] is .Ready && parts[3] is .Call
+    assert parts[2] is .Answer(wrong) && wrong.id.is_null() && wrong.outcome is .Error
+    assert parts[4] is .Answer(refusal) && refusal.id == jsonrpc.Id.int(1) && refusal.outcome is .Error(error) && error.code == -32600
 }
 
 test "a disconnected client or full output stops both notifications and replies" {
-    let lost = std.sync.Mutex.new<Output>(Output {})
-    let full = std.sync.Mutex.new<Output>(Output {})
+    let lost = std.sync.Mutex.new<bool>(true)
+    let full = std.sync.Mutex.new<bool>(true)
     provide { std.sys.Stdio.BrokenPipe } {
         notify(lost, "notifications/resources/list_changed", NoSettings {})
     }
@@ -377,13 +354,13 @@ test "a disconnected client or full output stops both notifications and replies"
         notify(full, "notifications/resources/list_changed", NoSettings {})
         assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
     }
-    assert !std.sync.Mutex.into_inner(move lost).is_open
-    assert !std.sync.Mutex.into_inner(move full).is_open
+    assert !std.sync.Mutex.into_inner(move lost)
+    assert !std.sync.Mutex.into_inner(move full)
 }
 
 test "heartbeats carry the last cursor, pause after delivery and stop on cancellation" {
     provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
-        let output = std.sync.Mutex.new<Output>(Output {})
+        let output = std.sync.Mutex.new<bool>(true)
         defer { let _ = std.sync.Mutex.into_inner(move output) }
         let subs = Subscriptions { journal: Journal { epoch: "live" }, recording: true }
         let request = EventRequest { name: "sandbox.created", heartbeat_ms: .Some(1000) }
@@ -458,7 +435,7 @@ test "a scan started before a resubscription cannot replace its baseline" {
         monitor.roots.insert(id.clone(), Observed { since: 3, stamp: "new" })
         monitor.roots.insert(other.clone(), Observed { since: 1, stamp: "original" })
         let subs = Subscriptions { journal: Journal { epoch: "test" }, visible: [id.clone(), other.clone()], recording: true }
-        let output = std.sync.Mutex.new<Output>(Output {})
+        let output = std.sync.Mutex.new<bool>(true)
         defer { let _ = std.sync.Mutex.into_inner(move output) }
         let requests = std.sync.Channel.new<Inspection>(1)
         defer std.sync.Channel.release(move requests)
@@ -497,7 +474,7 @@ test "a rejected non-HTTPS connection announces one denial without recording an 
 
 test "a terminal event invalidates individual resources and frees their legacy slots" {
     provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
-        let output = std.sync.Mutex.new<Output>(Output {})
+        let output = std.sync.Mutex.new<bool>(true)
         defer { let _ = std.sync.Mutex.into_inner(move output) }
         let id = "012345abcdef"
         let legacy = Filter { resource_subscriptions: [resource_uri(id, "state")] }

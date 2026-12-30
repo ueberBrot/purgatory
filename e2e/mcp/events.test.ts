@@ -216,7 +216,7 @@ const legacyRequest = (
   params: JSONRPCRequest["params"] = {}
 ) => ({ id, method, params, jsonrpc: "2.0" }) satisfies JSONRPCRequest;
 
-test("a client of 2025-03-26 gets one list of answers for a batch, without the call it took back", async ({
+test("a client of 2025-03-26 sends a batch and gets each answer when it is done, but none for the call it took back", async ({
   world: { env, project },
 }) => {
   const server = spawn(PURGATORY, ["mcp"], {
@@ -234,24 +234,12 @@ test("a client of 2025-03-26 gets one list of answers for a batch, without the c
     lines.push(line);
   });
 
-  const ask = async (message: JSONRPCMessage | JSONRPCMessage[]) => {
-    const index = lines.length;
+  const send = (message: JSONRPCMessage | JSONRPCMessage[]) =>
     server.stdin.write(`${JSON.stringify(message)}\n`);
-    const line = await until(() => lines[index]);
 
-    const answer: unknown = JSON.parse(line ?? "");
-
-    return answer;
-  };
-
-  await expect(ask([legacyRequest(1, "ping")])).resolves.toMatchObject({
-    error: { code: -32_600 },
-  });
-  await expect(
-    ask(legacyRequest(2, "initialize", { protocolVersion: "2025-03-26" }))
-  ).resolves.toHaveProperty("result.protocolVersion", "2025-03-26");
-
-  const answers = await ask([
+  send([legacyRequest(1, "ping")]);
+  send(legacyRequest(2, "initialize", { protocolVersion: "2025-03-26" }));
+  send([
     legacyRequest(3, "tools/call", {
       arguments: { command: "echo from-a-batch" },
       name: "run",
@@ -267,17 +255,20 @@ test("a client of 2025-03-26 gets one list of answers for a batch, without the c
       params: { requestId: 4 },
     },
   ]);
+  await until(() => lines[3]);
+  send(legacyRequest(6, "ping"));
+  await until(() => lines[4]);
 
-  expect(answers).toHaveLength(2);
-  expect(answers).toStrictEqual(
-    expect.arrayContaining([
-      { id: 5, jsonrpc: "2.0", result: {} },
-      expect.objectContaining({ id: 3 }),
-    ])
-  );
-  expect(JSON.stringify(answers)).toContain("from-a-batch");
+  const answers: unknown = JSON.parse(`[${lines.join(",")}]`);
 
-  await expect(ask(legacyRequest(6, "ping"))).resolves.toMatchObject({ id: 6 });
+  expect(answers).toMatchObject([
+    { error: { code: -32_600 } },
+    { id: 2, result: { protocolVersion: "2025-03-26" } },
+    { id: 5, result: {} },
+    { id: 3 },
+    { id: 6, result: {} },
+  ]);
+  expect(lines[3]).toContain("from-a-batch");
 });
 
 test("push and poll share history, even for external decisions with logging off", async ({

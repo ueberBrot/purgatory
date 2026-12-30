@@ -99,7 +99,7 @@ priv fn allowed_filter(subs: Subscriptions, filter: Filter) -> Filter fails { js
     allowed
 }
 
-priv fn invalidate(subs: Subscriptions, output: std.sync.Mutex<Output>, method: str, uri: Option<str> = .None) needs { std.sys.Stdio } {
+priv fn invalidate(subs: Subscriptions, output: std.sync.Mutex<bool>, method: str, uri: Option<str> = .None) needs { std.sys.Stdio } {
     if requested(subs.legacy, method, uri) { notify(output, method, Invalidation { meta: .None, uri: uri.clone() }) }
     for listener in subs.listeners {
         if requested(listener.filter, method, uri) {
@@ -116,11 +116,11 @@ priv fn requested(filter: Filter, method: str, uri: Option<str>) -> bool {
     }
 }
 
-priv fn changed_resource(subs: Subscriptions, output: std.sync.Mutex<Output>, id: str, kind: str) needs { std.sys.Stdio } {
+priv fn changed_resource(subs: Subscriptions, output: std.sync.Mutex<bool>, id: str, kind: str) needs { std.sys.Stdio } {
     invalidate(subs, output, "notifications/resources/updated", .Some(resource_uri(id, kind)))
 }
 
-priv fn publish(mut subs: Subscriptions, output: std.sync.Mutex<Output>, update: Update, read_only: bool)
+priv fn publish(mut subs: Subscriptions, output: std.sync.Mutex<bool>, update: Update, read_only: bool)
     needs { std.sys.Clock, std.sys.Stdio }
 {
     let id = update.sandbox
@@ -160,7 +160,7 @@ priv fn publish(mut subs: Subscriptions, output: std.sync.Mutex<Output>, update:
     }
 }
 
-priv fn heartbeats(mut subs: Subscriptions, output: std.sync.Mutex<Output>, now: u64) -> u64 needs { std.sys.Stdio } {
+priv fn heartbeats(mut subs: Subscriptions, output: std.sync.Mutex<bool>, now: u64) -> u64 needs { std.sys.Stdio } {
     let wait: u64 = SERVER_CHECK_SECONDS * 1_000_000_000
     for stream in mut subs.streams {
         let interval = stream.heartbeat_ms * 1_000_000
@@ -177,7 +177,7 @@ priv fn heartbeats(mut subs: Subscriptions, output: std.sync.Mutex<Output>, now:
 /// Validate and install listeners on the input thread. The acknowledgement comes before any delivery,
 /// including changes that arrived during the initial inventory.
 priv fn subscribe(
-    request: jsonrpc.Request, mut subs: Subscriptions, mut monitor: Monitor, output: std.sync.Mutex<Output>,
+    request: jsonrpc.Request, mut subs: Subscriptions, mut monitor: Monitor, output: std.sync.Mutex<bool>,
 ) needs { FolderReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { jsonrpc.RpcError } {
     let id = request.id.clone()
     match request.method {
@@ -239,7 +239,7 @@ priv struct ClosedStream {
     meta: SubscriptionMeta
 }
 
-priv fn close_streams(subs: Subscriptions, output: std.sync.Mutex<Output>) needs { std.sys.Stdio } {
+priv fn close_streams(subs: Subscriptions, output: std.sync.Mutex<bool>) needs { std.sys.Stdio } {
     for listener in subs.listeners { send(output, jsonrpc.Response.ok(listener.id.clone(), ClosedStream { meta: SubscriptionMeta { id: listener.id.clone() } })) }
     for stream in subs.streams { send(output, jsonrpc.Response.ok(stream.id.clone(), ClosedStream { meta: SubscriptionMeta { id: stream.id.clone() } })) }
 }

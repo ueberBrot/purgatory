@@ -237,7 +237,7 @@ priv fn record_event(mut journal: Journal, update: Update, now: u64, timestamp: 
     .Some(event)
 }
 
-priv fn push_event(output: std.sync.Mutex<Output>, id: jsonrpc.Id, event: Occurrence) needs { std.sys.Stdio } {
+priv fn push_event(output: std.sync.Mutex<bool>, id: jsonrpc.Id, event: Occurrence) needs { std.sys.Stdio } {
     let message = Occurrence { cursor: .Some(event.event_id.clone()), meta: .Some(SubscriptionMeta { id: id.clone() }), ..event.clone() }
     notify(output, "notifications/events/event", message)
 }
@@ -247,7 +247,7 @@ priv fn new_stream(id: jsonrpc.Id, request: EventRequest) -> EventStream {
     EventStream { id: id.clone(), name: request.name.clone(), sandbox: request.arguments.sandbox.clone(), heartbeat_ms, last_sent: 0 }
 }
 
-priv fn activate(journal: Journal, mut stream: EventStream, request: EventRequest, output: std.sync.Mutex<Output>)
+priv fn activate(journal: Journal, mut stream: EventStream, request: EventRequest, output: std.sync.Mutex<bool>)
     needs { std.sys.Clock, std.sys.Stdio }
 {
     stream.last_sent = std.sys.Clock.now()

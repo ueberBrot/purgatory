@@ -6,8 +6,6 @@ const MCP_VERSION: str = "2026-07-28"
 const OLDER_MCP_VERSIONS: [str; 3] = ["2025-11-25", "2025-06-18", BATCH_VERSION]
 /// The only revision in which a client can send several messages as one list.
 const BATCH_VERSION: str = "2025-03-26"
-/// A batch gets one answer when all of it is done. The first of these has to come alone, and the others belong to a revision without batches.
-const NEVER_IN_BATCH: [str; 4] = ["initialize", "events/stream", "events/poll", "subscriptions/listen"]
 
 const READ_AT_ONCE: u64 = 65_536
 /// How long a signal to the server can go unnoticed.
@@ -29,19 +27,6 @@ priv struct CallState {
     cancelled: Vec<jsonrpc.Id> = []
     /// Whether the client is gone.
     is_over: bool = false
-}
-
-/// Several requests that the client sent as one list. It gets their answers as one list, too.
-priv struct Batch {
-    /// The requests that are not done yet.
-    open: Vec<jsonrpc.Id>
-    answers: Vec<str> = []
-}
-
-/// The way to the client, which everything that answers shares.
-priv struct Output {
-    is_open: bool = true
-    batches: Vec<Batch> = []
 }
 
 @derive(std.Json)
@@ -191,8 +176,6 @@ priv enum Asked {
     Nothing
     Answer { response: jsonrpc.Response }
     Initialize { response: jsonrpc.Response, version: str }
-    /// What follows belongs to one batch, which needs an answer for each of these.
-    Batch { ids: Vec<jsonrpc.Id> }
     Call { wanted: Call }
     Cancel { id: jsonrpc.Id }
     Ready
@@ -223,7 +206,7 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
         home: std.sys.Env.var("HOME") ?? "/",
     })
     defer { let _ = std.sync.Mutex.into_inner(move state) }
-    let output = std.sync.Mutex.new<Output>(Output {})
+    let output = std.sync.Mutex.new<bool>(true)
     defer { let _ = std.sync.Mutex.into_inner(move output) }
     let tools = tools_for(options)
     let available = !original.is_empty()
@@ -245,7 +228,7 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
         let calls = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         let chunk = std.bytes.Bytes.with_capacity(READ_AT_ONCE)
         let received = std.bytes.Bytes.new()
-        while output.with({ now => now.is_open }) {
+        while output.with({ open => open }) {
             if is_told_to_stop(signals) { close_streams(subs, output); break }
             let now = std.sys.Clock.now()
             if now - last_check >= 1_000_000_000 {
@@ -287,7 +270,6 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
                             agreed = version.clone()
                             send(output, response)
                         }
-                        .Batch(ids) => output.with { mut now => now.batches.push(Batch { open: ids.clone() }) },
                         .Ready => {
                             subs.legacy.tools_list_changed = .Some(true)
                             if (try start_monitor(mut monitor, mut poller, mut subs, state, options)).is_ok() {
@@ -371,7 +353,8 @@ priv fn is_told_to_stop(signals: std.sys.SignalWatcher) -> bool needs { std.sys.
     signal.is_some()
 }
 
-/// What a line asks for: one thing, or a batch and then its parts. `agreed` is the revision that `initialize` settled on.
+/// What a line asks for: one thing, or everything in a batch. `agreed` is the revision that `initialize` settled on.
+/// Each request of a batch gets its own answer as soon as it is done, so a quick one doesn't wait for a slow one.
 priv fn understand(line: str, options: ServerOptions, tools: Catalog, available: bool = true, agreed: str = "") -> Vec<Asked> {
     if line.trim().is_empty() { return [] }
     let incoming = jsonrpc.parse_incoming(line) catch {
@@ -380,16 +363,11 @@ priv fn understand(line: str, options: ServerOptions, tools: Catalog, available:
     }
     match incoming {
         .Single(item) => [asked_in(item, options, tools, available)],
-        .Batch(items) if agreed == BATCH_VERSION => {
-            let ids = [id.clone() for item in items if item is .Request { request: jsonrpc.Request { id, .. } } | .Invalid { id, .. }]
-            let parts: Vec<Asked> = if ids.is_empty() { [] } else { [.Batch(ids)] }
-            for item in items {
-                parts.push(if item is .Request(request) && NEVER_IN_BATCH.any({ method => method == request.method }) {
-                    .Answer(refused(request.id, jsonrpc.RpcError.invalid_request_msg("${request.method} can't be part of a batch.")))
-                } else { asked_in(item, options, tools, available) })
-            }
-            parts
-        }
+        .Batch(items) if agreed == BATCH_VERSION => [
+            if item is .Request(request) && request.method == "initialize" {
+                .Answer(refused(request.id, jsonrpc.RpcError.invalid_request_msg("initialize can't be part of a batch.")))
+            } else { asked_in(item, options, tools, available) } for item in items
+        ],
         .Batch(_) => [.Answer(refused(jsonrpc.Id.null(), jsonrpc.RpcError.invalid_request_msg("Only revision $BATCH_VERSION has batches. Send each message by itself.")))],
     }
 }
@@ -460,7 +438,7 @@ priv fn refused(id: jsonrpc.Id, error: jsonrpc.RpcError) -> jsonrpc.Response { j
 /// Does what the client asked for and answers, unless the client no longer waits for it.
 priv fn answer_call(
     call: Call, options: ServerOptions, state: std.sync.Mutex<CallState>, making: std.sync.Mutex<()>,
-    output: std.sync.Mutex<Output>,
+    output: std.sync.Mutex<bool>,
 )
     needs { FolderReading, SessionReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
@@ -501,8 +479,7 @@ priv fn answer_call(
             jsonrpc.Response.ok(id.clone(), result)
         }
     }
-    if state.with({ mut now => finish_call(mut now, id, viewed) }) { send(output, response); return }
-    output.with { mut now => let _ = settle_in_batch(mut now, id, .None) }
+    if state.with({ mut now => finish_call(mut now, id, viewed) }) { send(output, response) }
 }
 
 /// Cancellation and finishing a call are mutually exclusive, including a diff's effect on accept.
@@ -520,14 +497,13 @@ priv fn finish_call(mut now: CallState, id: jsonrpc.Id, viewed: Option<Viewed>) 
     wanted
 }
 
-priv fn notify<T: std.Json>(output: std.sync.Mutex<Output>, method: str, params: T) needs { std.sys.Stdio } {
+priv fn notify<T: std.Json>(output: std.sync.Mutex<bool>, method: str, params: T) needs { std.sys.Stdio } {
     let bytes = std.bytes.Bytes.new()
     jsonrpc.encode_notification_typed_into(method, params, mut bytes) catch { jsonrpc.Error { .. } => return }
-    let text = bytes.to_str() ?? return
-    output.with { mut now => write_line(mut now, text) }
+    write_message(output, move bytes)
 }
 
-priv fn send(output: std.sync.Mutex<Output>, response: jsonrpc.Response, null_id: bool = false) needs { std.sys.Stdio } {
+priv fn send(output: std.sync.Mutex<bool>, response: jsonrpc.Response, null_id: bool = false) needs { std.sys.Stdio } {
     let bytes = std.bytes.Bytes.new()
     if !null_id && response.id.is_null() && response.outcome is .Error(error) {
         bytes.push_str("{\"jsonrpc\":\"2.0\",\"error\":")
@@ -536,23 +512,11 @@ priv fn send(output: std.sync.Mutex<Output>, response: jsonrpc.Response, null_id
     } else {
         jsonrpc.encode_response_into(response, mut bytes) catch { jsonrpc.Error { .. } => return }
     }
-    let text = bytes.to_str() ?? return
-    output.with { mut now => if !settle_in_batch(mut now, response.id, .Some(text.clone())) { write_line(mut now, text) } }
-}
-
-/// Whether the request is part of a batch, which then has its answer, or knows that none comes. The last one sends them all.
-priv fn settle_in_batch(mut now: Output, id: jsonrpc.Id, answer: Option<str>) -> bool needs { std.sys.Stdio } {
-    let index = now.batches.find_index({ batch => batch.open.contains(id) }) ?? return false
-    if answer is .Some(text) { now.batches[index].answers.push(text.clone()) }
-    let _ = now.batches[index].open.remove(now.batches[index].open.index_of(id) ?? 0) ?? id
-    if !now.batches[index].open.is_empty() { return true }
-    let answers = now.batches[index].answers.clone()
-    now.batches.retain() { batch => !batch.open.is_empty() }
-    if !answers.is_empty() { write_line(mut now, "[${std.text.join(answers, ",")}]") }
-    true
+    write_message(output, move bytes)
 }
 
 /// One line per message, whole even when several calls end at once.
-priv fn write_line(mut now: Output, line: str) needs { std.sys.Stdio } {
-    if now.is_open { now.is_open = (try std.sys.Stdio.write_out_no_sigpipe("$line\n")).is_ok() }
+priv fn write_message(output: std.sync.Mutex<bool>, move bytes: std.bytes.Bytes) needs { std.sys.Stdio } {
+    bytes.push_byte(10)
+    output.with { mut open => if open { open = (try std.sys.Stdio.write_out_no_sigpipe(bytes)).is_ok() } }
 }
