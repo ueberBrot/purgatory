@@ -92,6 +92,7 @@ priv fn key_for(code: u32, is_shifted: bool) -> Key {
         'f' => .AcceptFile,
         'b' => .AcceptBranch,
         'd' => .Discard,
+        'm' => .TurnOff,
         'r' => .Refresh,
         'y' => .Yes,
         '?' => .Help,

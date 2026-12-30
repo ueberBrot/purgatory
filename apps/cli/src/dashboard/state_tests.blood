@@ -39,6 +39,12 @@ priv fn added(paths: Vec<str>) -> Vec<Change> {
     [Change { path: path.clone(), before: .None, after: .Some(after) } for path in paths]
 }
 
+/// Says whether a command runs in `box0`, and whether that is its virtual machine.
+priv fn learn_power(mut dashboard: Dashboard, is_running: bool, is_on: bool) {
+    let box = Sandbox { id: "box0", root: "/box0", original: "/home/work0", isolation: .Vm }
+    dashboard.learn(.Listed { found: [Found { box, is_running, is_on }], now: 1, trouble: "" })
+}
+
 /// Answers with a review, and draws it if it is on the screen.
 priv fn learn_changes(mut dashboard: Dashboard, id: str, review: Review) {
     dashboard.learn(.Reviewed { id: id.clone(), review: .Some(review.clone()), trouble: "", now: 1, took: 0 })
@@ -115,6 +121,32 @@ test "one change can go into the project alone, and the others stay" {
         press_keys(mut dashboard, [.AcceptFile])
         assert dashboard.window is .None
     }
+}
+
+test "a machine that is on has to go off before an accept or a discard" {
+    let dashboard = listing(1)
+    learn_changes(mut dashboard, "box0", Review { changes: added(["one"]), conflicts: [], left_out: [] })
+    learn_power(mut dashboard, true, true)
+    learn_changes(mut dashboard, "box0", Review { changes: added(["one"]), conflicts: [], left_out: [] })
+    assert dashboard.entries[0].status() is .MachineOn
+    for key in [Key.Accept, Key.AcceptFile, Key.AcceptBranch, Key.Discard, Key.TurnOff] {
+        dashboard.focus = .Files
+        let _ = dashboard.press(key)
+        assert dashboard.window is .Confirm(.TurnOff(_))
+        // It ends whatever runs in there, so an enter out of habit isn't enough.
+        let _ = dashboard.press(.Enter)
+        assert dashboard.window is .None
+    }
+    let _ = dashboard.press(.TurnOff)
+    let _ = dashboard.press(.Yes)
+    let .Some(wish) = dashboard.wish() else { fail std.NotFound {} }
+    assert wish is .TurnOff(_)
+    dashboard.learn(.Decided { wish, trouble: "", missing: "" })
+    assert dashboard.window is .None && dashboard.note == "Turned off the virtual machine of work0" && dashboard.wish() is .Some(.List)
+    learn_power(mut dashboard, false, false)
+    assert dashboard.entries[0].status() is .Unchanged | .Ready
+    let _ = dashboard.press(.TurnOff)
+    assert dashboard.window is .None && dashboard.note.contains("purgatory vm start box0")
 }
 
 test "changes that came after reading are not accepted" {

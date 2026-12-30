@@ -115,7 +115,7 @@ pub fn Colors.of_status(colors: Colors, status: Status) -> tui.InkPen {
     match status {
         .Ready => colors.theme.ok,
         .Conflict | .Diverged => colors.theme.warn,
-        .Running => colors.accent,
+        .Running | .MachineOn => colors.accent,
         .Unreadable => colors.theme.danger,
         .Unread | .Unchanged | .OnlyCommits => colors.theme.quiet,
     }

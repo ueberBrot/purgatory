@@ -95,6 +95,7 @@ The first characters of an ID are enough. If the project has only one sandbox, y
 | `a`, `f` | Accept all changes, or only the chosen file |
 | `b` | Accept into the branch `purgatory/ID` |
 | `d` | Discard the sandbox |
+| `m` | Turn off its [virtual machine](../virtual-machines/#keep-the-machine-on) |
 | `?` | Show all keys |
 
 ![The dashboard in the theme "blood", with white letters and a red frame on black](../../assets/screenshots/dashboard-blood.png)

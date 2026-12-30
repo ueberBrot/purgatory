@@ -27,7 +27,7 @@ pub fn Status.mark(status: Status) -> str {
     match status {
         .Unread => "…",
         .Unreadable => "✗",
-        .Running => "●",
+        .Running | .MachineOn => "●",
         .Conflict | .Diverged => "▲",
         .Unchanged | .OnlyCommits => "–",
         .Ready => "✓",
@@ -39,6 +39,7 @@ pub fn Status.word(status: Status) -> str {
         .Unread => "reading",
         .Unreadable => "unreadable",
         .Running => "running",
+        .MachineOn => "machine on",
         .Conflict => "conflict",
         .Diverged => "to merge",
         .Unchanged => "no changes",
@@ -52,6 +53,7 @@ pub fn Status.sentence(status: Status) -> str {
         .Unread => "Reading the changes",
         .Unreadable => "The changes can't be read",
         .Running => "A command is running",
+        .MachineOn => "Its virtual machine is on",
         .Conflict => "Conflict, so accept would refuse",
         .Diverged => "Your project changed too",
         .Unchanged => "Nothing changed",
@@ -88,7 +90,9 @@ priv fn notices_on(entry: Entry) -> Vec<str> {
         notices.push("There is nothing to accept. Discard this sandbox when you no longer need it.")
     }
     if entry.has_leftovers { notices.push(ABOUT_LEFTOVERS.clone()) }
-    if entry.is_running { notices.push("You can accept or discard this when the command is done.") }
+    if entry.is_on { notices.push("Commands can still change this. Before you accept or discard it, press m to turn off its virtual machine.") } else if entry.is_running {
+        notices.push("You can accept or discard this when the command is done.")
+    }
     notices
 }
 

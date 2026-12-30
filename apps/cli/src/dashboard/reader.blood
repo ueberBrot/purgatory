@@ -13,6 +13,8 @@ pub enum Wish {
     /// Into a branch of its own, see `Sandbox.own_branch`.
     Branch { box: Sandbox, review: Review }
     Discard { box: Sandbox }
+    /// Its virtual machine.
+    TurnOff { box: Sandbox }
     /// To hear what is in the log of this sandbox, and what comes. An empty id ends that.
     Follow { id: str }
 }
@@ -28,7 +30,8 @@ pub enum Answer {
     Logged { id: str, news: Vec<LogNews>, trouble: str }
 }
 
-pub struct Found { pub box: Sandbox, pub is_running: bool }
+/// `is_on` says that its virtual machine stays on. Then it is running, too.
+pub struct Found { pub box: Sandbox, pub is_running: bool, pub is_on: bool = false }
 
 /// How long the list may be old. Then it is read again, since commands start and end elsewhere.
 const LIST_EVERY_NS: u64 = 2_000_000_000
@@ -95,7 +98,7 @@ pub fn Reader.fulfill(mut reader: Reader, wish: Wish) -> Answer needs { FolderRe
         .Review(box) => .Reviewed { id: box.id.clone(), review: .None, trouble, now: began, took: 0 },
         .Compare { box, change } =>
             .Compared { id: box.id.clone(), change: change.clone(), diff: FileDiff { lines: [remark(trouble)] } },
-        .Accept | .Branch | .Discard(_) | .Follow(_) => .Decided { wish: wish.clone(), trouble, missing: "" },
+        .Accept | .Branch | .Discard(_) | .TurnOff(_) | .Follow(_) => .Decided { wish: wish.clone(), trouble, missing: "" },
     }
 }
 
@@ -104,7 +107,7 @@ priv fn attempt(home: str, wish: Wish, began: i64) -> Answer
 {
     match wish {
         .List => {
-            let found = [Found { box: box.clone(), is_running: is_running(box) } for box in list_sandboxes(home)?]
+            let found = [Found { box: box.clone(), is_running: is_running(box), is_on: box.standing().is_some() } for box in list_sandboxes(home)?]
             return .Listed { found, now: began, trouble: "" }
         }
         .Review(box) => {
@@ -134,6 +137,7 @@ priv fn attempt(home: str, wish: Wish, began: i64) -> Answer
             discard_sandbox(box)?
             let _ = log_event(box, .Discarded)
         }
+        .TurnOff(box) => { let _ = turn_off(box, home)? }
         .Follow(_) => {}
     }
     .Decided { wish: wish.clone(), trouble: "", missing: "" }

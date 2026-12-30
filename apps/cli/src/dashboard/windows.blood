@@ -40,12 +40,13 @@ priv fn hints_of(dashboard: Dashboard) -> Vec<Hint> {
         }
         if !entry.is_running && entry.review is .Some(review) && review.history.brings_commits() { hints.push(hint("b", "branch", .AcceptBranch)) }
         if !entry.is_running { hints.push(hint("d", "discard", .Discard)) }
+        if entry.is_on { hints.push(hint("m", "turn off", .TurnOff)) }
     }
     hints.push(hint("r", "refresh", .Refresh))
     hints.push(hint("?", "help", .Help))
     hints.push(hint("q", "quit", .Quit))
     // On a narrow screen, the help window tells the rest.
-    for key in [Key.Refresh, Key.NextFile, Key.Down, Key.Log, Key.Escape, Key.AcceptFile, Key.AcceptBranch, Key.Discard, Key.Accept, Key.Enter, Key.Help] {
+    for key in [Key.Refresh, Key.NextFile, Key.Down, Key.Log, Key.Escape, Key.AcceptFile, Key.AcceptBranch, Key.TurnOff, Key.Discard, Key.Accept, Key.Enter, Key.Help] {
         if hints_width(hints) <= dashboard.cols { break }
         hints.retain() { hint => hint.press != key }
     }
@@ -215,6 +216,15 @@ priv fn draw_wish(mut v: tui.View<Message>, dashboard: Dashboard, wish: Wish, co
                 if !is_busy { draw_answers(mut v, dashboard, "y", "discard", colors) }
             }
         }
+        .TurnOff(box) => {
+            let title = if is_busy { "Turning off…" } else { "Turn off the virtual machine?" }
+            draw_frame(mut v, dashboard, colors, title, colors.accent) { v =>
+                draw_lines(mut v, dashboard, "This ends everything that runs in the machine of", colors)
+                draw_project(mut v, dashboard, box, colors)
+                if dashboard.rows >= SPACED_ROWS { v.text("Its files and the packages in it stay.", written(colors.theme.quiet)) }
+                if !is_busy { draw_answers(mut v, dashboard, "y", "turn off", colors) }
+            }
+        }
         _ => {},
     }
 }
@@ -272,7 +282,7 @@ priv fn draw_help(mut v: tui.View<Message>, dashboard: Dashboard, top: u64, colo
     }
 }
 
-const KEYS: [(str, str); 15] = [
+const KEYS: [(str, str); 16] = [
     ("↑ ↓  j k", "choose a row, or scroll the diff or the log"),
     ("enter  esc", "go deeper, go back"),
     ("← →  h l", "the pane beside"),
@@ -285,6 +295,7 @@ const KEYS: [(str, str); 15] = [
     ("f", "accept only the chosen file or folder"),
     ("b", "accept into a new branch, with the commits"),
     ("d", "discard the sandbox"),
+    ("m", "turn off the virtual machine of the sandbox"),
     ("r", "read everything again"),
     ("mouse", "click to choose, wheel to scroll"),
     ("q", "quit"),
