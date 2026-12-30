@@ -22,7 +22,8 @@ pub enum LogEvent {
     /// Git in the sandbox asked for the user's ssh. `call` is the other side and what git wanted there.
     Ssh { call: str, refused: bool }
     /// Those of the `blocked` that no `--allow` helps, because they lead to this machine or its network, are in `not_public`, too.
-    /// With `more_blocked`, there were others. `refused` has the `blocked` with the reason, and also at most 20 allowed hosts that didn't answer.
+    /// With `more_blocked`, there were others. `refused` has all that was blocked with the reason, also what
+    /// names no host to allow, and the allowed hosts that didn't answer. It has at most 20 of each kind.
     /// `left_out` counts the bytes of output that the log didn't take any more.
     Ended { status: u8, ms: u64, blocked: Vec<str>, @std.Json(omit_empty) not_public: Vec<str> = [], @std.Json(omit_empty) refused: Vec<gateway.Refused> = [], @std.Json(omit_empty) more_blocked: Option<bool> = .None, @std.Json(omit_empty) left_out: Option<u64> = .None }
     /// With `stays`, the user took only these, and the sandbox is still there. With `branch`, they went there as commits.

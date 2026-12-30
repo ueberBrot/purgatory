@@ -55,7 +55,8 @@ test "what lies beside this computer is told apart, whatever its address is" {
 test "Purgatory knows the networks that this computer is in" {
     provide { NetworkReading, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } {
         let networks = neighborhood()?.networks
-        for (text, expected) in [("127.0.0.1", true), ("127.9.9.9", true), ("::1", true), ("128.0.0.1", false), ("1.1.1.1", false)] {
+        let has_ipv6 = !platform.is_linux() || (std.sys.Fs.read_text("/proc/net/if_inet6") ?? "").contains(" lo")
+        for (text, expected) in [("127.0.0.1", true), ("127.9.9.9", true), ("::1", has_ipv6), ("128.0.0.1", false), ("1.1.1.1", false)] {
             let ip = std.sys.IpAddr.parse(text)?
             assert (networks.any() { network => network.has_address(ip) }) == expected
         }

@@ -63,7 +63,7 @@ test "a file that a killed Purgatory left behind is no machine" {
         std.sys.write_text(box.standing_file(), "not json")?
         assert box.standing().is_none()
         // Only a folder that a machine can have goes with it.
-        for (folder, is_kept) in [("$at/purgatory-aabbccddeeff", true), ("${std.sys.Fs.resolve("/tmp")?}/purgatory-no-id", true), ("${std.sys.Fs.resolve("/tmp")?}/purgatory-0123456789ab", false)] {
+        for (folder, is_kept) in [("$at/purgatory-aabbccddeeff", true), ("${std.sys.Fs.resolve("/tmp")?}/purgatory-no-${random_id()?}", true), ("${std.sys.Fs.resolve("/tmp")?}/purgatory-${random_id()?}", false)] {
             std.sys.Fs.make_dir_all("$folder/root")?
             std.sys.write_text(box.standing_file(), std.json.encode(Standing { folder: folder.clone(), ..standing.clone() }))?
             clean_up_after_killed(box)

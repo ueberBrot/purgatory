@@ -238,7 +238,8 @@ test "what the user changes during an accept stays" {
         let (links, prepared): (Links, Map<str, u64>) = (Links.among(review.changes), Map.new())
         box.prepare(review, Merge {}, mut prepared)?
         // Some programs give a file its old time back.
-        shell_in(work, "for name in file gone; do cp -p $$name ../then; echo 'my words' > $$name; touch -r ../then $$name; done")?
+        let keep_time = "for name in file gone; do cp -p $$name ../then; echo 'my words' > $$name; touch -r ../then $$name; [ $$name -nt ../then ] || [ $$name -ot ../then ] || echo same; done"
+        assert shell_in(work, keep_time)? == "same\nsame\n"
         set_mode("$work/mode", 0o700)?
         let refused: Vec<str> = []
         for change in review.changes {
