@@ -158,6 +158,12 @@ const CERTIFICATE_VARIABLES: [str; 11] = [
 
 const SYSTEM_CERTIFICATES: [str; 4] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
 
+/// The certificates that programs of the host trust, as far as they are in a file.
+priv fn system_certificates() -> str needs { std.sys.Env, std.sys.Fs } {
+    let known = [path.clone() for path in SYSTEM_CERTIFICATES if platform.is_there(path)]
+    platform.text_at(std.sys.Env.var("SSL_CERT_FILE") ?? known.get_cloned(0) ?? "").trim().clone()
+}
+
 /// Prepares everything for the keys of a command, and for the Codex login.
 priv fn lend_keys(box: Sandbox, home: str, launch: Launch) -> LentKeys needs { Machine } fails { Error, std.sys.IoError } {
     let lent = LentKeys {}
@@ -173,12 +179,10 @@ priv fn lend_keys(box: Sandbox, home: str, launch: Launch) -> LentKeys needs { M
     if platform.is_linux() && !gateway.can_reach_hosts() { fail .NoCurl }
     lent.keeper = gateway.Keeper.new(keys, std.sys.Clock.wall())?
     lent.certificates = "${box.temp()}/purgatory-${random_id()?}.pem"
-    let known = [path.clone() for path in SYSTEM_CERTIFICATES if platform.is_there(path)]
-    let system = std.sys.Env.var("SSL_CERT_FILE") ?? known.get_cloned(0) ?? ""
     // The command may write to this folder, but it can't know the name, and no link is followed.
     let file = std.sys.Fs.open(lent.certificates, .CreateNew)?
     defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, "${platform.text_at(system).trim()}\n${lent.keeper.certificate}")?
+    std.sys.Fs.write_all(file, "${system_certificates()}\n${lent.keeper.certificate}")?
     lent
 }
 

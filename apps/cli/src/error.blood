@@ -23,6 +23,10 @@ pub enum Error {
     BubblewrapFailed { reason: str, fix: str }
     /// These are about sandboxes with a virtual machine.
     MachineMissing
+    NoMachinesHere
+    /// Nobody said yes to the downloads, or only to others.
+    NotAgreed { has_changed: bool }
+    SetupFailed { problem: vm_parts.Problem }
     MachineBusy { id: str }
     NotInMachine { option: str }
     NoSandbox { project: str }
@@ -95,11 +99,14 @@ pub enum Code {
     NoProgram
     NotForBranch
     NothingToAccept
+    /// The user has to say yes first.
+    NotAgreed
     /// Some changes have arrived in the project, and the others are still in the sandbox.
     PartlyAccepted
     ProjectChanged
     ReviewOutdated
     SandboxUnavailable
+    SetupFailed
     StillRunning
     Stopped
     SystemFailed
@@ -119,6 +126,9 @@ pub fn Error.code(e: Error) -> Code {
         .NoProgram(_) | .WindowsProgram(_) | .NotAProgram(_) => .NoProgram,
         .NoBubblewrap(_) | .NoCurl | .BubblewrapFailed { .. } => .SandboxUnavailable,
         .MachineMissing => .VmNotReady,
+        .NoMachinesHere => .SandboxUnavailable,
+        .NotAgreed(_) => .NotAgreed,
+        .SetupFailed(problem) => if problem is .Cancelled { .Stopped } else { .SetupFailed },
         .MachineBusy(_) => .StillRunning,
         .NotInMachine(_) => .Misuse,
         .NoSandbox(_) | .UnknownSandbox(_) => .UnknownSandbox,
@@ -177,6 +187,10 @@ pub fn Error.trouble(e: Error) -> plain_text.Trouble {
         .NoBubblewrap(fix) => plain_text.trouble_of("Purgatory needs bubblewrap for its sandboxes, and there is no $BUBBLEWRAP.", fix),
         .BubblewrapFailed { reason, fix } => plain_text.trouble_of("Bubblewrap couldn't make the sandbox, so the command didn't run: $reason", fix),
         .MachineMissing => plain_text.trouble_of("Virtual machines aren't set up on this computer.", "Run 'purgatory vm setup'. It first shows what it would download."),
+        .NoMachinesHere => plain_text.trouble_of("Purgatory has no virtual machines for this system yet, only for Macs with Apple silicon.", "Leave out --vm. The sandbox then uses what the system itself has for that."),
+        .NotAgreed(true) => plain_text.trouble_of("Nothing was downloaded, because the plan is another one by now.", "Read it again with 'purgatory vm setup --plan', and ask the user."),
+        .NotAgreed(_) => plain_text.trouble_of("Nothing was downloaded, because nobody agreed to it.", "Read what it needs with 'purgatory vm setup --plan', and ask the user. If they agree: purgatory vm setup --yes"),
+        .SetupFailed(problem) => problem.trouble(),
         .MachineBusy(id) => plain_text.trouble_of("The virtual machine of sandbox $id is busy. It runs one command at a time.", "Wait until the command ends, or stop it where you started it."),
         .NotInMachine(option) => plain_text.trouble_of("$option doesn't work in a virtual machine.", "Leave it out, or make a sandbox without --vm."),
         .NoSandbox(project) => plain_text.trouble_of("$project has no sandbox.", "Make one with 'purgatory run COMMAND'. 'purgatory list' shows those of other folders."),

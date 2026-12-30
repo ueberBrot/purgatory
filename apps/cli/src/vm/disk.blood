@@ -1,0 +1,172 @@
+namespace purgatory
+
+/// Debian's own server. The machine that makes the disk reaches nothing else.
+const PACKAGES_HOST: str = "deb.debian.org"
+/// So much can be on the disk of a machine. The file is only as long as what is on it.
+const DISK_LENGTH: u64 = 42_949_672_960
+
+/// Makes the disk in a machine, because macOS can't write one for Linux. The machine begins with Debian's image, which has no
+/// tools for disks. It gets the image, Node.js and the certificates in `/setup`, and the port of the proxy.
+const MAKE_DISK: str = """
+    set -e
+    export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+    new=/mnt/new
+    cat > /etc/apt/apt.conf.d/90setup <<END
+    Acquire::https::Proxy "http://127.0.0.1:$$1";
+    Acquire::https::CAInfo "/setup/certificates.pem";
+    Acquire::Languages "none";
+    Acquire::Retries "3";
+    APT::Sandbox::User "root";
+    APT::Install-Recommends "false";
+    Dpkg::Use-Pty "0";
+    END
+    sed -i "s|http://$PACKAGES_HOST|https://$PACKAGES_HOST|" /etc/apt/sources.list.d/debian.sources
+    apt-get update -qq
+    mkdir /tmp/tools
+    cd /tmp/tools
+    apt-get download -qq e2fsprogs libext2fs2t64 libss2 libcom-err2 xz-utils
+    for package in *.deb; do dpkg-deb -x "$$package" .; done
+    tools() { LD_LIBRARY_PATH=$$(echo /tmp/tools/usr/lib/*-linux-gnu) PATH=/tmp/tools/usr/sbin:/tmp/tools/usr/bin:$$PATH "$$@"; }
+
+    tools mke2fs -q -t ext4 -m 0 -F /dev/vda
+    mkdir -p $$new
+    mount -o noatime /dev/vda $$new
+    tar -xpf /setup/$ROOT_FILE -C $$new
+    tools tar -xJf /setup/$NODE_FILE -C $$new/usr/local --strip-components=1 --no-same-owner --exclude='*.md' &
+    node=$$!
+    mkdir $$new/setup
+    mount --bind /setup $$new/setup
+    mount --bind /dev $$new/dev
+    mount -t proc proc $$new/proc
+    cp /etc/apt/apt.conf.d/90setup $$new/etc/apt/apt.conf.d/
+    cp /etc/apt/sources.list.d/debian.sources $$new/etc/apt/sources.list.d/
+    cp -r /var/lib/apt/lists/. $$new/var/lib/apt/lists/
+    echo force-unsafe-io > $$new/etc/dpkg/dpkg.cfg.d/90setup
+    # apt never waits for whoever reads its progress, so nothing else can go the same way.
+    chroot $$new apt-get install -y -q -o APT::Status-Fd=3 $PACKAGES 3>&1 > /tmp/said 2>&1 || {
+      grep -m 1 -E '^(E:|dpkg: error)' /tmp/said
+      exit 1
+    }
+    wait $$node
+
+    chroot $$new useradd --uid $MACHINE_USER --create-home --shell /bin/bash purgatory
+    cat > $$new/etc/sudoers.d/purgatory <<END
+    purgatory ALL=(ALL) NOPASSWD: ALL
+    Defaults:purgatory env_keep += "HTTPS_PROXY https_proxy NO_PROXY no_proxy SSL_CERT_FILE CURL_CA_BUNDLE GIT_SSL_CAINFO NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY"
+    END
+    chmod 440 $$new/etc/sudoers.d/purgatory
+    chroot $$new apt-get clean
+    rm -rf $$new/var/lib/apt/lists/* $$new/etc/apt/apt.conf.d/90setup $$new/etc/dpkg/dpkg.cfg.d/90setup
+    for program in cc git python3 curl; do chroot $$new $$program --version > /dev/null; done
+    chroot $$new /usr/local/bin/node --version > /dev/null
+    umount $$new/setup $$new/dev $$new/proc
+    rmdir $$new/setup
+    umount $$new
+    """
+const PACKAGES: str = "build-essential ca-certificates curl file git jq less openssh-client procps python3 python3-venv ripgrep sudo unzip xz-utils"
+const ROOT_FILE: str = "system.tar.gz"
+const NODE_FILE: str = "node.tar.xz"
+
+/// The part of the way that the downloads of the packages take, in percent.
+const DOWNLOAD_SHARE: u64 = 40
+
+/// Makes the disk for new machines, if it isn't there, and deletes what only that needs.
+priv fn make_first_disk(home: str, signals: std.sys.SignalWatcher, mut shown: ShownProgress) needs { Machine } fails { Error, vm_parts.Problem, std.sys.IoError } {
+    let folder = vm_folder(purgatory_folder(home)?)
+    let lock = vm_parts.hold_folder(folder, { progress => shown.goes_on(progress, signals) })?
+    defer std.sys.Fs.close_quiet(move lock)
+    let parts = [part.clone() for part in vm_parts.all_parts() if part.is_for_disk()]
+    if !platform.is_there(first_disk(purgatory_folder(home)?)) {
+        // One that was killed leaves it behind.
+        let making = "$folder/making"
+        if platform.is_there(making) { std.sys.Fs.remove_tree(making)? }
+        std.sys.Fs.create_dir_mode(making, PRIVATE)?
+        defer { let _ = try std.sys.Fs.remove_tree(making) }
+        for part in parts {
+            if part.kind is .System { clone_entry("${part.place(folder)}/${vm_parts.ROOT_FOLDER}", "$making/root")? }
+        }
+        std.sys.Fs.create_dir_mode("$making/setup", PRIVATE)?
+        for part in parts {
+            let (from, to) = if part.kind is .System { (vm_parts.ROOT_ARCHIVE, ROOT_FILE) } else { (vm_parts.NODE_ARCHIVE, NODE_FILE) }
+            clone_entry("${part.place(folder)}/$from", "$making/setup/$to")?
+        }
+        std.sys.write_text("$making/setup/certificates.pem", system_certificates())?
+        let disk = std.sys.Fs.open("$making/disk.raw", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move disk)
+        std.sys.Fs.truncate(disk, DISK_LENGTH)?
+        fill_disk(home, making, signals, mut shown)?
+        std.sys.Fs.rename("$making/disk.raw", first_disk(purgatory_folder(home)?))?
+    }
+    for part in parts { if part.is_there(folder) { std.sys.Fs.remove_tree(part.place(folder))? } }
+}
+
+/// Runs the machine that makes the disk in this folder.
+priv fn fill_disk(home: str, making: str, signals: std.sys.SignalWatcher, mut shown: ShownProgress) needs { Machine } fails { Error, vm_parts.Problem, std.sys.IoError } {
+    let purgatory = purgatory_folder(home)?
+    let files = vm_parts.machine_files(vm_folder(purgatory)) ?? fail .MachineMissing
+    let gates = make_gates()?
+    defer { let _ = try std.sys.Fs.remove_tree(gates.folder) }
+    let proxy = gateway.listen_at(.Socket(gates.outward(PROXY_PORT)))?
+    defer std.sys.Net.close_quiet(move proxy)
+    let machine = microvm.Machine {
+        library: files.library, starter: files.starter, kernel: files.kernel, root: .Shared("$making/root"), own: std.sys.Fs.resolve(gates.folder)?,
+        folders: [microvm.Folder { host: "$making/setup", at: "/setup" }], disks: ["$making/disk.raw"],
+        outward: [microvm.Outward { port: PROXY_PORT, socket: gates.outward(PROXY_PORT) }],
+    }
+    let job = microvm.Job { program: ["/bin/sh", "-c", MAKE_DISK, "sh", "$PROXY_PORT"], env: ["PATH=$MACHINE_PATH", "HOME=/root"], cwd: "/", user: 0 }
+    let rules = SandboxRules { writable: [making.clone()], unreadable: secret_paths(home), sandboxes: .Some(purgatory.clone()) }
+    let command = machine_call(machine, job, gates, move rules, vm_folder(purgatory))?
+    let blocked = std.sync.Mutex.new<Vec<gateway.Refusal>>([])
+    defer { let _ = std.sync.Mutex.into_inner(move blocked) }
+    let said = scope {
+        let serving = fork {
+            gateway.serve_each(.Clients(proxy.borrow().raw_fd())) { client =>
+                gateway.serve_proxy_client(client, "", [.Host(PACKAGES_HOST)], gateway.no_keeper(), { => true }) { attempt =>
+                    match attempt {
+                        .Reached(host) => gateway.note_reached(blocked, host),
+                        .Refused(reason) => { let _ = gateway.note_blocked(blocked, reason) }
+                    }
+                }
+            }
+        }
+        defer std.tasks.Task.cancel(move serving)
+        follow_making(command, signals, mut shown)? ?? return
+    }
+    // Whatever Debian's programs say about it, the way to their server was the reason.
+    let reports = [trouble.problem.clone() for trouble in gateway.block_report(blocked.with({ refusals => refusals.clone() }))]
+    fail .DiskNotMade { reason: reports.get_cloned(0) ?? said }
+}
+
+/// Runs the machine to its end. None when all went well, and otherwise what it said at last.
+priv fn follow_making(command: std.sys.Command, signals: std.sys.SignalWatcher, mut shown: ShownProgress) -> Option<str>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { vm_parts.Problem, std.sys.IoError } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
+    defer child.abort()
+    let (output, last, percent): (std.bytes.Bytes, str, u64) = (std.bytes.Bytes.new(), "The machine said nothing.", 0)
+    loop {
+        if !shown.goes_on(vm_parts.Progress { part: .System, stage: .Installing, done: percent, of: 100 }, signals) { fail .Cancelled }
+        let read = child.read_stdout_within(mut output, SIGNAL_CHECK_NS) catch { std.sys.IoError { kind: .TimedOut, .. } => continue, _ => ? }
+        while output.view_of().find_index({ byte => byte == '\n' }) is .Some(end) {
+            let line = std.text.from_utf8_lossy(output.view_range(0, end)).trim().clone()
+            output.consume(end + 1)
+            if install_percent(line) is .Some(now) { percent = std.num.max(percent, now) } else if !line.is_empty() { last = line }
+        }
+        if read == 0 { break }
+    }
+    if child.wait_within(STOP_NS)? == .Some(.Code(0)) { .None } else { .Some(last) }
+}
+
+/// How far apt is, from a line such as `dlstatus:3:42.5:Retrieving file 3 of 9` or `pmstatus:git:61.2:Unpacking git`. None for any
+/// other line.
+priv fn install_percent(line: str) -> Option<u64> {
+    let words = line.split(":")
+    let is_download = line.starts_with("dlstatus:")
+    if words.len() < 4 || !(is_download || line.starts_with("pmstatus:")) { return .None }
+    // The name of a package can have a colon, too, such as `libc6:arm64`.
+    for word in words[1..words.len()] {
+        if !word.contains(".") { continue }
+        let whole = std.num.min(std.num.parse_u64(word.split(".")[0]) ?? continue, 100)
+        return .Some(if is_download { whole * DOWNLOAD_SHARE / 100 } else { DOWNLOAD_SHARE + whole * (100 - DOWNLOAD_SHARE) / 100 })
+    }
+    .None
+}

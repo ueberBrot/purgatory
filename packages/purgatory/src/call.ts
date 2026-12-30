@@ -34,6 +34,9 @@ export interface PurgatoryProject {
  * - `no_login`: a login or a key that a command should use is missing or too old.
  * - `cannot_copy`: Purgatory cannot copy this project.
  * - `sandbox_unavailable`: this machine lacks something that a sandbox needs.
+ * - `vm_not_ready`: the parts for virtual machines are missing. The user gets them with `purgatory vm setup`.
+ * - `not_agreed`: nobody agreed to the downloads for virtual machines, or only to other ones.
+ * - `setup_failed`: a part for virtual machines could not be downloaded or installed.
  * - `bad_settings`, `bad_log`, `no_log`: a file of Purgatory is missing or cannot be used.
  * - `git_failed`, `system_failed`: Git or the operating system refused something.
  * - `misuse`: an option is wrong.
@@ -52,12 +55,14 @@ export type PurgatoryErrorCode =
   | "misuse"
   | "no_log"
   | "no_login"
+  | "not_agreed"
   | "not_for_branch"
   | "nothing_to_accept"
   | "partly_accepted"
   | "project_changed"
   | "review_outdated"
   | "sandbox_unavailable"
+  | "setup_failed"
   | "still_running"
   | "stopped"
   | "system_failed"
@@ -65,6 +70,7 @@ export type PurgatoryErrorCode =
   | "unknown_answer"
   | "unknown_sandbox"
   | "unreviewed_commits"
+  | "vm_not_ready"
   | (string & Record<never, never>);
 
 const CODE = /\n {3}code: (?<code>[a-z_]+)(?=\n {3}fix: (?<fix>.+))/su;

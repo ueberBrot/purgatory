@@ -35,6 +35,13 @@ const HELP: str = """
                                                 sandboxes that are gone. Without an ID, all logs.
                                                 --follow goes on live, --json and --otel are for programs
 
+    Virtual machines
+      purgatory run --vm COMMAND                run it in a Linux of its own instead of in the sandbox of macOS
+      purgatory vm setup [--yes]                get what they need, once. It shows the parts and asks first.
+                                                --plan only shows them, and --json is for programs.
+                                                --digest DIGEST agrees only to the plan with this digest.
+                                                --without-homebrew downloads libkrun without Homebrew
+
     Keys and settings
       purgatory key set NAME                    store an API key or a token, which it asks for. A command uses it
                                                 with --key, and never sees it
@@ -70,6 +77,10 @@ const HELP: str = """
       --project FOLDER         the project to copy (only for mcp)
       --macos-certificates     let macOS check certificates, for programs that need it. Linux doesn't need this
 
+    Options for a new sandbox, with run, create and mcp
+      --vm                     a virtual machine for it, which needs 'purgatory vm setup' first. Later commands
+                               in the sandbox run there, too
+
     Options for the log of a new sandbox, with run, create and mcp
       --log, --no-log                 whether to log what happens in it
       --log-output, --no-log-output   whether to log what the commands print, too. With exec, --no-log-output
@@ -94,7 +105,7 @@ priv fn help_on(command: str) -> str {
     if lines.is_empty() { return HELP }
     for part in HELP.split("\n\n") {
         let commands: Vec<str> = if part.starts_with("Options for run, exec") { ["run", "exec", "mcp"] }
-            else if part.starts_with("Options for the log") { ["run", "exec", "create", "mcp"] }
+            else if part.starts_with("Options for the log") || part.starts_with("Options for a new sandbox") { ["run", "exec", "create", "mcp"] }
             else if part.starts_with("Options for run and exec count") { ["run", "exec"] }
             else { [] }
         if commands.contains(command) { lines.push("\n${part.trim()}") }
@@ -272,6 +283,19 @@ const GUIDE: str = """
     On Linux, a command has a localhost of its own. Servers and tests work there without any option, but a connection to a
     service of the user is refused until its port is allowed.
 
+    ## Virtual machines
+
+    With `purgatory run --vm`, a sandbox gets a Linux of its own, with git, Node.js, Python and a C compiler. `sudo` works
+    there without a password, so with `--allow deb.debian.org` you can install packages. They stay for the next `exec`.
+    Programs that were built for macOS don't run in it, also not those in `node_modules`, so install the packages of the
+    project again. One command at a time runs in a machine. `--auth ssh`, `--macos-certificates` and `--allow localhost`
+    without a port don't work with it.
+
+    The code `vm_not_ready` means that the parts for machines are missing. `purgatory vm setup --plan --json` lists them with
+    their sources and sizes, and downloads nothing. Show that to the user. Only if they agree, run
+    `purgatory vm setup --yes --digest DIGEST` with the `digest` of the plan. With MCP, the tool `setup_vm` does the same.
+    When it fails or was stopped, start it again. It goes on where it stopped.
+
     ## What is different inside
 
     - The home and temp folders are the sandbox's own and empty, so there are no logins and no global settings.
@@ -294,7 +318,7 @@ const GUIDE: str = """
     itself failed. The reason is then in a line that starts with `purgatory:`, and what to do about it below, after `fix:`.
     Outside of a terminal, a line with `code:` stands between them. Its word never changes, so check that and not the text:
     `project_changed` (accept with `--merge`), `conflict`, `review_outdated` (read the changes again), `still_running`,
-    `unknown_sandbox`, `sandbox_unavailable` and others.
+    `unknown_sandbox`, `sandbox_unavailable`, `vm_not_ready`, `not_agreed` (ask the user first) and others.
 
     ## Handing over
 

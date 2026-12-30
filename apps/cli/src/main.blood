@@ -124,6 +124,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             if !remove_key(home, name)? { return failed(.NoLogin, plain_text.trouble_of("There is no key for $name.", "'purgatory key list' shows all names.")) }
             say("Removed the key for $name.")
         }
+        .VmSetup(wish) => return set_up_and_report(home, wish)?,
         .MakeConfig { json } => say("Made ${plain_text.named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
         .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
         .Diff { id, paths, only_list, format } => print_diff(find_sandbox(home, ".", id)?, home, paths, only_list, format)?,

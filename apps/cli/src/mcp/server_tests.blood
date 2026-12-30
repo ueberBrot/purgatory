@@ -104,6 +104,23 @@ test "a client that only reads gets no other tool" {
     }
 }
 
+test "a client learns how virtual machines are set up only where it gets them" {
+    let options = ServerOptions { isolation: .Vm }
+    assert tool_names(tools_for(options)).contains("setup_vm") && !tool_names(tools_for(ServerOptions {})).contains("setup_vm")
+    assert std.text.join(create_call(options).args, " ") == "create --json --vm"
+    let plan = wish_of(ToolCall { name: "setup_vm", arguments: .None }, tools_for(options))?
+    assert plan.tool == .SetUp { agreed: .None, without_homebrew: false } && command_line(plan.tool) == ""
+    let arguments = "{\"agreed_digest\":\"ab\",\"without_homebrew\":true}"
+    let agreed = wish_of(ToolCall { name: "setup_vm", arguments: .Some(std.json.decode(arguments)?) }, tools_for(options))?
+    assert command_line(agreed.tool) == "vm setup --yes --digest=ab --without-homebrew"
+}
+
+test "only a whole line tells how far a command is" {
+    for (output, expected) in [("", ""), ("purgatory: Down", ""), ("purgatory: One\npurgatory: Two\npurgatory: Th", "Two"), ("One\n", "One")] {
+        assert (last_line(std.bytes.Bytes.from_vec(std.bytes.of_str(output))) ?? "") == expected
+    }
+}
+
 test "the log comes in the format that the client asks for" {
     for (format, option) in [("text", ""), ("json", "--json"), ("otel", "--otel")] {
         let wish = wish_of(ToolCall { name: "logs", arguments: .Some(std.json.decode("{\"format\":\"$format\"}")?) }, tools_for(ServerOptions {}))?

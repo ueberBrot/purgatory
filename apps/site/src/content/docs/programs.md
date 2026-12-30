@@ -46,6 +46,8 @@ The text can change in a new version, but the code stays the same. These are the
 | `cannot_copy` | Purgatory cannot copy this project |
 | `no_login` | A key or a login that the command should use is missing or too old |
 | `sandbox_unavailable` | This machine lacks something that the sandbox needs |
+| `vm_not_ready` | The parts for [virtual machines](../virtual-machines/) are missing |
+| `not_agreed` | Nobody agreed to the downloads for virtual machines |
 
 ## Read changes as JSON
 
