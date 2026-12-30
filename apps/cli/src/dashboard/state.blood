@@ -412,42 +412,35 @@ priv fn Dashboard.ask_to_accept(mut dashboard: Dashboard) {
     let .Some(entry) = dashboard.chosen() else { return }
     let .Some(review) = entry.review else { return }
     let refusal = refusal_of(entry, review)
-    let is_empty = review.changes.is_empty()
-    let is_on = entry.is_on
+    let nothing = if !review.changes.is_empty() { "" } else if review.history.is_empty() { "There is nothing to accept. Press d to discard this sandbox." } else { "There are no files to accept. Press b to bring the commits as a branch." }
     let wish = Wish.Accept { box: entry.box.clone(), review: review.clone() }
-    // Nobody accepts what they haven't seen.
-    if !dashboard.shows(.Files) {
-        dashboard.focus_on(.Files)
-        if refusal.is_empty() && !is_empty { dashboard.tell_news(ACCEPT_INTRO, "a") }
-        return
-    }
-    if is_on { return dashboard.ask_to_turn_off() }
-    if !refusal.is_empty() {
-        dashboard.window = .Failed { title: "Not accepted", reason: refusal, top: 0 }
-    } else if is_empty {
-        dashboard.note = if review.history.is_empty() { "There is nothing to accept. Press d to discard this sandbox." } else { "There are no files to accept. Press b to bring the commits as a branch." }
-    } else if !dashboard.is_seen() { dashboard.tell_news(ACCEPT_INTRO, "a") } else { dashboard.window = .Confirm { wish: move wish } }
+    dashboard.ask_after_a_look(refusal, nothing, move wish, ACCEPT_INTRO, "a")
 }
 
 /// About the commits, and what isn't committed.
 priv fn Dashboard.ask_for_branch(mut dashboard: Dashboard) {
     let .Some(entry) = dashboard.chosen() else { return }
     let .Some(review) = entry.review else { return }
-    let wish = Wish.Branch { box: entry.box.clone(), review: review.clone() }
-    let is_empty = review.changes.is_empty() && !review.history.brings_commits()
-    let is_on = entry.is_on
     let refusal = if entry.is_running { refusal_while_running(entry.box) } else { "" }
+    let nothing = if review.changes.is_empty() && !review.history.brings_commits() { "There is nothing that a branch could take." } else { "" }
+    let wish = Wish.Branch { box: entry.box.clone(), review: review.clone() }
+    dashboard.ask_after_a_look(refusal, nothing, move wish, BRANCH_INTRO, "b")
+}
+
+/// Asks for the wish, unless there is a refusal, or `nothing` tells that there is nothing to bring.
+priv fn Dashboard.ask_after_a_look(mut dashboard: Dashboard, refusal: str, nothing: str, move wish: Wish, intro: str, key: str) {
+    // Nobody accepts what they haven't seen.
     if !dashboard.shows(.Files) {
         dashboard.focus_on(.Files)
-        if refusal.is_empty() && !is_empty { dashboard.tell_news(BRANCH_INTRO, "b") }
+        if refusal.is_empty() && nothing.is_empty() { dashboard.tell_news(intro, key) }
         return
     }
-    if is_on { return dashboard.ask_to_turn_off() }
+    if dashboard.chosen() is .Some(entry) && entry.is_on { return dashboard.ask_to_turn_off() }
     if !refusal.is_empty() {
-        dashboard.window = .Failed { title: "Not accepted", reason: refusal, top: 0 }
-    } else if is_empty {
-        dashboard.note = "There is nothing that a branch could take."
-    } else if !dashboard.is_seen() { dashboard.tell_news(BRANCH_INTRO, "b") } else { dashboard.window = .Confirm { wish: move wish } }
+        dashboard.window = .Failed { title: "Not accepted", reason: refusal.clone(), top: 0 }
+    } else if !nothing.is_empty() {
+        dashboard.note = nothing.clone()
+    } else if !dashboard.is_seen() { dashboard.tell_news(intro, key) } else { dashboard.window = .Confirm { wish: move wish } }
 }
 
 /// About the chosen file or folder alone.

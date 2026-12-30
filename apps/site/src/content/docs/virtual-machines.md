@@ -22,7 +22,7 @@ Purgatory first lists each part with its source, size, and license. It downloads
 | Debian | The system in the machine, from the official Debian image |
 | Node.js | From nodejs.org |
 | Debian packages | git, Python, a C compiler, and other tools |
-| Claude Code, Codex, and pi | Only those that you use on your Mac. See [Coding agents](#coding-agents) |
+| Claude Code, Codex, and Pi | Only those that you use on your Mac. See [Coding agents](#coding-agents) |
 
 The preferred source for libkrun is Homebrew. If you have Homebrew without libkrun, Purgatory runs `brew install libkrun` for you, and Homebrew keeps it up to date. If you do not have Homebrew, if it has another version of libkrun, or if you add `--without-homebrew`, Purgatory downloads the same file itself. It compares the checksum of each file that it downloads itself.
 
@@ -79,7 +79,7 @@ While the machine is on, you can look at the changes. To accept or discard them,
 
 ## Coding agents
 
-The setup looks for Claude Code, Codex, and pi on your Mac. It offers the same versions for Linux, from the makers of the agents. Then start an agent as you do [without a machine](../coding-agents/), and add `--vm`:
+The setup looks for Claude Code, Codex, and Pi on your Mac. It offers the same versions for Linux, from the makers of the agents. Then start an agent as you do [without a machine](../coding-agents/), and add `--vm`:
 
 ```sh
 purgatory run --vm --auth codex codex

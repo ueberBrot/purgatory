@@ -55,7 +55,7 @@ priv fn diff_of(box: Sandbox, seen: Change) -> FileDiff needs { std.sys.Fs, std.
         }
         shown.lines.push(remark("$reason, so the content isn't shown: $sizes."))
         // Of a link, the other side is where it leads.
-        if is_link(change.after) || is_link(change.before) { shown.compare_lines(if hides_old { std.bytes.Bytes.new() } else { bytes_of(old) }, if hides_new { std.bytes.Bytes.new() } else { bytes_of(new) }, false) }
+        if is_link(change.after) || is_link(change.before) { shown.compare_lines(bytes_of(old), bytes_of(new), false) }
         return shown
     }
     shown.compare_lines(bytes_of(old), bytes_of(new), !is_link(change.before) && !is_link(change.after))

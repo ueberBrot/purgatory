@@ -21,7 +21,7 @@ priv fn live_pipe(path: str) -> std.os.Fd needs { std.os.Libc, std.sys.Fs } fail
 }
 
 priv fn announce(box: Sandbox, kind: Activity, status: Option<u8> = .None) needs { std.os.Libc, std.sys.Fs } {
-    let folder = listeners(std.path.parent(box.root) ?? return)
+    let folder = listeners(platform.folder_of(box.root))
     let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
     if entries.is_empty() { return }
     let prefix = "${hash_text(box.original)}-"

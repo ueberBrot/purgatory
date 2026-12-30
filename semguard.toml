@@ -1,8 +1,7 @@
 [files]
 # The site has its own workspace. The root check covers the CLI, npm adapters, tests and specs.
-exclude = [".agents/**", ".claude/**", "apps/site/**", "skills-lock.json"]
+exclude = ["apps/site/**", "skills-lock.json"]
 
 [rules]
 packs = ["structure", "spock", "json", "toml", "datalog"]
-dir = ".semguard/rules"
 inline_ignore = "reason"

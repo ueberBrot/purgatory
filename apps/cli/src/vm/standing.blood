@@ -36,19 +36,17 @@ pub fn Sandbox.standing(box: Sandbox) -> Option<Standing> needs { std.sys.Fs } {
 
 /// Tells other commands of the machine, once everything outside of it is ready.
 priv fn note_standing(box: Sandbox, launch: Launch, folder: str, proxy: u16, lent: LentKeys) needs { SessionReading, std.sys.Fs } fails { std.sys.IoError } {
-    let variables: Map<str, str> = Map.new()
-    for (name, placeholder) in lent.variables { variables.insert(name.clone(), placeholder.clone()) }
     let standing = Standing {
         folder: folder.clone(), keeper: SessionReading.own_number(), proxy,
         allow: [rule.text() for rule in launch.allow], listen: launch.listen.clone(), keys: launch.keys.clone(), codex_login: launch.codex_login,
-        variables, certificates: lent.certificates.clone(),
+        variables: lent.variables.clone(), certificates: lent.certificates.clone(),
     }
     std.sys.write_text(box.refusals_file(), "")?
     std.sys.Fs.write_atomic(box.standing_file(), std.bytes.of_str(std.json.encode(standing)))?
 }
 
 priv fn forget_standing(box: Sandbox) needs { std.sys.Fs } {
-    for file in [box.standing_file(), box.refusals_file()] { if platform.is_there(file) { std.sys.Fs.remove(file) ?? () } }
+    for file in [box.standing_file(), box.refusals_file()] { std.sys.Fs.remove(file) ?? () }
 }
 
 /// The options of this command that the machine doesn't have.
@@ -115,7 +113,7 @@ priv fn run_in_standing(box: Sandbox, home: str, launch: Launch, standing: Stand
     defer { begun = .Some(move recorder) }
     let allow: Vec<gateway.NetworkRule> = []
     for rule in standing.allow { allow.append_move(gateway.parse_network_rules(rule) ?? []) }
-    let lent = LentKeys { variables: [(name.clone(), standing.variables.get_cloned(name) ?? "") for name in standing.variables.keys_view()], certificates: standing.certificates.clone() }
+    let lent = LentKeys { variables: standing.variables.clone(), certificates: standing.certificates.clone() }
     let env = command_environment(box, launch.env, gateway.ProxyAddress { port: standing.proxy }, allow, .None, lent)
     let job = microvm.Job { program: launch.command.clone(), env, cwd, user: MACHINE_USER }
     let status = run_sandboxed(joining_call(box, home, standing, job, run, launch.terminal.is_some())?, launch.terminal, held, mut recorder)?

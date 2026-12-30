@@ -36,7 +36,7 @@ priv fn Sandbox.is_unfinished(box: Sandbox) -> bool needs { std.sys.Clock, std.s
 
 /// The sandbox is gone at once. Its files follow in the background, since that can take many seconds.
 priv fn delete_sandbox(box: Sandbox) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let trash = "${std.path.parent(box.root) ?? box.root}/deleted"
+    let trash = "${platform.folder_of(box.root)}/deleted"
     make_shared_folder(trash)?
     std.sys.Fs.rename(box.root, "$trash/${box.id}")?
     empty_trash(trash)?

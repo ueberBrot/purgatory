@@ -74,7 +74,7 @@ priv fn wants_resource(subs: Subscriptions, uri: str) -> bool {
 
 priv fn wants_files(subs: Subscriptions, id: str) -> bool {
     if subs.polled.contains("") || subs.polled.contains(id) { return true }
-    if !id.is_empty() && wants_resource(subs, resource_uri(id, "diff")) { return true }
+    if wants_resource(subs, resource_uri(id, "diff")) { return true }
     subs.streams.any() { stream =>
         stream.name == "sandbox.changes_detected" && (stream.sandbox.is_none() || (stream.sandbox is .Some(wanted) && wanted == id))
     }

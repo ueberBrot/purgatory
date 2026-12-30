@@ -58,23 +58,21 @@ priv fn homebrew_line(command: Vec<str>) -> str { "brew ${plain_text.shell_line(
 priv fn plan_text(plan: vm_parts.Plan) -> str {
     if plan.is_done() { return "Virtual machines are ready. Use them with: purgatory run --vm COMMAND" }
     let lines: Vec<str> = [if plan.is_ready() { "Virtual machines are ready, but these coding agents aren't in them yet:" } else { "Virtual machines need these parts, and nothing was downloaded yet:" }]
-    let by_homebrew = plan.library is .Homebrew(_)
-    if plan.library is .Homebrew(command) { lines.push("  libkrun, which runs the machines, license: Apache-2.0. Homebrew installs it: ${homebrew_line(command)}") }
     let about = described_plan(plan)
-    for part in about.downloads {
-        let version = if part.version is .Some(number) { " $number" } else { "" }
-        let use_of = match part.name {
-            "libkrun" => ", which runs the machines",
-            "libkrunfw" => ", the kernel for the machines",
-            "Debian" => ", the system in the machines",
-            "Debian packages" => " such as git, Python, and a compiler",
-            "Claude Code" | "Codex" | "pi" => " for Linux",
-            _ => "",
+    if about.homebrew is .Some(command) { lines.push("  libkrun, which runs the machines, license: Apache-2.0. Homebrew installs it: $command") }
+    for part in plan.downloads {
+        let use_of = match part.kind {
+            .Library => ", which runs the machines",
+            .Kernel => ", the kernel for the machines",
+            .System => ", the system in the machines",
+            .Node => "",
+            .Agent(_) => " for Linux",
         }
-        lines.push("  ${part.name}$version$use_of: ${vm_parts.size_text(part.bytes)} from ${host_in(part.url)}, license: ${part.license}")
+        lines.push("  ${part.name} ${part.version}$use_of: ${vm_parts.size_text(part.bytes)} from ${host_in(part.url)}, license: ${part.license}")
     }
+    if plan.makes_disk { lines.push("  Debian packages such as git, Python, and a compiler: ${vm_parts.size_text(vm_parts.PACKAGES_BYTES)} from $PACKAGES_HOST, license: that of each package") }
     if about.download_bytes > 0 {
-        let more = if by_homebrew { ", besides what Homebrew downloads" } else { "" }
+        let more = if about.homebrew.is_some() { ", besides what Homebrew downloads" } else { "" }
         lines.push("Together that is about ${vm_parts.size_text(about.download_bytes)} to download, and it needs ${vm_parts.size_text(about.room_bytes)} of disk space$more.")
     }
     std.text.join(lines, "\n")

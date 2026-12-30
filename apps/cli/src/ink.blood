@@ -22,9 +22,7 @@ pub fn Ink.paint(ink: Ink, color: str, text: str) -> str {
 }
 
 /// The width of the terminal behind standard output. 0 without one, and then no line is broken.
-priv fn output_cols() -> u64 needs { std.sys.Stdio, std.sys.Tty } {
+priv fn output_cols() -> u64 needs { std.os.Libc, std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(1) { return 0 }
-    let output = std.os.from_raw(1)
-    defer { let _ = std.os.into_raw(move output) }
-    if (try std.sys.Tty.winsize(output)).ok() is .Some(size) && size.cols > 0 { size.cols.to_u64() } else { 80 }
+    if (try std.os.term_winsize(1)).ok() is .Some(size) && size.cols > 0 { size.cols.to_u64() } else { 80 }
 }

@@ -11,7 +11,7 @@ const FOLLOW_EVERY_NS: u64 = 200_000_000
 /// Prints the log of one sandbox. Without an id, people get a list of all logs, and programs all of their entries. With
 /// `follow`, it goes on with whatever happens next: in one sandbox until that is gone, or else in all of them.
 priv fn print_logs(home: str, id: Option<str>, format: LogFormat, follow: bool)
-    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Error, std.sys.IoError }
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError }
 {
     let purgatory = purgatory_folder(home)?
     let ids = logged_sandboxes(purgatory)?
@@ -57,7 +57,7 @@ priv struct LogPrinter {
     cols: u64
 }
 
-priv fn LogPrinter.new(home: str, format: LogFormat) -> LogPrinter needs { std.os.Libc, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+priv fn LogPrinter.new(home: str, format: LogFormat) -> LogPrinter needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
     LogPrinter { format, story: Story { home: home.clone() }, ink: ink_for(1), cols: output_cols() }
 }
 

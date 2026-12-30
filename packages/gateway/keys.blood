@@ -23,7 +23,7 @@ const KEY_HEADERS: [str; 23] = [
 /// The head of a request to `host` as it goes on, with the values instead of the placeholders. A head that another server
 /// could read in another way is refused. The connection ends with the answer, so there is one head on each.
 priv fn with_keys(head: str, host: str, keys: Vec<Key>) -> str fails { Refusal } {
-    let lines = [line.clone() for line in head.split("\r\n")]
+    let lines = head.split("\r\n")
     // A replaced byte may have meant something to somebody.
     if head.contains("\u{fffd}") || (lines.any() { line => line.contains("\r") || line.contains("\n") || line.contains("\0") }) { fail .Malformed }
     let words = lines[0].split(" ")

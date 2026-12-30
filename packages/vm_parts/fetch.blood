@@ -148,7 +148,7 @@ priv fn fetch_part(part: Part, folder: str, goes_on: Progress -> bool) needs { F
         fail .WrongSum { part: part.name.clone(), url: part.url.clone() }
     }
     let new = "$file.new"
-    if platform.is_there(new) { std.sys.Fs.remove_tree(new)? }
+    std.sys.Fs.remove_tree(new)?
     std.sys.Fs.make_dir_all(new)?
     errdefer { let _ = try std.sys.Fs.remove_tree(new) }
     part.unpack(file, new, goes_on)?
@@ -325,7 +325,7 @@ priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
         .Kept | .Tree(_) => {}
         .Files(files) => {
             for (name, wanted) in files { if name != wanted { std.sys.Fs.rename("$new/$name", "$new/$wanted")? } }
-            for (name, wanted) in files { if name.contains("/") && platform.is_there("$new/${first_step(name)}") { std.sys.Fs.remove_tree("$new/${first_step(name)}")? } }
+            for (name, wanted) in files { if name.contains("/") { std.sys.Fs.remove_tree("$new/${first_step(name)}")? } }
         }
         .Piece { file: name, at, length, name: wanted } => {
             let whole = std.sys.Fs.open("$new/$name", .Read)?

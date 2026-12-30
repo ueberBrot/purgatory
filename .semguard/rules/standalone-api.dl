@@ -6,12 +6,8 @@ core(Target) :-
   core(File), ts:import(File, _, Target, _, _), startsWith(Target, "packages/purgatory/src/").
 core(Target) :-
   core(File), ts:reexport(File, _, Target, _), startsWith(Target, "packages/purgatory/src/").
-external(Target) :-
-  ts:import(_, _, Target, _, _), notStartsWith(Target, "packages/purgatory/src/"), notStartsWith(Target, "node:").
-external(Target) :-
-  ts:reexport(_, _, Target, _), notStartsWith(Target, "packages/purgatory/src/"), notStartsWith(Target, "node:").
 found(File, Target, Line) :-
-  core(File), ts:import(File, _, Target, _, Line), external(Target).
+  core(File), ts:import(File, _, Target, _, Line), notStartsWith(Target, "packages/purgatory/src/"), notStartsWith(Target, "node:").
 found(File, Target, 1) :-
-  core(File), ts:reexport(File, _, Target, _), external(Target).
+  core(File), ts:reexport(File, _, Target, _), notStartsWith(Target, "packages/purgatory/src/"), notStartsWith(Target, "node:").
 found(File, Target, Line)

@@ -73,7 +73,7 @@ priv fn exec_until_stopped(box: Sandbox, home: str, launch: Launch, held: Vec<st
     }
     let status = run_with_way_out(box, home, launch, held, blocked, mut begun) catch {
         Error.NoProgram(name) => {
-            failure = NO_PROGRAM
+            failure = NOT_FOUND
             fail .NoProgram(name.clone())
         }
         _ => ?

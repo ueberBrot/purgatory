@@ -12,11 +12,9 @@ pub struct Config {
 const SETTINGS: [str; 3] = ["log", "log_output", "log_days"]
 
 /// A setting as it stands in a file.
-@derive(Eq)
 priv struct Setting { name: str, value: str, line: u64 }
 
 /// What is wrong with a settings file, and in which line.
-@derive(Eq)
 priv struct Mistake { line: u64, problem: str, fix: str }
 
 /// The two files that can hold the settings, in Purgatory's folder.

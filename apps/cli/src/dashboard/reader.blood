@@ -53,7 +53,7 @@ priv fn answer_wishes(
     move reader: Reader, wishes: std.sync.Channel<Wish>, messages: std.sync.Channel<Message>, waker: terminal.Waker,
 ) needs { FolderReading, SessionReading, terminal.TermWakeSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
     loop {
-        if std.sys.Clock.now() - reader.listed_at >= LIST_EVERY_NS || reader.listed_at == 0 { tell(messages, waker, reader.fulfill(.List)) }
+        if std.sys.Clock.now() - reader.listed_at >= LIST_EVERY_NS { tell(messages, waker, reader.fulfill(.List)) }
         match move wishes.recv_timeout(if reader.tail.is_some() { FOLLOW_EVERY_NS } else { LIST_EVERY_NS }) {
             .Ok(wish) => tell(messages, waker, reader.fulfill(wish)),
             .Err(.Timeout) => {},

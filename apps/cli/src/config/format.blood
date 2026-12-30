@@ -1,7 +1,6 @@
 namespace purgatory
 
 /// A word or a sign in a settings file. The text is empty at the end of the file.
-@derive(Eq)
 priv struct Token { text: str, line: u64 }
 
 /// Reads the settings from a file in the form of `package.blood`: `Config { log: true, log_days: 30 }`. It holds data and
@@ -17,11 +16,11 @@ priv fn blood_settings(text: str) -> Vec<Setting> fails { Mistake } {
         if settings.get_view(settings.len().saturating_sub(1)) is .Some(last) && last.line == line && tokens[at - 1].text != "," && !name.is_empty() {
             fail Mistake { line, problem: "Two settings stand in one line.", fix: "Put '$name' on a line of its own, or a comma in front of it." }
         }
-        if !is_name(name) { fail unexpected(tokens[at], "a setting such as log: true, or the last }") }
+        if !is_word(name) { fail unexpected(tokens[at], "a setting such as log: true, or the last }") }
         at += 1
         expect(tokens, mut at, ":")?
         let value = tokens[at].text.clone()
-        if value.is_empty() || value == "}" || value == "," || value == ":" || value == "{" { fail unexpected(tokens[at], "a value for $name") }
+        if !is_word(value) { fail unexpected(tokens[at], "a value for $name") }
         at += 1
         settings.push(Setting { name, value, line })
         if tokens[at].text == "," { at += 1 }
@@ -73,14 +72,7 @@ priv fn begins_comment(text: str, at: u64) -> bool { at + 1 < text.len() && text
 
 priv fn is_sign(byte: u8) -> bool { byte == '{' || byte == '}' || byte == ':' || byte == ',' }
 
-priv fn is_name(text: str) -> bool {
-    if text.is_empty() || (text.byte(0) >= '0' && text.byte(0) <= '9') { return false }
-    for i in 0..text.len() {
-        let byte = text.byte(i)
-        if !(byte == '_' || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')) { return false }
-    }
-    true
-}
+priv fn is_word(text: str) -> bool { !text.is_empty() && !is_sign(text.byte(0)) }
 
 /// Reads the settings from a JSON object.
 priv fn json_settings(text: str) -> Vec<Setting> fails { Mistake } {
@@ -97,8 +89,4 @@ priv fn json_settings(text: str) -> Vec<Setting> fails { Mistake } {
     settings
 }
 
-priv fn line_at(text: str, at: u64) -> u64 {
-    let line: u64 = 1
-    for i in 0..std.num.min(at, text.len()) { if text.byte(i) == '\n' { line += 1 } }
-    line
-}
+priv fn line_at(text: str, at: u64) -> u64 { 1 + std.text.count(text[0..text.floor_char_boundary(at)], "\n") }

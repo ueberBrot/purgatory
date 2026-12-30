@@ -1,6 +1,7 @@
 namespace vm_parts
 
-/// A coding agent that the machines can have, too. Its maker publishes a version for Linux that needs nothing else.
+/// A coding agent whose own command line can add an MCP server. The machines can have it, too: its maker publishes a version for
+/// Linux that needs nothing else.
 @derive(Eq, Copy, std.Json, std.JsonSchema)
 @std.Json(rename_all: "snake_case")
 pub enum Agent { Claude, Codex, Pi }
@@ -10,7 +11,7 @@ pub fn all_agents() -> Vec<Agent> { [.Claude, .Codex, .Pi] }
 /// The word to start it with.
 pub fn Agent.program(agent: Agent) -> str { match agent { .Claude => "claude", .Codex => "codex", .Pi => "pi" } }
 
-pub fn Agent.title(agent: Agent) -> str { match agent { .Claude => "Claude Code", .Codex => "Codex", .Pi => "pi" } }
+pub fn Agent.title(agent: Agent) -> str { match agent { .Claude => "Claude Code", .Codex => "Codex", .Pi => "Pi" } }
 
 pub fn agent_named(program: str) -> Option<Agent> { all_agents().find({ agent => agent.program() == program }) }
 

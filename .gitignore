@@ -1,11 +1,5 @@
 .blood/
-*.exe
-*.dll
-*.pdb
-*.lib
-*.exp
 *.o
-*.obj
 /purgatory
 /packages/*/purgatory
 node_modules/

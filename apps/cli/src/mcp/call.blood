@@ -10,7 +10,6 @@ const LONGEST_OUTPUT: u64 = 40_000
 const LONGEST_SECONDS: u64 = 86_400
 
 /// How a call of Purgatory's own command line ended.
-@derive(Eq)
 priv struct CallOutcome {
     status: u8
     output: str
@@ -189,18 +188,16 @@ priv fn fulfil(
         outcome.output.clone()
     } else if outcome.output.trim().is_empty() { "[No output.]" } else { outcome.output.clone() }
     if outcome.status != 0 { text.push("\n[Exit status ${outcome.status}]") }
-    if outcome.output.contains("code: ${Code.StillRunning.word()}") && has_machine_on(box) {
+    if outcome.output.contains("code: ${Code.StillRunning.word()}") && (try known_copy(box)).ok() is .Some(known) && known.standing().is_some() {
         text.push(if wish.tool is .Run | .Start { "\n[Here, that is stop_vm, and then start_vm.]" } else { "\n[Here, that is stop_vm. Then call diff again, because something can have changed until the end.]" })
     }
-    if wish.tool is .Run && ((try read_record(std.path.parent(box.project) ?? "")).ok() is .Some(known) && known.ends_leftovers()?) { text.push("\n[$ABOUT_LEFTOVERS]") }
+    if wish.tool is .Run && (try known_copy(box)).ok() is .Some(known) && known.ends_leftovers()? { text.push("\n[$ABOUT_LEFTOVERS]") }
     if is_new { text.push("\n[${ready(box)}${mention(earlier)}]") }
     Answered { result: result(text, outcome.status != 0) }
 }
 
-priv fn has_machine_on(box: Description) -> bool needs { std.sys.Fs } { (try read_record(std.path.parent(box.project) ?? "")).ok() is .Some(known) && known.standing().is_some() }
-
 priv fn known_copy(box: Description) -> Sandbox needs { std.sys.Fs } fails { Unfulfilled } {
-    let root = std.path.parent(box.project) ?? ""
+    let root = platform.folder_of(box.project)
     if (try read_record(root)).ok() is .Some(known) && known.id == box.id && known.root == root && known.original == box.original { return known }
     fail Unfulfilled { reason: "The sandbox ${box.id} is gone." }
 }
@@ -309,7 +306,7 @@ priv fn set_up_for_client(tool: Tool, without_homebrew: bool, agents: Vec<vm_par
 const VMS_ARE_READY: str = "Virtual machines are ready. Go on with run."
 
 /// The file that tells the sandboxes of agents from those of the user.
-priv fn agent_mark(project: str) -> str { "${std.path.parent(project) ?? project}/agent" }
+priv fn agent_mark(project: str) -> str { "${platform.folder_of(project)}/agent" }
 
 /// Whose sandboxes a client gets to see. One that only reads can do no harm in those of the user. Any other one is
 /// started again before it may reach another host, and then goes on in one that an agent made.

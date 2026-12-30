@@ -30,7 +30,6 @@ const FIRST_FREE_PORT: u16 = 1024
 
 /// The ways between a sandbox on Linux and the host. A command there has a network of its own that leads nowhere. It
 /// reaches the host through sockets in a folder, and Purgatory makes ports out of them, on both sides.
-@derive(Eq)
 pub struct Gates {
     /// Holds a socket for each port, by its number. A command can use them, but not replace them.
     pub folder: str

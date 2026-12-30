@@ -113,17 +113,14 @@ pub fn Dashboard.fit(mut dashboard: Dashboard, cols: u64, rows: u64, method: ui.
         let sandboxes = dashboard.rows_in(.Sandboxes)
         dashboard.at.choose(dashboard.at.chosen, dashboard.entries.len(), sandboxes)
     }
-    let files = dashboard.rows_in(.Files)
     let chosen = dashboard.at.chosen
     if chosen >= dashboard.entries.len() { return }
     if is_new {
-        let count = dashboard.entries[chosen].files.len()
+        let (count, files) = (dashboard.entries[chosen].files.len(), dashboard.rows_in(.Files))
         dashboard.entries[chosen].at.choose(dashboard.entries[chosen].at.chosen, count, files)
     }
-    if dashboard.shows(.Log) {
-        let width = dashboard.layout().log.w.to_u64().saturating_sub(if dashboard.layout().is_framed { 4 } else { 0 })
-        dashboard.log.fit(width, dashboard.rows_in(.Log))
-    }
+    let layout = dashboard.layout()
+    if layout.log.h > 0 { dashboard.log.fit(layout.log.w.to_u64().saturating_sub(if layout.is_framed { 4 } else { 0 }), layout.rows_in(.Log)) }
     dashboard.wrap_diff(method)
     dashboard.scroll_to(.Sandboxes, dashboard.at.top)
     dashboard.scroll_to(.Files, dashboard.entries[chosen].at.top)

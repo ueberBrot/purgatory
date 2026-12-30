@@ -42,11 +42,9 @@ priv fn answer_git(client: std.os.Fd, box: Sandbox, access: SshAccess, refused: 
 /// How much of a call the log gets.
 const LONGEST_LOGGED_CALL: u64 = 1_000
 
-priv fn beginning_of(call: str) -> str {
-    if call.len() <= LONGEST_LOGGED_CALL { return call.clone() }
-    let end = LONGEST_LOGGED_CALL
-    while !call.is_char_boundary(end) { end -= 1 }
-    "${call[0..end]} …"
+priv fn beginning_of(call: str, most: u64 = LONGEST_LOGGED_CALL) -> str {
+    if call.len() <= most { return call.clone() }
+    "${call[0..call.floor_char_boundary(most)]} …"
 }
 
 /// The words of a call. What came behind them goes into `rest`.

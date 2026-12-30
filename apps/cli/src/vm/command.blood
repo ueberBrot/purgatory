@@ -46,10 +46,7 @@ priv fn machine_call(machine: microvm.Machine, job: Option<microvm.Job>, gates: 
     if job is .Some(only) { std.sys.write_text("$own/$JOB_FILE", std.json.encode(only))? }
     // The machine can't read the program itself when it lies in the project.
     std.sys.Fs.copy_file(gates.purgatory, "$own/purgatory")?
-    let writable = rules.writable.clone()
-    writable.push(own.clone())
-    let readable = rules.readable.clone()
-    readable.push(parts.clone())
-    let confining = SandboxRules { writable, readable, ..rules }
-    command_of(confined(confining, ["$own/purgatory", if job.is_some() { IN_MACHINE } else { KEEP_MACHINE }, own.clone()])?, "/", ["PATH=/usr/bin:/bin"])
+    rules.writable.push(own.clone())
+    rules.readable.push(parts.clone())
+    command_of(confined(rules, ["$own/purgatory", if job.is_some() { IN_MACHINE } else { KEEP_MACHINE }, own.clone()])?, "/", ["PATH=/usr/bin:/bin"])
 }
