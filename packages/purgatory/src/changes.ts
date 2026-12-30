@@ -68,12 +68,7 @@ export type AcceptOptions =
 
 interface Printed {
   changes: (Omit<Change, "notShown"> & { not_shown?: boolean })[];
-  commits: {
-    files: string[];
-    hash: string;
-    left_in?: string;
-    subject: string;
-  }[];
+  commits: (Omit<Commit, "leftIn"> & { left_in?: string })[];
   digest: string;
   history_unknown?: boolean;
   left_out: string[];

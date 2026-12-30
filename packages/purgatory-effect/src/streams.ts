@@ -1,4 +1,4 @@
-import type { Readable, Writable } from "node:stream";
+import type { Writable } from "node:stream";
 
 import type { OutputText } from "@ueberbrot/purgatory";
 import { Effect, Sink, Stream } from "effect";
@@ -29,15 +29,11 @@ export const streamOf = <Value>(
   return Stream.fromAsyncIterable(values, errorOf);
 };
 
-const endWith = (readable: Readable, signal: AbortSignal) => {
-  signal.addEventListener("abort", () => {
-    readable.destroy();
-  });
-};
-
 export const textOf = (output: OutputText) =>
   streamOf((signal) => {
-    endWith(output, signal);
+    signal.addEventListener("abort", () => {
+      output.destroy();
+    });
 
     return output;
   });

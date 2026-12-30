@@ -20,7 +20,9 @@ import "./limits.css";
         <span class:list={["verdict", { through: !stopped }]}>
           {stopped ? "Stopped" : "Got through"}
         </span>
-        <pre><code>$ purgatory run {command}{"\n"}{output}</code></pre>
+        <div class="code">
+          <pre><code>$ purgatory run {command}{"\n"}{output}</code></pre>
+        </div>
       </li>
     ))}
   </ul>

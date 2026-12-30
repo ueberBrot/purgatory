@@ -15,16 +15,22 @@ import { expect } from "vite-plus/test";
 import { watchTree } from "../packages/purgatory/src/tanstack-ai/watch.ts";
 import { test } from "./world.ts";
 
-test("a single file can be watched, but nothing that isn't there", async ({
-  world: { notes, project },
-}) => {
-  const heard: string[] = [];
+const listenTo = async (root: string) => {
+  const heard = new Set<string>();
 
-  const { listens, stop } = watchTree(notes, (_, name) => {
-    heard.push(name);
+  const { listens, stop } = watchTree(root, (_, name) => {
+    heard.add(name);
   });
 
   await listens;
+
+  return { heard, stop };
+};
+
+test("a single file can be watched, but nothing that isn't there", async ({
+  world: { notes, project },
+}) => {
+  const { heard, stop } = await listenTo(notes);
   await appendFile(notes, "more\n");
 
   await expect.poll(() => heard).toContain("");
@@ -33,7 +39,7 @@ test("a single file can be watched, but nothing that isn't there", async ({
   await rename(path.join(project, "new"), notes);
 
   for (const line of ["one\n", "two\n", "three\n"]) {
-    heard.splice(0);
+    heard.clear();
     // oxlint-disable-next-line no-await-in-loop
     await appendFile(notes, line);
 
@@ -43,7 +49,7 @@ test("a single file can be watched, but nothing that isn't there", async ({
 
   stop();
 
-  expect(new Set(heard)).toStrictEqual(new Set([""]));
+  expect(heard).toStrictEqual(new Set([""]));
   expect(() => watchTree(path.join(project, "nowhere"), () => {})).toThrow(
     "ENOENT"
   );
@@ -53,18 +59,12 @@ test.skipIf(platform !== "darwin")(
   "stopping a watcher reports the last edit and never descends through a replacement link",
   async ({ world: { env, notes, project } }) => {
     const at = path.join(project, "a");
-    const outside = path.join(env.HOME ?? "", "outside");
+    const outside = path.join(env.HOME, "outside");
     await mkdir(at);
     await mkdir(outside);
     await writeFile(path.join(at, "old"), "");
     await writeFile(path.join(outside, "private"), "");
-    const heard = new Set<string>();
-
-    const { listens, stop } = watchTree(project, (_, name) => {
-      heard.add(name);
-    });
-
-    await listens;
+    const { heard, stop } = await listenTo(project);
     await appendFile(notes, "more\n");
     renameSync(at, path.join(project, "moved"));
     symlinkSync(outside, at);
@@ -83,13 +83,7 @@ test.skipIf(platform !== "darwin")(
       writeFileSync(path.join(project, String(index)), "");
     }
 
-    const heard = new Set<string>();
-
-    const { listens, stop } = watchTree(project, (_, name) => {
-      heard.add(name);
-    });
-
-    await listens;
+    const { heard, stop } = await listenTo(project);
     writeFileSync(notes, "changed");
     writeFileSync(path.join(project, "extra"), "");
     stop();
@@ -107,13 +101,7 @@ test.skipIf(platform !== "linux")(
     await mkdir(path.join(at, "inside"), { recursive: true });
     await mkdir(again);
     await writeFile(path.join(at, "inside/file"), "");
-    const heard = new Set<string>();
-
-    const { listens, stop } = watchTree(project, (_, name) => {
-      heard.add(name);
-    });
-
-    await listens;
+    const { heard, stop } = await listenTo(project);
     let marks = 0;
 
     const heardBy = async (act: () => Promise<void>) => {
@@ -169,16 +157,10 @@ test.skipIf(platform !== "linux")(
   "a link in the place of a watched folder leads nowhere",
   async ({ world: { env, project } }) => {
     const at = path.join(project, "a");
-    const outside = path.join(env.HOME ?? "", "outside");
+    const outside = path.join(env.HOME, "outside");
     await mkdir(path.join(at, "home"), { recursive: true });
     await mkdir(path.join(outside, "home/user/secret"), { recursive: true });
-    const heard = new Set<string>();
-
-    const { listens, stop } = watchTree(project, (_, name) => {
-      heard.add(name);
-    });
-
-    await listens;
+    const { heard, stop } = await listenTo(project);
     mkdirSync(path.join(at, "home/user"));
     renameSync(at, path.join(project, "x"));
     symlinkSync(outside, at);

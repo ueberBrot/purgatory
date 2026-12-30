@@ -13,8 +13,8 @@ import path from "node:path";
 import process from "node:process";
 
 interface Result {
-  measurements: { time_wall_clock: { value: number } }[];
   name: string;
+  summary: { time_wall_clock: { max: number; median: number; min: number } };
 }
 
 const IMAGE = "node:24-slim";
@@ -42,14 +42,8 @@ const APOSTROPHE = String.raw`'\''`;
 
 const quoted = (text: string) => `'${text.replaceAll("'", APOSTROPHE)}'`;
 
-const medianOf = (sorted: number[]) => {
-  const middle = Math.floor(sorted.length / 2);
-  const [below = 0, above = 0] = sorted.slice(middle - 1, middle + 1);
-
-  return sorted.length % 2 === 0 ? (below + above) / 2 : above;
-};
-
-const inMs = (seconds = 0) => `${(seconds * 1000).toFixed(1).padStart(8)} ms`;
+const inMs = (seconds: number) =>
+  `${(seconds * 1000).toFixed(1).padStart(8)} ms`;
 
 const compare = (
   title: string,
@@ -76,13 +70,11 @@ const compare = (
     throw new Error("This needs hyperfine 2.");
   }
 
-  for (const { measurements, name } of report.results) {
-    const times = measurements
-      .map((measured) => measured.time_wall_clock.value)
-      .toSorted((a, b) => a - b);
+  for (const { name, summary } of report.results) {
+    const { max, median, min } = summary.time_wall_clock;
 
     console.log(
-      `${name.padEnd(28)} median ${inMs(medianOf(times))}  min ${inMs(times[0])}  max ${inMs(times.at(-1))}`
+      `${name.padEnd(28)} median ${inMs(median)}  min ${inMs(min)}  max ${inMs(max)}`
     );
   }
 };
@@ -112,8 +104,7 @@ try {
     mkdirSync(folder);
   }
 
-  execFileSync("blood", ["build", "purgatory.main", "-o", purgatory], {
-    cwd: root,
+  execFileSync(path.join(root, "scripts/build.sh"), [purgatory], {
     stdio: ["ignore", "ignore", "inherit"],
   });
   copyFileSync(

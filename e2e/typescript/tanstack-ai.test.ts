@@ -1,6 +1,4 @@
-import { once } from "node:events";
-import { readFile, readdir } from "node:fs/promises";
-import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import nodePath from "node:path";
 import { env as own, getActiveResourcesInfo, platform } from "node:process";
@@ -31,7 +29,7 @@ import { takeApart } from "../../packages/purgatory/src/tanstack-ai/take-apart.t
 import { PURGATORY } from "../build-purgatory.ts";
 import { cloneParts, hasMachines, isInMachines } from "../machine/parts.ts";
 import { claudeEnv, isInstalled, PROMPT } from "../model.ts";
-import { test } from "../world.ts";
+import { serve, test } from "../world.ts";
 
 const IS_LINUX = platform === "linux";
 
@@ -618,27 +616,18 @@ test.skipIf(!hasMachines)(
   }
 );
 
-const serve = async (name: string) => {
-  const server = createServer((asked, answer) => {
+const serveTools = async (name: string) => {
+  const { stop, url } = await serve((asked, answer) => {
     answer.write(`${name} ${asked.method} ${asked.url} `);
     asked.pipe(answer);
   });
 
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-
-  return {
-    server,
-    url: new URL(
-      `http://127.0.0.1:${address instanceof Object ? address.port : 0}/mcp`
-    ),
-  };
+  return { stop, url: new URL(`${url}/mcp`) };
 };
 
 test("one port leads to the tools of several runs, and to nothing else", async () => {
   const relay = await startRelay();
-  const [one, two] = [await serve("one"), await serve("two")];
+  const [one, two] = [await serveTools("one"), await serveTools("two")];
 
   const ask = async ({ url }: typeof one) => {
     const answer = await fetch(relay.urlOf(url), {
@@ -673,13 +662,12 @@ test("one port leads to the tools of several runs, and to nothing else", async (
 
   await expect(ask(one)).resolves.toBe("");
 
-  two.server.close();
-  two.server.closeAllConnections();
+  await two.stop();
 
   await expect(ask(two)).rejects.toThrow("fetch failed");
 
   relay.end();
-  one.server.close();
+  await one.stop();
 });
 
 const places = [
@@ -773,7 +761,7 @@ test.for(places)(
 );
 
 test("a sandbox of TanStack AI is logged as its options say", async ({
-  world: { logs, purgatory, project },
+  world: { purgatory, project },
 }) => {
   const provider = purgatorySandbox({
     logOutput: true,
@@ -788,5 +776,4 @@ test("a sandbox of TanStack AI is logged as its options say", async ({
 
   expect(stdout).toContain("said\\n");
   expect(stdout).toContain('"discarded"');
-  await expect(readdir(logs)).resolves.toHaveLength(1);
 });

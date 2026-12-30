@@ -162,7 +162,6 @@
   }
   .changes :is(th, td):nth-child(1) {
     width: 3.3rem;
-    padding-left: 0.6rem;
   }
   .changes :is(th, td):nth-child(4) {
     width: 4.8rem;

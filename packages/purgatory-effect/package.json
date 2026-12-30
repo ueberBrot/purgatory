@@ -27,9 +27,6 @@
       "default": "./dist/ai.js"
     }
   },
-  "scripts": {
-    "build": "vp pack"
-  },
   "dependencies": {
     "@ueberbrot/purgatory": "0.0.3"
   },

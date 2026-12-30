@@ -38,9 +38,6 @@
       "default": "./dist/tanstack-ai.js"
     }
   },
-  "scripts": {
-    "build": "vp pack"
-  },
   "peerDependencies": {
     "@earendil-works/pi-env": "^1.11.0",
     "@modelcontextprotocol/client": "^2.6.0",

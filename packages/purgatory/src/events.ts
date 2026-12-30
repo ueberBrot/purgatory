@@ -83,7 +83,7 @@ export type PurgatoryEvent =
       reason?: RefusalReason;
     })
   | (OfRun & {
-      /** All hosts that were blocked while the command ran. */
+      /** Hosts that were blocked while the command ran, at most 20. `more_blocked` tells whether there were others. */
       blocked: string[];
       event: "ended";
       /** How many bytes of output are missing, because the log is too long. */
@@ -94,7 +94,7 @@ export type PurgatoryEvent =
       ms: number;
       /** Those of `blocked` that lead to this machine or its network, so that no `allow` helps. */
       not_public?: string[];
-      /** Every host that the command did not get to, with the reason. Also allowed hosts that did not answer. */
+      /** The hosts in `blocked` with the reason, and at most 20 allowed hosts that did not answer. */
       refused?: RefusedHost[];
       /** The exit status. */
       status: number;

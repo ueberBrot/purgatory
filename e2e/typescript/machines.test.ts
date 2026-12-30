@@ -15,11 +15,8 @@ import type {
 } from "../../packages/purgatory/src/index.ts";
 import { connectPurgatoryMcp } from "../../packages/purgatory/src/mcp.ts";
 import { PURGATORY } from "../build-purgatory.ts";
-import { cloneParts, hasMachines } from "../machine/parts.ts";
+import { canHaveMachines, cloneParts, hasMachines } from "../machine/parts.ts";
 import { test } from "../world.ts";
-
-const canHaveMachines =
-  process.platform === "darwin" && process.arch === "arm64";
 
 test.skipIf(!canHaveMachines)(
   "an app reads what machines need, and gets only what the user agreed to",

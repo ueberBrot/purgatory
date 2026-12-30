@@ -67,16 +67,12 @@ const script = (
     path.join(sandbox.path, place),
   ];
 
-  const options = { logOutput: false };
-
-  return sandbox
-    .run(command, input === undefined ? options : { ...options, input })
-    .pipe(
-      Effect.mapError(({ message }) => message),
-      Effect.flatMap(({ exitCode, stderr, stdout }) =>
-        exitCode === 0 ? Effect.succeed(stdout) : Effect.fail(stderr.trim())
-      )
-    );
+  return sandbox.run(command, { input, logOutput: false }).pipe(
+    Effect.mapError(({ message }) => message),
+    Effect.flatMap(({ exitCode, stderr, stdout }) =>
+      exitCode === 0 ? Effect.succeed(stdout) : Effect.fail(stderr.trim())
+    )
+  );
 };
 
 const textIn = Effect.fnUntraced(function* textIn(

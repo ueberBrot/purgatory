@@ -12,7 +12,7 @@ export const codeTheme = new ExpressiveCodeTheme({
       settings: { foreground: "#97949c" },
     },
     {
-      scope: ["string", "constant.other.symbol"],
+      scope: ["string"],
       settings: { foreground: "#b4cc92" },
     },
     {

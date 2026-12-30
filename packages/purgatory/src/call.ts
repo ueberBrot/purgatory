@@ -4,7 +4,7 @@ import { once } from "node:events";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 
-import { anyProgram } from "./program.ts";
+import { installedProgram } from "./program.ts";
 
 /** Which Purgatory to ask, and about which project. */
 export interface PurgatoryProject {
@@ -101,7 +101,7 @@ export const programOf = (options: PurgatoryProject) => {
   const { purgatory } = options;
 
   if (purgatory === undefined) {
-    return anyProgram();
+    return installedProgram() ?? "purgatory";
   }
 
   return purgatory.includes("/")

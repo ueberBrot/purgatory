@@ -11,7 +11,6 @@ type Draw = (point: Point) => void;
 
 interface Flight {
   damping?: number;
-  draw?: Draw;
   flick?: Point;
   rest?: number;
   stiffness?: number;
@@ -35,9 +34,8 @@ export const movable = (draw: Draw, start = ZERO) => {
     draw(point);
   };
 
-  const send = (to: Point, flight: Flight = {}) => {
+  const send = (to: Point, flight: Flight) => {
     const { damping = 26, rest = 0.05, stiffness = 220 } = flight;
-    const show = flight.draw ?? draw;
     const speed = flight.flick ?? pace;
     stop();
     pace = speed;
@@ -53,8 +51,7 @@ export const movable = (draw: Draw, start = ZERO) => {
 
     const finish = () => {
       pace = ZERO;
-      at = to;
-      show(at);
+      place(to);
     };
 
     const tick = (now: number) => {
@@ -71,7 +68,7 @@ export const movable = (draw: Draw, start = ZERO) => {
       if (away + Math.hypot(pace.x, pace.y) / 60 < rest) {
         finish();
       } else {
-        show(at);
+        draw(at);
         frame = requestAnimationFrame(tick);
       }
     };

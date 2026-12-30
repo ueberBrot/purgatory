@@ -1,12 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  appendFile,
-  chmod,
-  mkdir,
-  readdir,
-  readFile,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, chmod, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, vi } from "vite-plus/test";
@@ -38,6 +31,9 @@ const withRemote = async ({ git, project, run }: World, slowly = "exec") => {
   return async (...args: string[]) => await git("--git-dir", server, ...args);
 };
 
+const lsRemoteWithSsh = async ({ purgatory }: World) =>
+  await purgatory("run", "--auth", "ssh", "git", "ls-remote", "origin");
+
 test("git fetches with the user's SSH, and pushes only when it may", async ({
   world,
 }) => {
@@ -48,14 +44,7 @@ test("git fetches with the user's SSH, and pushes only when it may", async ({
 
   expect(closed.status).not.toBe(0);
 
-  const fetched = await purgatory(
-    "run",
-    "--auth",
-    "ssh",
-    "git",
-    "ls-remote",
-    "origin"
-  );
+  const fetched = await lsRemoteWithSsh(world);
 
   expect(fetched).toMatchObject({ status: 0 });
   expect(fetched.stdout).toContain("refs/heads/main");
@@ -80,20 +69,13 @@ test("git fetches with the user's SSH, and pushes only when it may", async ({
 test("git in the sandbox knows the user's shortcut for a remote", async ({
   world,
 }) => {
-  const { git, purgatory, project } = world;
+  const { git, project } = world;
   await withRemote(world);
   const server = path.join(project, "../server.git");
   await git("config", "--global", "url.git@example.com:.insteadOf", "work:");
   await git("remote", "set-url", "origin", `work:${server}`);
 
-  const fetched = await purgatory(
-    "run",
-    "--auth",
-    "ssh",
-    "git",
-    "ls-remote",
-    "origin"
-  );
+  const fetched = await lsRemoteWithSsh(world);
 
   expect(fetched).toMatchObject({ status: 0 });
   expect(fetched.stdout).toContain("refs/heads/main");
@@ -102,18 +84,11 @@ test("git in the sandbox knows the user's shortcut for a remote", async ({
 test("an SSH command that the project names is not used, and Purgatory says so", async ({
   world,
 }) => {
-  const { git, purgatory } = world;
+  const { git } = world;
   await withRemote(world);
   await git("config", "core.sshCommand", "own-ssh -v");
 
-  const { status, stderr } = await purgatory(
-    "run",
-    "--auth",
-    "ssh",
-    "git",
-    "ls-remote",
-    "origin"
-  );
+  const { status, stderr } = await lsRemoteWithSsh(world);
 
   expect(status).toBe(0);
   expect(stderr).toContain("doesn't use the project's own core.sshCommand");
@@ -181,7 +156,7 @@ test("git reaches no other repository with the user's SSH", async ({
 test("a sandbox pushes new branches, and changes no others", async ({
   world,
 }) => {
-  const { logs, purgatory } = world;
+  const { purgatory } = world;
   const onServer = await withRemote(world);
 
   const push = async (id: string, script: string) =>
@@ -212,18 +187,12 @@ test("a sandbox pushes new branches, and changes no others", async ({
 
   const refused = await Promise.all(
     [
-      "HEAD:main",
-      "--force HEAD:main",
-      ":new",
-      ":main",
-      "HEAD:refs/tags/v1",
-    ].map(async (what) => {
-      const [option, ref] = what.startsWith("--")
-        ? what.split(" ")
-        : ["", what];
-
-      return await push(id, `git push ${option} origin ${ref}`);
-    })
+      "origin HEAD:main",
+      "--force origin HEAD:main",
+      "origin :new",
+      "origin :main",
+      "origin HEAD:refs/tags/v1",
+    ].map(async (what) => await push(id, `git push ${what}`))
   );
 
   for (const { status, stderr } of refused) {
@@ -239,16 +208,12 @@ test("a sandbox pushes new branches, and changes no others", async ({
     id,
     "for i in $(seq 30); do git ls-remote ssh://nowhere$i/x; done"
   );
-  const files = await readdir(logs);
+  const log = await purgatory("logs", id, "--json");
 
-  const lines = await Promise.all(
-    files.map(async (file) => await readFile(path.join(logs, file), "utf-8"))
-  );
-
-  expect(lines.join("")).toMatch(
+  expect(log.stdout).toMatch(
     /"event":"ssh".*git-receive-pack.*"refused":false/u
   );
-  expect(lines.join("").match(/nowhere\d/gu)).toHaveLength(20);
+  expect(log.stdout.match(/nowhere\d/gu)).toHaveLength(20);
 });
 
 test("MCP keeps the SSH agent socket on the host when lending SSH", async ({

@@ -9,7 +9,8 @@ import { test } from "./world.ts";
 const ASK =
   'for host in "$@"; do curl -s -o /dev/null -w "$host %{http_connect}\\n" "https://$host/"; done; true';
 
-const asking = (...hosts: string[]) => ["sh", "-c", ASK, "sh", ...hosts];
+const asking = (...hosts: string[]) =>
+  ["sh", "-c", ASK, "sh", ...hosts] as const;
 
 const refusedIn = (output: string) =>
   output
@@ -86,19 +87,18 @@ test("every interface names a blocked host, and the narrowest way to allow it", 
   expect(story.stdout).toContain(`Blocked ${host}. To allow it: ${advice}`);
 
   const sandbox = await createSandbox({ purgatory: PURGATORY, project });
-  const result = await sandbox.run(["sh", "-c", ASK, "sh", host]);
+  const result = await sandbox.run(asking(host));
 
   expect(result.stderr).toContain(`Blocked ${host}.`);
   expect(result.stderr).toContain(advice);
 
-  const client = await connect(world, "auto");
+  await using client = await connect(world, "auto");
 
   const answer = await callFor(client, "run", {
     command: `curl -s https://${host}/; true`,
   });
 
   const log = await callFor(client, "logs");
-  await client.close();
 
   for (const said of [answer, log]) {
     expect(said).toContain(`Blocked ${host}.`);
@@ -126,9 +126,8 @@ test("every interface says that an allowed host can't be reached, and that http:
     allow: ["gone.example"],
   });
 
-  const client = await connect(world, "auto", ...allow);
+  await using client = await connect(world, "auto", ...allow);
   const answer = await callFor(client, "run", { command: ask });
-  await client.close();
 
   expect([ran.status, result.exitCode]).toStrictEqual([0, 0]);
 
@@ -174,14 +173,7 @@ test("an app allows hosts for a sandbox, and more of them for one command", asyn
     project,
   });
 
-  const command = [
-    "sh",
-    "-c",
-    ASK,
-    "sh",
-    "always.example",
-    "once.example",
-  ] as const;
+  const command = asking("always.example", "once.example");
 
   const more = await sandbox.run(command, { allow: ["once.example"] });
   const usual = await sandbox.run(command);
@@ -193,10 +185,9 @@ test("an app allows hosts for a sandbox, and more of them for one command", asyn
 test("only who starts the MCP server allows hosts, and not the agent", async ({
   world,
 }) => {
-  const client = await connect(world, "auto", "--allow", "one.example");
+  await using client = await connect(world, "auto", "--allow", "one.example");
 
-  const ask =
-    'for host in one two; do curl -s -o /dev/null -w "$host.example %{http_connect};" https://$host.example/; done; true';
+  const ask = `set -- one.example two.example; ${ASK}`;
 
   const ran = await callFor(client, "run", { command: ask });
 
@@ -212,7 +203,6 @@ test("only who starts the MCP server allows hosts, and not the agent", async ({
   expect(wished).not.toContain("403");
 
   const { tools } = await client.listTools();
-  await client.close();
 
   const inputs = tools.flatMap((tool) =>
     Object.keys(tool.inputSchema.properties ?? {})

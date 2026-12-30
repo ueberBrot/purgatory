@@ -10,7 +10,7 @@ import { PURGATORY } from "../build-purgatory.ts";
 import { callFor, connect, sandboxId } from "../mcp/client.ts";
 import { test as base } from "../world.ts";
 import type { World } from "../world.ts";
-import { cloneParts, hasMachines } from "./parts.ts";
+import { canHaveMachines, cloneParts, hasMachines } from "./parts.ts";
 
 const start = async (world: World, ...options: string[]) => {
   await cloneParts(path.dirname(world.logs));
@@ -18,6 +18,17 @@ const start = async (world: World, ...options: string[]) => {
   const { stdout } = await world.purgatory("vm", "start", "--json", ...options);
 
   return /"id":"(?<id>\w+)"/u.exec(stdout)?.groups?.id ?? "";
+};
+
+const waitUntilOff = async (world: World) => {
+  await vi.waitFor(
+    async () => {
+      const { stdout } = await world.purgatory("list", "--json");
+
+      expect(stdout).toContain('"vm":"off"');
+    },
+    { interval: 200, timeout: 15_000 }
+  );
 };
 
 const waitFor = (own: string, other: string) => ({
@@ -215,9 +226,9 @@ test.skipIf(!hasMachines)(
       JSON.stringify({ exp: Math.ceil(Date.now() / 1000) + 3600 })
     ).toString("base64url");
 
-    await mkdir(path.join(world.env.HOME ?? "", ".codex"));
+    await mkdir(path.join(world.env.HOME, ".codex"));
     await writeFile(
-      path.join(world.env.HOME ?? "", ".codex/auth.json"),
+      path.join(world.env.HOME, ".codex/auth.json"),
       JSON.stringify({
         auth_mode: "chatgpt",
         tokens: {
@@ -259,14 +270,7 @@ test.skipIf(!hasMachines)(
       app.kill();
     }
 
-    await vi.waitFor(
-      async () => {
-        const { stdout } = await world.purgatory("list", "--json");
-
-        expect(stdout).toContain('"vm":"off"');
-      },
-      { interval: 200, timeout: 15_000 }
-    );
+    await waitUntilOff(world);
   }
 );
 
@@ -275,8 +279,8 @@ test.skipIf(!hasMachines)(
   async ({ world: { env, logs, project, purgatory } }) => {
     const home = path.dirname(logs);
     await cloneParts(home);
-    const made = await purgatory("create", "--vm", "--json");
-    const id = /"id":"(?<id>\w+)"/u.exec(made.stdout)?.groups?.id ?? "";
+    const { stdout } = await purgatory("create", "--vm");
+    const id = stdout.trim();
     const machine = path.join(home, id, "machine.json");
     const app = spawn("sleep", ["60"]);
 
@@ -310,8 +314,8 @@ test.skipIf(!hasMachines)(
   "a machine with a broken disk says so",
   async ({ world }) => {
     await cloneParts(path.dirname(world.logs));
-    const made = await world.purgatory("create", "--vm", "--json");
-    const id = /"id":"(?<id>\w+)"/u.exec(made.stdout)?.groups?.id ?? "";
+    const { stdout } = await world.purgatory("create", "--vm");
+    const id = stdout.trim();
     await writeFile(
       path.join(path.dirname(world.logs), id, "disk.raw"),
       "broken"
@@ -365,18 +369,11 @@ test.skipIf(!hasMachines)(
 
     await agent.close();
 
-    await vi.waitFor(
-      async () => {
-        const { stdout } = await world.purgatory("list", "--json");
-
-        expect(stdout).toContain('"vm":"off"');
-      },
-      { interval: 200, timeout: 15_000 }
-    );
+    await waitUntilOff(world);
   }
 );
 
-test.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
+test.skipIf(!canHaveMachines)(
   "no sandbox is left when its machine can't start",
   async ({ world }) => {
     const refused = await world.purgatory("vm", "start");

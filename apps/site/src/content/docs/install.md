@@ -74,7 +74,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28. On Linux, you also 
    ```sh
    mkdir -p ~/.local/bin
    blood pkg fetch
-   scripts/build.sh ~/.local/bin/purgatory --release
+   scripts/build.sh ~/.local/bin/purgatory
    ```
 
 ## Upgrade or uninstall

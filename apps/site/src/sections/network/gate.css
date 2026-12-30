@@ -9,7 +9,6 @@
   aspect-ratio: 960 / 880;
 }
 .yard img {
-  display: block;
   width: 100%;
   height: 100%;
   pointer-events: none;
@@ -50,10 +49,8 @@
 
 /* the same gate in the black stone */
 .deep {
-  isolation: isolate;
   margin-bottom: -58%;
   transform: scaleY(-1);
-  transform-origin: 50% 50%;
 }
 .deep::after {
   content: "";

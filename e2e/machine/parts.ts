@@ -7,6 +7,9 @@ import path from "node:path";
 const { PURGATORY_TESTED_VM = path.join(homedir(), ".purgatory/vm") } =
   process.env;
 
+export const canHaveMachines =
+  process.platform === "darwin" && process.arch === "arm64";
+
 export const hasMachines =
   process.platform === "darwin" &&
   existsSync(path.join(PURGATORY_TESTED_VM, "debian-13-1.raw"));

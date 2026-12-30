@@ -6,7 +6,7 @@ import { expect } from "vite-plus/test";
 
 import { callFor, connect } from "../mcp/client.ts";
 import { test } from "../world.ts";
-import { cloneParts, hasMachines } from "./parts.ts";
+import { canHaveMachines, cloneParts, hasMachines } from "./parts.ts";
 
 test.skipIf(!hasMachines)(
   "a command runs in a Linux of its own, on the copy of the project",
@@ -86,12 +86,9 @@ test.skipIf(!hasMachines)(
   }
 );
 
-const canHaveMachines =
-  process.platform === "darwin" && process.arch === "arm64";
-
 test.skipIf(!canHaveMachines)(
   "nothing is downloaded for machines before the user agrees",
-  async ({ world, onTestFinished }) => {
+  async ({ world }) => {
     const setup = async (...args: string[]) =>
       await world.purgatory("vm", "setup", "--agents=none", ...args);
 
@@ -119,10 +116,7 @@ test.skipIf(!canHaveMachines)(
 
     expect(other.stderr).toContain("the plan is another one by now");
 
-    const agent = await connect(world, "auto", "--vm");
-    onTestFinished(async () => {
-      await agent.close();
-    });
+    await using agent = await connect(world, "auto", "--vm");
 
     const run = await callFor(agent, "run", { command: "true" });
 

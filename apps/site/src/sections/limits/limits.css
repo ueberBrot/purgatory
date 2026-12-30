@@ -29,26 +29,18 @@
 .attempts .through {
   color: var(--warn);
 }
-.attempts pre {
+.attempts .code {
   position: absolute;
   top: 0;
   left: calc(100% + var(--gap-columns));
   width: 100%;
   min-height: 100%;
   display: none;
-  padding: var(--panel);
-  border-radius: var(--round);
-  background: var(--ground-raised);
-  box-shadow: var(--edge-stone);
-  font-size: var(--size-code);
-  line-height: var(--leading-code);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
-.attempts [aria-current="true"] ~ pre {
+.attempts [aria-current="true"] ~ .code {
   display: block;
 }
-.attempts li:nth-child(n + 4) pre {
+.attempts li:nth-child(n + 4) .code {
   top: auto;
   bottom: 0;
 }
@@ -66,11 +58,13 @@
   .attempts li:not(.tried) .verdict {
     display: none;
   }
-  .attempts pre {
+  .attempts .code {
     position: static;
+  }
+  .attempts pre {
     font-size: var(--size-small);
   }
-  .attempts .tried pre {
+  .attempts .tried .code {
     display: block;
   }
 }
@@ -90,7 +84,7 @@
   display: inline-block;
   visibility: visible;
 }
-:root:not(.js) .attempts pre {
+:root:not(.js) .attempts .code {
   display: block;
   position: static;
   grid-column: 1 / -1;

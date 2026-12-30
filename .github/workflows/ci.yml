@@ -84,20 +84,11 @@ jobs:
         run: |
           .github/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-      - run: blood pkg fetch
-      - run: blood check
-      - run: blood lint
       - uses: ./.github/actions/setup-typescript
       - run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Check and build the website
-        working-directory: apps/site
-        run: |
-          vp install --frozen-lockfile
-          vp run check
-          vp run build
-      - run: vp check
-      - run: vp run semguard
-      - run: vp run spock
+      - run: vp run setup
+      - run: vp run check
+      - run: vp run site:build
 
   build:
     name: Build for ${{ matrix.system }}
@@ -125,7 +116,7 @@ jobs:
           .github/install-blood.sh "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
-      - run: scripts/build.sh ./purgatory --release
+      - run: scripts/build.sh ./purgatory
       - name: Check that the program has the version of the packages
         run: |
           test "$(./purgatory --version)" = "purgatory $(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json)"

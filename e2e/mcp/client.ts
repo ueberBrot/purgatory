@@ -29,7 +29,11 @@ export const connect = async (
 
   await client.connect(transport(world, ...options));
 
-  return client;
+  return Object.assign(client, {
+    [Symbol.asyncDispose]: async () => {
+      await client.close();
+    },
+  });
 };
 
 export const callFor = async (

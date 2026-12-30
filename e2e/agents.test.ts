@@ -66,19 +66,16 @@ const AGENTS: Agent[] = [
 const toldTo = (model: LLMock) =>
   JSON.stringify(model.getRequests().map((request) => request.body));
 
-const launch = (model: LLMock, agent: Agent, hosts: string[] = []) => {
-  const allowed = [`localhost:${new URL(model.url).port}`, ...hosts];
-
-  return [
-    ...allowed.flatMap((host) => ["--allow", host]),
-    ...Object.entries(agent.env(model.url)).flatMap(([name, value]) => [
-      "--env",
-      `${name}=${value}`,
-    ]),
-    "--",
-    ...agent.command(model.url),
-  ];
-};
+const launch = (model: LLMock, agent: Agent) => [
+  "--allow",
+  `localhost:${new URL(model.url).port}`,
+  ...Object.entries(agent.env(model.url)).flatMap(([name, value]) => [
+    "--env",
+    `${name}=${value}`,
+  ]),
+  "--",
+  ...agent.command(model.url),
+];
 
 describe.each(AGENTS)("$name", (agent) => {
   test.skipIf(!isInstalled(agent.name))(
@@ -141,10 +138,7 @@ describe.each(AGENTS)("$name", (agent) => {
         agent.shell("curl -sS https://blocked.example/ && echo reached")
       );
 
-      const ran = await purgatory(
-        "run",
-        ...launch(model, agent, ["allowed.example"])
-      );
+      const ran = await purgatory("run", ...launch(model, agent));
 
       expect(ran.status).toBe(0);
       expect(ran.stdout).toContain("done");

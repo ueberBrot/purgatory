@@ -5,7 +5,7 @@ description: Run commands in a Linux virtual machine instead of the sandbox of m
 
 On a Mac with Apple silicon, a sandbox can be a small Linux virtual machine. Commands run there on the copy of your project, and you review and accept the changes as usual. Use it for a command that needs Linux, or that installs system packages.
 
-Virtual machines are optional. Without `--vm`, Purgatory uses the sandbox of macOS and needs none of this. On Linux and on Intel Macs, there are no virtual machines yet.
+Virtual machines are optional. Without `--vm`, Purgatory uses the sandbox of macOS and needs none of this. On Linux, there are no virtual machines yet.
 
 ## Set it up
 

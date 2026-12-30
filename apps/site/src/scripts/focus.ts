@@ -11,7 +11,6 @@ export const keepFocus = (box: HTMLElement, change: () => void) => {
   );
 
   if (!buttons.some((button) => button === document.activeElement)) {
-    box.tabIndex = -1;
-    (buttons[0] ?? box).focus({ preventScroll: true });
+    buttons[0]?.focus({ preventScroll: true });
   }
 };

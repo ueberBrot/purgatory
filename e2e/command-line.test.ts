@@ -93,7 +93,7 @@ test.skipIf(platform !== "linux")(
     const survivor = spawn("sleep", ["60"], { detached: true });
 
     await writeFile(
-      path.join(env.HOME ?? "", ".purgatory", id, "leftovers"),
+      path.join(env.HOME, ".purgatory", id, "leftovers"),
       `${survivor.pid} run\n`
     );
 
@@ -148,7 +148,7 @@ test("commits on another branch are named, and stay when the rest is accepted", 
 test("commits arrive as a branch, and the files stay as they are", async ({
   world: { env, git, purgatory, project },
 }) => {
-  const ignores = path.join(env.HOME ?? "", ".config/git");
+  const ignores = path.join(env.HOME, ".config/git");
   await mkdir(ignores, { recursive: true });
   await writeFile(path.join(ignores, "ignore"), ".env\n*.local\n");
   await git("init", "-q", "-b", "main");

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { globSync, readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
 import path from "node:path";
+
+import { serve } from "./world.ts";
 
 interface Manifest {
   name: string;
@@ -45,7 +45,7 @@ export const startRegistry = async (tarballs: string) => {
     return { bytes, file, folder, manifest };
   });
 
-  const server = createServer((request, response) => {
+  const { stop, url } = await serve((request, response) => {
     const wanted = decodeURIComponent(request.url ?? "").slice(1);
     const tarball = manifests.find(({ file }) => file === wanted);
 
@@ -82,19 +82,10 @@ export const startRegistry = async (tarballs: string) => {
     );
   });
 
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  const port = address instanceof Object ? address.port : 0;
-
   return {
     downloads,
-    stop: async () => {
-      server.closeAllConnections();
-      server.close();
-      await once(server, "close");
-    },
-    url: `http://127.0.0.1:${port}/`,
+    stop,
+    url: `${url}/`,
   };
 };
 

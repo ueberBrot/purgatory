@@ -20,11 +20,9 @@ purgatory logs --follow       # everything that happens next, in any sandbox
           ▲ Blocked example.com. To allow it: --allow example.com
 ```
 
-With logging on, successful MCP writes and edits appear once in `purgatory logs` and in the log pane of `purgatory ui`. A `file_changed` entry records the relative `path` and whether the agent `edited` an existing piece of text. It leaves out the file contents. For commands that change files, the log shows the command and the diff shows its changes. The dashboard shows a blocked host immediately. When the command ends, its report replaces that temporary warning.
+With logging on, successful MCP writes and edits appear in `purgatory logs` and in the log pane of `purgatory ui`. A `file_changed` entry records the relative `path` and whether the agent `edited` an existing piece of text. It leaves out the file contents. For commands that change files, the log shows the command and the diff shows its changes. The dashboard shows a blocked host immediately.
 
-[MCP notifications](../coding-agents/#live-updates) are separate from saved logs. Progress, heartbeats, subscriptions and polling never add entries to the log. Clients can request diagnostic messages for tool calls with a log level.
-
-A log holds the full command line, but only the names of `--env` variables. It leaves out command output, because output can hold secrets.
+A log holds the full command line, but only the names of `--env` variables. By default, it leaves out command output, because output can hold secrets.
 
 Logs are files in `~/.purgatory/logs`. Purgatory never sends them anywhere. A log stays after you accept or discard its sandbox.
 

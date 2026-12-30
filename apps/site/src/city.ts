@@ -21,10 +21,8 @@ export const drawn = async (name: string, width: number) => {
     format: "avif",
     quality: QUALITY,
     src: drawing,
-    width: Math.min(width, drawing.width),
-    widths: [Math.round(width / 2), width].filter(
-      (each) => each <= drawing.width
-    ),
+    widths: [Math.round(width / 2), width],
+    width,
   });
 
   return {

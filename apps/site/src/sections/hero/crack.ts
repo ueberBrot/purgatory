@@ -298,7 +298,7 @@ export const crackable = (city: HTMLElement) => {
       const loose = Math.min(1, Math.max(0, (reach - piece.away) / 160));
 
       if (loose > 0) {
-        const push = (loose * 2.6) / Math.max(1, piece.away);
+        const push = (loose * 2.6) / piece.away;
         drawPiece(piece, {
           alpha: 1,
           glint: loose * 0.8,
@@ -394,7 +394,7 @@ export const crackable = (city: HTMLElement) => {
             const fallen = Math.min(1, Math.max(0, (now - wait) / FALL_TIME));
 
             if (fallen < 1) {
-              const push = 2.6 / Math.max(1, piece.away);
+              const push = 2.6 / piece.away;
               drawPiece(piece, {
                 alpha: 1 - Math.max(0, (fallen - 0.35) / 0.65) ** 1.4,
                 glint: 0.8 + Math.sin(fallen * 6 + piece.shine * 6) * 0.2,

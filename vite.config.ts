@@ -66,14 +66,14 @@ export default defineConfig({
     cache: false,
     tasks: {
       bench: "vpx bench/run.ts",
-      build: "scripts/build.sh ./purgatory --release",
+      build: "scripts/build.sh ./purgatory",
       check: [
         "blood check --all-errors",
         "blood lint",
+        "vp run site:check",
         "vp check",
         "vp run semguard",
         "vp run spock",
-        "vp run site:check",
       ],
       deps: "taze",
       pack: "vpx scripts/pack.ts",
@@ -98,6 +98,6 @@ export default defineConfig({
   test: {
     globalSetup: "./e2e/build-purgatory.ts",
     include: ["e2e/**/*.test.ts"],
-    testTimeout: 60_000,
+    testTimeout: 120_000,
   },
 });

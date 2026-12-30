@@ -11,14 +11,13 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { createServer } from "node:http";
 import path from "node:path";
 import { arch, platform } from "node:process";
 
 import { expect, vi } from "vite-plus/test";
 
 import { PURGATORY } from "./build-purgatory.ts";
-import { test as base } from "./world.ts";
+import { serve, test as base } from "./world.ts";
 import type { World } from "./world.ts";
 
 const SITE = path.join(import.meta.dirname, "../apps/site/public");
@@ -62,7 +61,7 @@ const startReleases = async (world: World) => {
   const downloads: string[] = [];
   let latest = "";
 
-  const server = createServer((request, response) => {
+  const { stop, url } = await serve((request, response) => {
     const wanted = request.url ?? "";
     const file = files.get(wanted);
 
@@ -79,16 +78,10 @@ const startReleases = async (world: World) => {
     }
   });
 
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  const port = address instanceof Object ? address.port : 0;
-  await writeFile(
-    path.join(bin, "curl"),
-    CURL.replaceAll("$SERVER", `http://127.0.0.1:${port}`),
-    { mode: 0o755 }
-  );
-  world.env.PATH = `${bin}:${world.env.PATH ?? ""}`;
+  await writeFile(path.join(bin, "curl"), CURL.replaceAll("$SERVER", url), {
+    mode: 0o755,
+  });
+  world.env.PATH = `${bin}:${world.env.PATH}`;
 
   const releases: Releases = {
     bin,
@@ -129,11 +122,7 @@ const startReleases = async (world: World) => {
 
   return {
     releases,
-    stop: async () => {
-      server.closeAllConnections();
-      server.close();
-      await once(server, "close");
-    },
+    stop,
   };
 };
 
@@ -159,7 +148,7 @@ test("the script installs the latest release, and updates it when it runs again"
 
   await publish("0.1.0");
   const first = await install();
-  const folder = path.join(env.HOME ?? "", ".local/bin");
+  const folder = path.join(env.HOME, ".local/bin");
   const purgatory = path.join(folder, "purgatory");
 
   expect(first).toMatchObject({ status: 0, stderr: "" });
@@ -193,13 +182,13 @@ test("the script installs the latest release, and updates it when it runs again"
   await expect(readdir(folder)).resolves.toStrictEqual(["purgatory"]);
 });
 
-test("the script installs nothing that the release doesn't name or that doesn't start", async ({
+test("the script installs nothing that is missing or doesn't have its checksum", async ({
   releases: { install, publish },
   world: { env, run },
 }) => {
   await publish("0.1.0");
   await install();
-  const folder = path.join(env.HOME ?? "", ".local/bin");
+  const folder = path.join(env.HOME, ".local/bin");
 
   await publish("0.2.0", { sums: `${"0".repeat(64)}  ${OWN}\n` });
   const changed = await install();
@@ -226,7 +215,7 @@ test("the script says what else is needed", async ({
   world: { env },
 }) => {
   await publish("0.1.0");
-  const own = path.join(env.HOME ?? "", ".local/bin");
+  const own = path.join(env.HOME, ".local/bin");
   const PATH = `PATH=${bin}:/usr/bin:/bin:/usr/sbin`;
   const unknown = await install(PATH);
 
@@ -251,7 +240,7 @@ test("the script says what else is needed", async ({
 });
 
 const installOwn = async ({ env }: World) => {
-  const folder = path.join(env.HOME ?? "", ".local/bin");
+  const folder = path.join(env.HOME, ".local/bin");
   const purgatory = path.join(folder, "purgatory");
   await mkdir(folder, { recursive: true });
   await copyFile(PURGATORY, purgatory);
@@ -315,7 +304,7 @@ test("an uninstalled Purgatory is gone, also from the agents, but keeps the sand
 }) => {
   const { env, project, run } = world;
   const calls = await replaceAgents(bin);
-  const data = path.join(env.HOME ?? "", ".purgatory");
+  const data = path.join(env.HOME, ".purgatory");
   const purgatory = await installOwn(world);
   const { stdout: id } = await run(purgatory, ["create"]);
   const copy = path.join(data, id.trim(), "project");
@@ -374,7 +363,7 @@ test("the script uninstalls Purgatory, even one that does not start", async ({
 
   expect(removed).toMatchObject({ status: 0, stdout: "" });
   expect(removed.stderr).toContain(`from ${purgatory}.`);
-  expect(existsSync(path.join(env.HOME ?? "", ".purgatory"))).toBeFalsy();
+  expect(existsSync(path.join(env.HOME, ".purgatory"))).toBeFalsy();
 
   await writeFile(purgatory, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const broken = await run("sh", ["-c", `${script} | sh`]);
@@ -424,7 +413,7 @@ test("in a terminal, nothing is deleted before somebody says yes", async ({
 }) => {
   const { env, project, run } = world;
   await replaceAgents(bin);
-  const data = path.join(env.HOME ?? "", ".purgatory");
+  const data = path.join(env.HOME, ".purgatory");
   const purgatory = await installOwn(world);
   await run(purgatory, ["run", "sh", "-c", "echo mine > new"]);
   await run(purgatory, ["create"]);
