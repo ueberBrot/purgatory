@@ -29,7 +29,7 @@ vp run test:blood    # only the tests of Purgatory itself
 vp run test:e2e      # only the end-to-end tests
 ```
 
-On a regular pull request, CI tests only Linux. Machines with macOS are rare, so they run for a release and the pull request that prepares it, or when a maintainer starts CI by hand. If you use a Mac, run `vp run check` and `vp run test` before you open a pull request.
+On a regular pull request, CI tests only Linux. Machines with macOS are rare, so they run for a release and the pull request that prepares it, or when a maintainer starts CI by hand. If only docs or `apps/site/src` changed, CI runs `vp run check` and builds the website, but skips the builds and tests of the program. If you use a Mac, run `vp run check` and `vp run test` before you open a pull request.
 
 `vp run` alone shows all tasks. What you write after the name of a task goes to its command, such as in `vp run test:e2e e2e/mcp`.
 
