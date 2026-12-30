@@ -24,6 +24,8 @@ priv fn machine_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys,
         served: [microvm.Served { port, lines: gates.inward(port), servers: gates.server(port) } for port in listen],
     }
     let job = microvm.Job { program: launch.command.clone(), env: command_environment(box, launch.env, proxy, launch.allow, .None, lent), cwd: cwd.clone(), user: MACHINE_USER }
+    let agents = vm_parts.agents_folder(vm_folder(purgatory))
+    if platform.is_there(agents) { machine.folders.push(microvm.Folder { host: std.sys.Fs.resolve(agents)?, at: MACHINE_AGENTS }) }
     let rules = box.rules(home)?
     rules.writable.push(box.disk())
     rules.own_terminal = launch.terminal.is_some()

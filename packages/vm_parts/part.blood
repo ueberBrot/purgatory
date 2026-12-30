@@ -12,6 +12,7 @@ pub enum Kind {
     System
     /// Node.js, which most coding agents need. That of Debian is older, and its `fetch` can't use the proxy.
     Node
+    Agent(Agent)
 }
 
 /// Something to download. Its version is fixed, so everybody gets the same bytes, whenever they ask.
@@ -27,7 +28,7 @@ pub struct Part {
     /// How long the download is, and about how much room it takes afterwards.
     pub bytes: u64
     pub installed_bytes: u64
-    /// SHA-256, as its source publishes it.
+    /// SHA-256, or SHA-512 behind `sha512-`, as its source publishes it.
     pub sum: str
     priv key: Key = .Unneeded
     priv unpacking: Unpacking
@@ -53,9 +54,13 @@ priv enum Unpacking {
     Kept { name: str }
     /// These files of an archive, each with the name that it gets.
     Files(Vec<(str, str)>)
+    /// All files, without so many folders that the archive has around them.
+    Tree { steps: u64 }
     /// The kernel is one piece of this file in an archive.
     Piece { file: str, at: u64, length: u64, name: str }
 }
+
+priv const SHA512: str = "sha512-"
 
 pub const LIBRARY_FILE: str = "libkrun.dylib"
 /// It starts the first program of the machine, and all others later.
@@ -122,6 +127,11 @@ priv fn node() -> Part {
 pub fn Part.is_for_disk(part: Part) -> bool { part.kind is .System | .Node }
 
 /// Where the part is in the folder with all of them. It is there only when all of it is.
-pub fn Part.place(part: Part, folder: str) -> str { "$folder/${part.name}-${part.version}" }
+pub fn Part.place(part: Part, folder: str) -> str {
+    if part.kind is .Agent(agent) { agent.place(part.version, folder) } else { "$folder/${part.name}-${part.version}" }
+}
+
+/// Machines work without it.
+pub fn Part.is_extra(part: Part) -> bool { part.kind is .Agent(_) }
 
 pub fn Part.is_there(part: Part, folder: str) -> bool needs { std.sys.Fs } { platform.is_there(part.place(folder)) }

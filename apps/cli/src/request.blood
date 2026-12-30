@@ -257,18 +257,19 @@ priv fn parse_key_request(args: Vec<str>) -> Request fails { Misuse } {
     if doing == "set" { .KeySet(name) } else { .KeyRemove(name) }
 }
 
-/// `setup [--plan] [--json] [--yes] [--digest DIGEST] [--without-homebrew]`
+/// `setup [--plan] [--json] [--yes] [--digest DIGEST] [--agents AGENTS] [--without-homebrew]`
 priv fn parse_vm_request(args: Vec<str>) -> Request fails { Misuse } {
     if args.get_cloned(0) != .Some("setup") { fail misuse("'purgatory vm' takes setup.", "To see what virtual machines need: purgatory vm setup --plan") }
     let rest = args.slice(1, args.len())
     let wish = SetupWish { digest: take_value(mut rest, "--digest", "--digest needs the digest of the plan.", "purgatory vm setup --yes --digest DIGEST")? }
+    if take_value(mut rest, "--agents", "--agents needs the names of coding agents, or none.", "purgatory vm setup --agents codex,pi")? is .Some(names) { wish.agents = parse_agents(names)? }
     for option in rest {
         match option {
             "--plan" => wish.only_plan = true,
             "--json" => wish.json = true,
             "--yes" => wish.agreed = true,
             "--without-homebrew" => wish.without_homebrew = true,
-            _ => fail unknown_option(option, ["--plan", "--json", "--yes", "--digest", "--without-homebrew"]),
+            _ => fail unknown_option(option, ["--plan", "--json", "--yes", "--digest", "--agents", "--without-homebrew"]),
         }
     }
     .VmSetup(wish)

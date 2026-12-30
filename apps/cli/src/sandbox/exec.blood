@@ -167,6 +167,7 @@ priv fn run_until_it_starts(box: Sandbox, home: str, launch: Launch, lent: LentK
     let tries: u64 = 1
     loop {
         let status = run_sandboxed(sandboxed_command(box, home, launch, lent, gates, proxy, door, recorder.run)?, launch.terminal, held, mut recorder)?
+        if status == NOT_FOUND && box.isolation is .Vm { mention_missing_agent(home, launch.command)? }
         let .Some(own) = gates else { return status }
         let .Some(reason) = own.problem(listeners[0]) else { return status }
         if tries == BUBBLEWRAP_TRIES { fail .BubblewrapFailed { reason, fix: bubblewrap_fix() } }
@@ -417,5 +418,7 @@ priv fn exit_status(exit: std.sys.Exit) -> u8 {
     }
 }
 
+/// The exit status of a shell, and of a machine, when there is no such program.
+const NOT_FOUND: u8 = 127
 /// The exit status when Purgatory itself fails, as in Docker.
 const PURGATORY_FAILED: u8 = 125

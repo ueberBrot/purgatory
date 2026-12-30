@@ -22,6 +22,7 @@ Purgatory first lists each part with its source, size, and license. It downloads
 | Debian | The system in the machine, from the official Debian image |
 | Node.js | From nodejs.org |
 | Debian packages | git, Python, a C compiler, and other tools |
+| Claude Code, Codex, and pi | Only those that you use on your Mac. See [Coding agents](#coding-agents) |
 
 The preferred source for libkrun is Homebrew. If you have Homebrew without libkrun, Purgatory runs `brew install libkrun` for you, and Homebrew keeps it up to date. If you do not have Homebrew, if it has another version of libkrun, or if you add `--without-homebrew`, Purgatory downloads the same file itself. It compares the checksum of each file that it downloads itself.
 
@@ -49,6 +50,22 @@ The package stays in this sandbox. It is gone when you accept or discard the san
 
 `--allow`, `--key`, `--listen`, and `--env` work as they do [without a machine](../network/).
 
+## Coding agents
+
+The setup looks for Claude Code, Codex, and pi on your Mac. It offers the same versions for Linux, from the makers of the agents. Then start an agent as you do [without a machine](../coding-agents/), and add `--vm`:
+
+```sh
+purgatory run --vm --auth codex codex
+```
+
+To choose the agents yourself, name them, or use `none`:
+
+```sh
+purgatory vm setup --agents codex,pi
+```
+
+If you update an agent on your Mac, run `purgatory vm setup` again. It offers the new version and removes the old one after the download.
+
 ## For agents
 
 To give an agent sandboxes with a machine, add `--vm`:
@@ -57,7 +74,7 @@ To give an agent sandboxes with a machine, add `--vm`:
 purgatory mcp add claude --vm
 ```
 
-If the parts are missing, the agent sees what they are. It can show you the list and do the setup after you agree.
+If the parts are missing, the agent sees what they are. It can show you the list and do the setup after you agree. If you want coding agents in the machines, tell it which ones.
 
 ## For scripts
 
@@ -66,12 +83,11 @@ purgatory vm setup --plan --json    # what is missing. This downloads nothing
 purgatory vm setup --yes            # agree in advance
 ```
 
-To agree only to the plan that you read, add `--digest` with the digest from the plan. If the plan is different by then, the setup stops with the code `not_agreed`.
+To agree only to the plan that you read, add `--digest` with the digest from the plan. Use the same `--agents` for both commands. If the plan is different by then, the setup stops with the code `not_agreed`.
 
 ## What is different in a machine
 
 - Programs that you built or installed on macOS do not run in it. This includes native packages in `node_modules`, so install the packages of your project again.
-- Coding agents are not installed in it.
 - One command at a time runs in a machine. Purgatory refuses a second one with the code `still_running`.
 - `--auth ssh`, `--macos-certificates`, and `--allow localhost` without a port do not work.
 - As in a folder on your Mac, `README` and `readme` are the same file in the project.

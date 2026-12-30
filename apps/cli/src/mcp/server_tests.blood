@@ -109,10 +109,10 @@ test "a client learns how virtual machines are set up only where it gets them" {
     assert tool_names(tools_for(options)).contains("setup_vm") && !tool_names(tools_for(ServerOptions {})).contains("setup_vm")
     assert std.text.join(create_call(options).args, " ") == "create --json --vm"
     let plan = wish_of(ToolCall { name: "setup_vm", arguments: .None }, tools_for(options))?
-    assert plan.tool == .SetUp { agreed: .None, without_homebrew: false } && command_line(plan.tool) == ""
-    let arguments = "{\"agreed_digest\":\"ab\",\"without_homebrew\":true}"
+    assert plan.tool == .SetUp { agreed: .None, without_homebrew: false, agents: [] } && command_line(plan.tool) == ""
+    let arguments = "{\"agreed_digest\":\"ab\",\"without_homebrew\":true,\"agents\":[\"codex\",\"pi\"]}"
     let agreed = wish_of(ToolCall { name: "setup_vm", arguments: .Some(std.json.decode(arguments)?) }, tools_for(options))?
-    assert command_line(agreed.tool) == "vm setup --yes --digest=ab --without-homebrew"
+    assert command_line(agreed.tool) == "vm setup --yes --digest=ab --agents=codex,pi --without-homebrew"
 }
 
 test "only a whole line tells how far a command is" {

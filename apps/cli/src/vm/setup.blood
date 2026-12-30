@@ -3,6 +3,7 @@ namespace purgatory
 /// What `purgatory vm setup` still has to do, for programs.
 @derive(std.Json)
 priv struct SetupPlan {
+    /// Whether machines work. New coding agents for them can still be among the downloads.
     is_ready: bool
     /// Stands for exactly this plan.
     digest: str
@@ -23,11 +24,12 @@ priv struct SetupDownload { name: str, version: Option<str>, from: str, license:
 priv struct SetupStep { part: vm_parts.Kind, stage: vm_parts.Stage, done: u64, of: u64 }
 
 /// Looks for what is missing. This changes nothing, and asks no server. With `alone`, Homebrew doesn't have to do anything.
-priv fn machine_plan(home: str, alone: bool) -> vm_parts.Plan needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+/// `agents` are those from `missing_agents`.
+priv fn machine_plan(home: str, alone: bool, agents: Vec<vm_parts.Part> = []) -> vm_parts.Plan needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let parts = vm_parts.all_parts()
     if parts.is_empty() { fail .NoMachinesHere }
     let purgatory = purgatory_folder(home)?
-    vm_parts.plan_of(parts, vm_folder(purgatory), vm_parts.HOMEBREW, alone, first_disk(purgatory))
+    vm_parts.plan_of(parts, vm_folder(purgatory), vm_parts.HOMEBREW, alone, first_disk(purgatory), agents)
 }
 
 priv fn described_plan(plan: vm_parts.Plan) -> SetupPlan {
@@ -46,8 +48,8 @@ priv fn homebrew_line(command: Vec<str>) -> str { "brew ${plain_text.shell_line(
 
 /// The plan for people and for the model of an agent.
 priv fn plan_text(plan: vm_parts.Plan) -> str {
-    if plan.is_ready() { return "Virtual machines are ready. Use them with: purgatory run --vm COMMAND" }
-    let lines: Vec<str> = ["Virtual machines need these parts, and nothing was downloaded yet:"]
+    if plan.is_done() { return "Virtual machines are ready. Use them with: purgatory run --vm COMMAND" }
+    let lines: Vec<str> = [if plan.is_ready() { "Virtual machines are ready, but these coding agents aren't in them yet:" } else { "Virtual machines need these parts, and nothing was downloaded yet:" }]
     if plan.library is .Homebrew(command) { lines.push("  libkrun, which runs the machines. Homebrew installs it: ${homebrew_line(command)}") }
     let about = described_plan(plan)
     for part in about.downloads {
@@ -57,6 +59,7 @@ priv fn plan_text(plan: vm_parts.Plan) -> str {
             "libkrunfw" => ", the kernel for the machines",
             "Debian" => ", the system in the machines",
             "Debian packages" => " such as git, Python, and a compiler",
+            "Claude Code" | "Codex" | "pi" => " for Linux",
             _ => "",
         }
         lines.push("  ${part.name}$version$use_of: ${vm_parts.size_text(part.bytes)} from ${host_in(part.url)}, license: ${part.license}")
@@ -98,11 +101,12 @@ priv struct SetupWish {
     /// The plan that they agreed to. Without it, any.
     digest: Option<str> = .None
     without_homebrew: bool = false
+    agents: AgentWish = .Installed
 }
 
 priv fn set_up_and_report(home: str, wish: SetupWish) -> u8 needs { Machine } fails { Error, std.sys.IoError } {
-    let plan = machine_plan(home, wish.without_homebrew)?
-    if wish.only_plan || plan.is_ready() {
+    let plan = machine_plan(home, wish.without_homebrew, missing_agents(home, wish.agents, { reason => say(reason) })?)?
+    if wish.only_plan || plan.is_done() {
         print_line(if wish.json { std.json.encode(described_plan(plan)) } else { plan_text(plan) })?
         return 0
     }
@@ -110,6 +114,7 @@ priv fn set_up_and_report(home: str, wish: SetupWish) -> u8 needs { Machine } fa
     if !wish.agreed {
         if !(std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2)) || wish.json { fail .NotAgreed { has_changed: false } }
         say(plan_text(plan))
+        if (plan.downloads.any() { part => part.is_extra() }) { say("To leave the coding agents out, start it with: --agents none") }
         if !asks_yes("Get them now? [y/N] ")? {
             say("Nothing was downloaded.")
             return 0
