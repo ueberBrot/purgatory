@@ -49,6 +49,8 @@ priv fn homebrew_library(homebrew: str) -> Option<str> needs { std.sys.Fs } {
     if platform.is_there("$folder/libkrun.2.dylib") && platform.is_there("$folder/libkrun_init.0.dylib") { .Some(folder) } else { .None }
 }
 
+pub fn homebrew_has_library(homebrew: str = HOMEBREW) -> bool needs { std.sys.Fs } { homebrew_library(homebrew).is_some() }
+
 /// What a machine starts from, besides its disk.
 @derive(Eq)
 pub struct MachineFiles {

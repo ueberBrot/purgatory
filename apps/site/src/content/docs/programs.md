@@ -41,13 +41,13 @@ The text can change in a new version, but the code stays the same. These are the
 | `review_outdated` | Something changed after you read the changes. Read them again |
 | `partly_accepted` | The project changed during the accept. The other changes are still in the sandbox |
 | `nothing_to_accept` | The sandbox has no such change |
-| `still_running` | A command still runs in the sandbox, or its [virtual machine is on](../virtual-machines/#keep-the-machine-on) |
+| `still_running` | A command still runs in the sandbox, its [virtual machine is on](../virtual-machines/#keep-the-machine-on), or the setup of virtual machines runs |
 | `unknown_sandbox` | You accepted or discarded the sandbox, or it never existed |
 | `cannot_copy` | Purgatory cannot copy this project |
 | `no_login` | A key or a login that the command should use is missing or too old |
 | `sandbox_unavailable` | This machine lacks something that the sandbox needs |
 | `vm_not_ready` | The parts for [virtual machines](../virtual-machines/) are missing |
-| `not_agreed` | Nobody agreed to the downloads for virtual machines |
+| `not_agreed` | Nobody agreed to the downloads for virtual machines, or to what `purgatory uninstall --purge` deletes |
 
 ## Read changes as JSON
 

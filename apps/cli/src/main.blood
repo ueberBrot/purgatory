@@ -71,7 +71,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
     if request is .Run | .Exec { held.push_linear(watch_stops()?) }
     match request {
         .Upgrade => upgrade_and_report()?,
-        .Uninstall(purge) => uninstall_and_report(home, purge)?,
+        .Uninstall { purge, agreed } => uninstall_and_report(home, purge, agreed)?,
         .Run { launch, accept, log, isolation } => {
             let box = new_sandbox(home, log, isolation)?
             say("Sandbox ${box.id} is a copy of ${plain_text.named(box.original)}")
@@ -151,6 +151,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             let box = find_sandbox(home, ".", id)?
             say(if turn_off(box, home)? { "The virtual machine of sandbox ${box.id} is off. Its files stay." } else { "The virtual machine of sandbox ${box.id} was already off." })
         }
+        .VmRemove => remove_parts_and_report(home)?,
         .MakeConfig { json } => say("Made ${plain_text.named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
         .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
         .Diff { id, paths, only_list, format } => print_diff(find_sandbox(home, ".", id)?, home, paths, only_list, format)?,
@@ -199,15 +200,40 @@ priv fn upgrade_and_report() needs { Machine } fails { Error, std.sys.IoError } 
 }
 
 /// The program goes last, so that this can run again when something else goes wrong.
-priv fn uninstall_and_report(home: str, purge: bool) needs { Machine } fails { Error, std.sys.IoError } {
+priv fn uninstall_and_report(home: str, purge: bool, agreed: bool) needs { Machine } fails { Error, std.sys.IoError } {
     let path = std.sys.Fs.resolve(platform.own_path()?)?
     let origin = install_origin(path)
     if origin is .Package { fail .NotForAll { path, doing: "Remove" } }
-    let has_data = platform.is_there("$home/.purgatory")
-    if has_data && purge {
-        let count = list_sandboxes(home)?.len()
-        delete_everything(home)?
-        say("Deleted ${if count == 1 { "1 sandbox" } else { "$count sandboxes" }}, the logs and the settings.")
+    let held = Vec.new_linear<std.os.Fd>()
+    defer let_go(move held)
+    let known: Vec<str> = []
+    let kept: Option<KeptData> = .None
+    // If this is a link, it can lead elsewhere once the user has answered.
+    let purgatory = ""
+    if platform.is_there("$home/.purgatory") {
+        try {
+            purgatory = purgatory_folder(home)?
+            known = hold_everything(purgatory, mut held)?
+            kept = .Some(kept_data(home)?)
+        } catch {
+            // The program can go, whatever is wrong with the folder.
+            std.sys.IoError { kind, path } if !purge => say_trouble(system_trouble(kind, path)),
+            _ => ?,
+        }
+    }
+    if kept is .Some(data) && purge {
+        say("This deletes ${kept_text(data)}.")
+        let lost = unaccepted(data, home)
+        if !lost.is_empty() { say("You didn't accept the changes in:\n${std.text.join(["  $line" for line in lost], "\n")}") }
+        // Somebody is there, but wouldn't see the question.
+        if !agreed && std.sys.Stdio.is_tty(0) && !std.sys.Stdio.is_tty(2) { fail .NotAsked }
+        if !agreed && std.sys.Stdio.is_tty(0) && !asks_yes("Delete all of that, and Purgatory? [y/N] ")? {
+            say("Nothing was deleted.")
+            return
+        }
+        delete_everything(purgatory, known)?
+        say("Deleted ${kept_text(data)}.")
+        if data.parts_bytes > 0 { say_homebrew_part() }
     }
     for client in [McpClient.Claude, McpClient.Codex, McpClient.Pi] {
         let was_there = remove_from_agent(client) catch {
@@ -222,7 +248,10 @@ priv fn uninstall_and_report(home: str, purge: bool) needs { Machine } fails { E
         run_in_view(command)?
     } else { std.sys.Fs.remove(path)? }
     say("Removed Purgatory $VERSION from ${plain_text.named(path)}.")
-    if has_data && !purge { say("Your sandboxes, logs and settings are still in ~/.purgatory. If you don't need them: rm -rf ~/.purgatory") }
+    if kept is .Some(data) && !purge {
+        say("${kept_text(data)} are still in ~/.purgatory. If you install Purgatory again, it finds them there. If you don't need them: rm -rf ~/.purgatory")
+        if data.parts_bytes > 0 { say_homebrew_part() }
+    }
 }
 
 /// Makes a sandbox of the current folder, and begins its log.

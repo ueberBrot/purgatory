@@ -20,7 +20,24 @@ test "what installed Purgatory shows in its path" {
     }
 }
 
-test "everything that Purgatory keeps can be deleted, but not while a command runs" {
+/// What `purgatory uninstall --purge` does with the data. The user takes some time to agree.
+priv fn purge(home: str, meanwhile: () -> ()) needs { Machine } fails { Error, std.sys.IoError } {
+    let held = Vec.new_linear<std.os.Fd>()
+    defer let_go(move held)
+    let purgatory = purgatory_folder(home)?
+    let known = hold_everything(purgatory, mut held)?
+    meanwhile()
+    delete_everything(purgatory, known)?
+}
+
+priv fn refusal_of_purge(home: str, meanwhile: () -> ()) -> Option<Error> needs { Machine } {
+    try { purge(home, meanwhile)?; .None } catch {
+        std.sys.IoError { .. } => .None,
+        e => .Some(e),
+    }
+}
+
+test "everything that Purgatory keeps can be deleted, but not while something needs it" {
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
@@ -30,10 +47,46 @@ test "everything that Purgatory keeps can be deleted, but not while a command ru
         // Its deletion goes on in the background.
         discard_sandbox(create_sandbox("$home/work", home)?)?
         let held = hold_sandbox(box, .Shared)?
-        let done: Option<bool> = try { delete_everything(home)?; true }
+        let refused = refusal_of_purge(home, { => () })
         std.sys.Fs.close_quiet(move held)
-        assert done.is_none() && std.sys.Fs.exists(box.root)?
-        delete_everything(home)?
+        assert refused is .Some(.StillRunning(_)) && std.sys.Fs.exists(box.root)?
+        let held = vm_parts.hold_folder("$home/.purgatory/vm", { _progress => false })?
+        let refused = refusal_of_purge(home, { => () })
+        std.sys.Fs.close_quiet(move held)
+        assert refused is .Some(.SetupRunning) && std.sys.Fs.exists(box.root)?
+        // One that is still being made has no record yet.
+        let making = "$home/.purgatory/0123456789ab"
+        let refused = refusal_of_purge(home, { => std.sys.Fs.make_dir_all(making) ?? () })
+        assert refused is .Some(.MadeMeanwhile(_)) && std.sys.Fs.exists(box.root)? && std.sys.Fs.exists(making)?
+        purge(home, { => () })?
         assert !std.sys.Fs.exists("$home/.purgatory")? && std.sys.Fs.read_text("$home/outside/file")? == "x"
+    }
+}
+
+test "whoever uninstalls Purgatory sees what is lost with it" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all("$home/work")?
+        shell_in("$home/work", "git init -q -b main; echo 1 > same; git add same; git commit -qm one")?
+        let (same, changed) = (create_sandbox("$home/work", home)?, create_sandbox("$home/work", home)?)
+        let (later, committed) = (create_sandbox("$home/work", home)?, create_sandbox("$home/work", home)?)
+        // Git changes its own files for this, and that is no work of anybody.
+        shell_in(same.project(), "touch same; git status")?
+        shell_in(committed.project(), "git switch -qc side; git commit -q --allow-empty -m two; git switch -q main")?
+        run_script(changed, home, "echo x > new", [])?
+        std.sys.write_text("${later.root}/record.json", """
+            {"id":"${later.id}","isolation":"of a later version"}
+            """)?
+        let kept = kept_data(home)?
+        assert kept_text(kept) == "4 sandboxes, the logs, the keys and the settings"
+        assert [line[0..ID_DIGITS].clone() for line in unaccepted(kept, home)] == [committed.id.clone(), changed.id.clone(), later.id.clone()]
+        std.sys.Fs.make_dir_all("$home/.purgatory/vm/agents")?
+        std.sys.write_text("$home/.purgatory/vm/agents/pi", std.text.repeat("x", 100_000))?
+        assert kept_text(kept_data(home)?).ends_with(" KB of parts for virtual machines")
+        discard_sandbox(same)?
+        discard_sandbox(later)?
+        discard_sandbox(committed)?
+        assert kept_text(kept_data(home)?).starts_with("1 sandbox, ")
     }
 }

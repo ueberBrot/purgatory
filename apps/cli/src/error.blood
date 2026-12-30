@@ -27,6 +27,8 @@ pub enum Error {
     /// Nobody said yes to the downloads, or only to others.
     NotAgreed { has_changed: bool }
     SetupFailed { problem: vm_parts.Problem }
+    /// Another Purgatory gets the parts for machines right now.
+    SetupRunning
     MachineBusy { id: str }
     NotInMachine { option: str }
     /// It stays on, so nobody can review or delete the sandbox yet.
@@ -86,6 +88,10 @@ pub enum Error {
     /// These are about `upgrade` and `uninstall`. `doing` is one of the two words.
     NotForAll { path: str, doing: str }
     Renamed { path: str }
+    /// The user has to agree to lose everything, but doesn't see the question.
+    NotAsked
+    /// A sandbox that wasn't there yet when the user agreed to delete everything.
+    MadeMeanwhile { id: str }
     NoInstallScript { reason: str }
     InstallerFailed { program: str }
 }
@@ -138,9 +144,9 @@ pub fn Error.code(e: Error) -> Code {
         .NoBubblewrap(_) | .NoCurl | .BubblewrapFailed { .. } => .SandboxUnavailable,
         .MachineMissing => .VmNotReady,
         .NoMachinesHere => .SandboxUnavailable,
-        .NotAgreed(_) => .NotAgreed,
+        .NotAgreed(_) | .NotAsked | .MadeMeanwhile(_) => .NotAgreed,
         .SetupFailed(problem) => if problem is .Cancelled { .Stopped } else { .SetupFailed },
-        .MachineBusy(_) | .MachineOn(_) | .OtherMachine { .. } => .StillRunning,
+        .MachineBusy(_) | .MachineOn(_) | .SetupRunning | .OtherMachine { .. } => .StillRunning,
         .MachineFailed(_) | .MachineGone(_) => .SandboxUnavailable,
         .KeeperFailed { code, .. } => code,
         .MachineStopped(_) => .Stopped,
@@ -212,6 +218,7 @@ pub fn Error.trouble(e: Error) -> plain_text.Trouble {
         .NotAgreed(true) => plain_text.trouble_of("Nothing was downloaded, because the plan is another one by now.", "Read it again with 'purgatory vm setup --plan', and ask the user."),
         .NotAgreed(_) => plain_text.trouble_of("Nothing was downloaded, because nobody agreed to it.", "Read what it needs with 'purgatory vm setup --plan', and ask the user. If they agree: purgatory vm setup --yes"),
         .SetupFailed(problem) => problem.trouble(),
+        .SetupRunning => plain_text.trouble_of("Another Purgatory is getting the parts for virtual machines right now.", "Wait until it is done, or stop it where you started it."),
         .MachineBusy(id) => plain_text.trouble_of("The virtual machine of sandbox $id is busy. It runs one command at a time.", "Wait until the command ends, or stop it where you started it. For several at once, let the machine stay on: purgatory vm start $id"),
         .MachineOn(id) => plain_text.trouble_of("The virtual machine of sandbox $id is on, so what is in the sandbox can still change.", "Turn it off first: purgatory vm stop $id"),
         .OtherMachine { id, missing, options } => plain_text.trouble_of(
@@ -270,6 +277,8 @@ pub fn Error.trouble(e: Error) -> plain_text.Trouble {
         .AgentMissing { title, program } => plain_text.trouble_of("$title isn't installed: there is no '$program' in your PATH.", "Install it, or add its folder to your PATH."),
         .AgentFailed { title, output } => plain_text.trouble_of("$title refused: ${output.trim()}", "Remove the cause and try again, or change its settings by hand: 'purgatory mcp config' prints what belongs there."),
         .NotForAll { path, doing } => plain_text.trouble_of("This Purgatory is part of a project, or of a package manager that it doesn't know: ${plain_text.named(path)}", "$doing the package @ueberbrot/purgatory there, with what installed it."),
+        .NotAsked => plain_text.trouble_of("Nothing was deleted, because this terminal can't show the question.", "If you agree to lose all of that: purgatory uninstall --purge --yes"),
+        .MadeMeanwhile(id) => plain_text.trouble_of("Nothing was deleted, because sandbox $id is new since you were asked.", "Start it again to see everything that goes: purgatory uninstall --purge"),
         .Renamed(path) => plain_text.trouble_of("Only a program with the name purgatory can be upgraded, and this one is ${plain_text.named(path)}.", "Rename it, or install the latest release beside it: curl -fsSL $INSTALL_SCRIPT | sh"),
         .NoInstallScript(reason) => plain_text.trouble_of("The install script can't be downloaded: $reason", "Check your connection, then try again."),
         .InstallerFailed(program) => plain_text.trouble_of(if program == "/usr/bin/env" { "Purgatory was not upgraded." } else { "$program failed." }, "What it printed above says why. Remove the cause, then try again."),

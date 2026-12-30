@@ -92,10 +92,23 @@ pub fn check_room(folder: str, needed: u64) needs { std.sys.Process } fails { Pr
     if free_room(folder) is .Some(free) && free < needed { fail .NoRoom { needed, free } }
 }
 
+/// The file that whoever changes something in `folder` has a lock on.
+pub fn setup_lock(folder: str) -> str { "$folder/downloads/lock" }
+
 /// Waits until no other Purgatory changes something in `folder`. None does until the answer is closed.
 pub fn hold_folder(folder: str, goes_on: Progress -> bool) -> std.os.Fd needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    loop {
+        let lock = hold_this_folder(folder, goes_on)?
+        errdefer std.sys.Fs.close_quiet(move lock)
+        // Whoever had it before can have deleted the folder, and then others lock another file.
+        if (try std.sys.Fs.stat(setup_lock(folder))).ok() is .Some(now) && now.inode == std.sys.Fs.stat_fd(lock)?.inode { return lock }
+        std.sys.Fs.close_quiet(move lock)
+    }
+}
+
+priv fn hold_this_folder(folder: str, goes_on: Progress -> bool) -> std.os.Fd needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
     std.sys.Fs.make_dir_all("$folder/downloads")?
-    let lock = std.sys.Fs.open("$folder/downloads/lock", .ReadWriteCreateNoFollow)?
+    let lock = std.sys.Fs.open(setup_lock(folder), .ReadWriteCreateNoFollow)?
     errdefer std.sys.Fs.close_quiet(move lock)
     while !takes_lock(lock)? {
         if !goes_on(Progress { part: .Library, stage: .Waiting, done: 0, of: 0 }) { fail .Cancelled }

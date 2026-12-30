@@ -251,3 +251,66 @@ test "a new version of an agent takes the place of the one before, and machines 
 test "a program says its version in its own words" {
     for (text, version) in [("codex-cli 0.180.0\n", "0.180.0"), ("2.1.352 (Claude Code)", "2.1.352"), ("1.12.0", "1.12.0"), ("pi 1.2", ""), ("1.2.x", ""), ("../../a", ""), ("", "")] { assert (version_in(text) ?? "") == version }
 }
+
+test "the parts go one by one and never by halves, unless a machine or a setup needs them" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (folder, elsewhere) = ("${temp.path()}/vm", "${temp.path()}/elsewhere")
+        assert remove_parts(folder)? == .Nothing && !platform.is_there(folder) && parts_size(folder)? == 0
+        for name in ["$folder/agents/pi-1", "$folder/downloads", "$folder/kernel", "$elsewhere"] { std.sys.Fs.make_dir_all(name)? }
+        std.sys.write_text("$folder/downloads/half", std.text.repeat("x", 100_000))?
+        std.sys.write_text("$elsewhere/mine", "x")?
+        std.sys.Fs.symlink(elsewhere, "$folder/downloads/link")?
+        let use = hold_use(folder)?
+        let while_used = try remove_parts(folder)
+        std.sys.Fs.close_quiet(move use)
+        let setup = hold_folder(folder, { _progress => false })?
+        let while_set_up = try remove_parts(folder)
+        std.sys.Fs.close_quiet(move setup)
+        assert while_used is .Ok(.Busy) && while_set_up is .Ok(.Busy) && platform.is_there("$folder/agents/pi-1")
+        // What an attempt left that was killed.
+        std.sys.Fs.make_dir_all("$folder/$OLD_FOLDER/0/deep")?
+        std.sys.Fs.make_dir_all("$folder/agents/shut/deep")?
+        std.sys.Process.run_status(std.sys.Command { args: ["500", "$folder/agents/shut"], ..std.sys.command("/bin/chmod") })?
+        assert parts_size(folder)? >= 100_000 && remove_parts(folder)? is .Removed(_) && remove_parts(folder)? == .Nothing
+        // A link is a part, but what is behind it isn't.
+        std.sys.Fs.remove_tree("$folder/downloads")?
+        std.sys.Fs.symlink(elsewhere, "$folder/downloads")?
+        assert remove_parts(folder)? is .Removed(_) && platform.is_there("$elsewhere/mine")
+        // An empty folder isn't the same as one that nobody can read.
+        std.sys.Fs.make_dir_all("$folder/downloads/half")?
+        std.sys.Process.run_status(std.sys.Command { args: ["0", "$folder/downloads"], ..std.sys.command("/bin/chmod") })?
+        let unread = try parts_size(folder)
+        std.sys.Process.run_status(std.sys.Command { args: ["700", "$folder/downloads"], ..std.sys.command("/bin/chmod") })?
+        assert unread is .Err(_)
+    }
+}
+
+test "whoever waited for a folder that is gone by then makes a new one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (folder, waits) = ("${temp.path()}/vm", "${temp.path()}/waits")
+        let first = hold_folder(folder, { _progress => false })?
+        let problem: Option<Problem> = scope {
+            let setup = fork {
+                let met: Option<Problem> = try {
+                    let lock = hold_folder(folder, { _progress => (try std.sys.write_text(waits, "")) is .Ok(_) })?
+                    std.sys.Fs.close_quiet(move lock)
+                    .None
+                } catch {
+                    std.sys.IoError { .. } => .Some(.Cancelled),
+                    e => .Some(e),
+                }
+                met
+            }
+            let begun = try std.sys.Process.run_status(std.sys.Command { args: ["-c", "until [ -e \"$$1\" ]; do sleep 0.05; done", "sh", waits.clone()], ..std.sys.command("/bin/sh") })
+            let gone = try std.sys.Fs.remove_tree(folder)
+            std.sys.Fs.close_quiet(move first)
+            let problem = setup.join_ok()
+            if begun is .Ok(_) && gone is .Ok(_) { problem } else { .Some(.Cancelled) }
+        }
+        assert problem.is_none() && platform.is_there(setup_lock(folder))
+    }
+}

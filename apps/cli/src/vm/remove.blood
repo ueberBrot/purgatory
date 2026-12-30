@@ -1,0 +1,23 @@
+namespace purgatory
+
+/// Deletes what the setup got. The sandboxes stay, with their own disks.
+priv fn remove_parts_and_report(home: str) needs { Machine } fails { Error, std.sys.IoError } {
+    let boxes = [box.clone() for box in list_sandboxes(home)? if box.isolation is .Vm]
+    match vm_parts.remove_parts(vm_folder(purgatory_folder(home)?))? {
+        .Nothing => say("There are no parts for virtual machines."),
+        .Busy => {
+            if boxes.find({ box => is_running(box) }) is .Some(box) { fail if box.standing().is_some() { Error.MachineOn(box.id.clone()) } else { Error.StillRunning(box.id.clone()) } }
+            fail .SetupRunning
+        }
+        .Removed(bytes) => {
+            say("Deleted the parts for virtual machines, about ${vm_parts.size_text(bytes)}.")
+            if !boxes.is_empty() { say("You can still review ${plain_text.few_of([box.id.clone() for box in boxes])}. To run a command there again, you need: purgatory vm setup") }
+            say_homebrew_part()
+        }
+    }
+}
+
+/// Homebrew's libkrun may have other users, so nobody else removes it.
+priv fn say_homebrew_part() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if vm_parts.homebrew_has_library() { say("Homebrew still has libkrun. If nothing else needs it: brew uninstall libkrun") }
+}

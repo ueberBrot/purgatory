@@ -28,6 +28,14 @@ The preferred source for libkrun is Homebrew. If you have Homebrew without libkr
 
 If the setup stops before the end, start it again. It continues where it stopped.
 
+The parts are in `~/.purgatory/vm` and need about 2 GB. To delete them, turn off all machines and run:
+
+```sh
+purgatory vm remove
+```
+
+Your sandboxes stay, and you can still review and accept their changes. To run a command in a sandbox with a machine again, you need the setup again. If Homebrew installed libkrun, remove it with `brew uninstall libkrun`.
+
 ## Run a command
 
 ```sh
