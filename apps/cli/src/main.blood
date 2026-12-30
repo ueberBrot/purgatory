@@ -208,9 +208,12 @@ priv fn uninstall_and_report(home: str, purge: bool, agreed: bool) needs { Machi
     defer let_go(move held)
     let known: Vec<str> = []
     let kept: Option<KeptData> = .None
+    // If this is a link, it can lead elsewhere once the user has answered.
+    let purgatory = ""
     if platform.is_there("$home/.purgatory") {
         try {
-            known = hold_everything(home, mut held)?
+            purgatory = purgatory_folder(home)?
+            known = hold_everything(purgatory, mut held)?
             kept = .Some(kept_data(home)?)
         } catch {
             // The program can go, whatever is wrong with the folder.
@@ -228,7 +231,7 @@ priv fn uninstall_and_report(home: str, purge: bool, agreed: bool) needs { Machi
             say("Nothing was deleted.")
             return
         }
-        delete_everything(home, known)?
+        delete_everything(purgatory, known)?
         say("Deleted ${kept_text(data)}.")
         if data.parts_bytes > 0 { say_homebrew_part() }
     }

@@ -87,8 +87,7 @@ priv struct KeptData {
 
 /// Fails when a command, a machine or a setup needs something in there. Until the entries in `held` are closed, nobody can
 /// start one, or change a sandbox. Answers the ids of the sandboxes, also of those that are only half made.
-priv fn hold_everything(home: str, mut held: Vec<std.os.Fd>) -> Vec<str> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let purgatory = purgatory_folder(home)?
+priv fn hold_everything(purgatory: str, mut held: Vec<std.os.Fd>) -> Vec<str> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     // One that is still being made has no record yet.
     let ids = sandbox_folders(purgatory)?
     for id in ids { held.push_linear(hold_sandbox(Sandbox { id: id.clone(), root: "$purgatory/$id", original: "" }, .ExclusiveNonBlocking)?) }
@@ -127,10 +126,9 @@ priv fn unaccepted(data: KeptData, home: str) -> Vec<str> needs { Machine } {
     lines
 }
 
-/// Deletes all sandboxes, logs, keys and settings. `known` is the answer of `hold_everything`, which still counts. Nobody was
+/// Deletes all sandboxes, logs, keys and settings in `purgatory`. `known` is the answer of `hold_everything`, which still counts. Nobody was
 /// asked about a sandbox that came later, and then everything stays.
-priv fn delete_everything(home: str, known: Vec<str>) needs { Machine } fails { Error, std.sys.IoError } {
-    let purgatory = purgatory_folder(home)?
+priv fn delete_everything(purgatory: str, known: Vec<str>) needs { Machine } fails { Error, std.sys.IoError } {
     let entries = std.sys.Fs.list(purgatory)?
     if sandbox_folders(purgatory)?.find({ id => !known.contains(id) }) is .Some(id) { fail .MadeMeanwhile(id) }
     let trash = "$purgatory/deleted"
@@ -142,5 +140,5 @@ priv fn delete_everything(home: str, known: Vec<str>) needs { Machine } fails { 
     let _ = std.sys.Process.run_status(command_of(call, purgatory, ["PATH=/usr/bin:/bin"]))?
     std.sys.Fs.remove_tree(trash)?
     std.sys.Fs.remove("$trash.lock")?
-    let _ = std.sys.Process.run_status(std.sys.Command { args: [purgatory], ..std.sys.command("/bin/rmdir") })?
+    let _ = std.sys.Process.run_status(std.sys.Command { args: [purgatory.clone()], ..std.sys.command("/bin/rmdir") })?
 }

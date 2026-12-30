@@ -24,9 +24,10 @@ test "what installed Purgatory shows in its path" {
 priv fn purge(home: str, meanwhile: () -> ()) needs { Machine } fails { Error, std.sys.IoError } {
     let held = Vec.new_linear<std.os.Fd>()
     defer let_go(move held)
-    let known = hold_everything(home, mut held)?
+    let purgatory = purgatory_folder(home)?
+    let known = hold_everything(purgatory, mut held)?
     meanwhile()
-    delete_everything(home, known)?
+    delete_everything(purgatory, known)?
 }
 
 priv fn refusal_of_purge(home: str, meanwhile: () -> ()) -> Option<Error> needs { Machine } {
