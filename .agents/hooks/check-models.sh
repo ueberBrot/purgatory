@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-cd "$(git rev-parse --show-toplevel)" || exit 0
+root=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$root" || exit 0
 [ -x node_modules/.bin/spock ] && [ -x node_modules/.bin/vp ] || exit 0
 [ -n "$(git status --porcelain -- spec)" ] || exit 0
 
