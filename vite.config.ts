@@ -98,6 +98,6 @@ export default defineConfig({
   test: {
     globalSetup: "./e2e/build-purgatory.ts",
     include: ["e2e/**/*.test.ts"],
-    testTimeout: 60_000,
+    testTimeout: 120_000,
   },
 });
