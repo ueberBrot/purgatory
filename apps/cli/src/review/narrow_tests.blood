@@ -245,9 +245,9 @@ test "what the user saves while an accept runs stays" {
                 shell_in(box.project(), "mv gone kind ../tmp; mkdir kind; for name in a kind/x new zone; do echo made > $$name; done")?
                 let mine = "$home/work/$name"
                 let left = std.sync.Atomic.new<i64>(changes)
-                provide { std.sys.Fs.Meddling(move left, "echo 'my own' > '$mine'") } { is_refused(box, home, ["a", "gone", "kind", "new", "zone"])? }
-                // Too late to be in its way.
-                if (try std.sys.Fs.read_text(mine)).ok() != .Some("my own\n") { put_file(if name == "kind" { "$mine/x" } else { mine.clone() }, "my own\n")? }
+                provide { std.sys.Fs.Meddling(move left, "echo 'my own' > '$mine' && touch '$home/written'") } { is_refused(box, home, ["a", "gone", "kind", "new", "zone"])? }
+                // Otherwise it came too late, or a folder was in its place.
+                if std.sys.Fs.exists("$home/written")? { assert std.sys.Fs.read_text(mine)? == "my own\n" } else { put_file(if name == "kind" { "$mine/x" } else { mine.clone() }, "my own\n")? }
                 is_refused(find_sandbox(home, "$home/work", .None)?, home, [])?
                 assert std.sys.Fs.read_text(if std.sys.Fs.lstat(mine)?.kind is .Dir { "$mine/x" } else { mine.clone() })? == "my own\n"
             }

@@ -342,7 +342,7 @@ test.skipIf(!hasMachines)(
 
     const read = await callFor(agent, "read", { path: "one" });
 
-    expect(read).toContain("me");
+    expect(read).toContain(String.raw`"me\n"`);
 
     const early = await callFor(agent, "diff");
 

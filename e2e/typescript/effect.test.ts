@@ -390,10 +390,12 @@ const answersTo = Effect.fnUntraced(function* answersTo(
 });
 
 test("a model works on files and runs commands, only in the sandbox", async ({
-  world: { notes, project },
+  world: { project },
 }) => {
+  const app = path.join(project, "src/app.ts");
+  const original = "one\ntwo\ntwo\nthree";
   await mkdir(path.join(project, "src"));
-  await writeFile(path.join(project, "src/app.ts"), "one\ntwo\ntwo\nthree");
+  await writeFile(app, original);
   await writeFile(path.join(project, "data"), Buffer.from([0xff, 0xfe, 0]));
   await writeFile(path.join(project, "odd"), "a \uFFFD b");
   await writeFile(path.join(project, "long"), `x${"😀".repeat(30_000)}`);
@@ -402,14 +404,7 @@ test("a model works on files and runs commands, only in the sandbox", async ({
   const program = Effect.gen(function* program() {
     const read = yield* answersTo([
       { name: "readFile", params: { path: "src/app.ts" } },
-      {
-        name: "readFile",
-        params: {
-          fromLine: 2,
-          lines: 1,
-          path: notes.replace("notes.txt", "src/app.ts"),
-        },
-      },
+      { name: "readFile", params: { fromLine: 2, lines: 1, path: app } },
       { name: "readFile", params: { fromLine: 9, path: "src/app.ts" } },
       { name: "readFile", params: { path: "hosts" } },
       { name: "readFile", params: { path: "../secret" } },
@@ -507,7 +502,8 @@ test("a model works on files and runs commands, only in the sandbox", async ({
   expect(JSON.stringify(long)).toMatch(
     /"\[The first 60004 characters are left out\.\]\\n[y\\n]+end\\n"/u
   );
-  await expect(readFile(notes, "utf-8")).resolves.toBe("original\n");
+  await expect(readFile(app, "utf-8")).resolves.toBe(original);
+  expect(existsSync(path.join(project, "new"))).toBeFalsy();
 });
 
 test.skipIf(!hasMachines)(
@@ -540,7 +536,7 @@ test.skipIf(!hasMachines)(
         }))
       );
 
-      expect(many).toStrictEqual(many.map(() => linux));
+      expect(many).toStrictEqual(Array.from({ length: 40 }, () => linux));
 
       const early = yield* Effect.flip(accept(yield* changes));
       yield* stopMachine;

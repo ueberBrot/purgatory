@@ -130,7 +130,7 @@ test "commands that log at once don't lose or mix their entries" {
         std.sys.Fs.create_dir_mode("$home/.purgatory", PRIVATE)?
         let box = Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work" }
         let writers: Vec<u64> = [i for i in 0..8]
-        let problems = std.tasks.par_map_dynamic(writers, 8) { writer =>
+        let problems = std.tasks.par_map(writers) { writer =>
             let count: u64 = 0
             for i in 0..20 { if log_event(box, .Accepted { changes: writer * 100 + i }).is_some() { count += 1 } }
             count
@@ -233,9 +233,9 @@ test "a long log is read and printed in pieces" {
 
         // Whoever only shows the end leaves out what came too fast.
         let live = follow_log(purgatory, "ab12", .Some(LOG_READ_AT_ONCE))
-        assert live.read()?.len() < 10
+        assert live.read()?.len() == 2
         put_file(log_file(purgatory, "ab12"), "${std.text.join(lines, "\n")}${std.text.join(lines, "\n")}")?
-        assert live.read()?.len() < 10 && live.read()?.is_empty()
+        assert live.read()?.len() == 2 && live.read()?.is_empty()
 
         // Both end, and know the end of the log.
         provide { std.sys.Stdio.Capture } {
@@ -269,24 +269,23 @@ test "a log can hold the output, whole letters and both streams" {
 }
 
 test "a letter that is cut at the end waits for its rest" {
-    let ends: Vec<(str, u64, u64)> = [("ab", 2, 0), ("ü", 2, 0), ("ü", 1, 1), ("日", 2, 2), ("日", 3, 0), ("😀", 3, 3), ("", 0, 0)]
+    let ends: Vec<(str, u64, u64)> = [("ab", 2, 0), ("ü", 2, 0), ("ü", 1, 1), ("日", 2, 2), ("日", 3, 0), ("😀", 3, 3), ("", 0, 0), ("日", 1, 1), ("😀", 1, 1), ("😀", 2, 2), ("😀", 4, 0), ("aü", 2, 1), ("ü😀", 4, 2)]
     for (text, length, cut) in ends { assert cut_letter(std.bytes.of_str(text)[0..length]) == cut }
 }
 
-test "text comes out whole, wherever the pieces were cut" {
-    verify.property(seed: 20_262, trials: 300) { mut t =>
-        let letters = ["a", "ü", "日", "😀", "\n"]
-        let text = std.text.join([letters[t.pick(5)].clone() for _ in t.vec(20, { mut t => t.draw<u8>() })], "")
-        let waiting = std.bytes.Bytes.new()
-        let logged = ""
-        for i in 0..text.len() {
-            waiting.push_bytes([text.byte(i)])
-            if t.pick(3) > 0 { continue }
-            let count = waiting.len() - cut_letter(waiting)
-            logged.push(std.text.from_utf8_lossy(waiting.view_of()[0..count]))
-            waiting.consume(count)
-        }
-        logged.push(std.text.from_utf8_lossy(waiting))
-        logged == text
+test "output that is logged in pieces is cut between two letters" {
+    provide { Machine } {
+        let (temp, home) = temp_folder()?
+        defer temp.close_quiet()
+        std.sys.Fs.create_dir_mode("$home/.purgatory", PRIVATE)?
+        let box = Sandbox { id: "a", root: "$home/.purgatory/a", original: "/work", log: LogSettings { output: true } }
+        let recorder = Recorder.new(box, Launch { command: ["a"] })?
+        let text = "x${std.text.repeat("ü", LOGGED_AT_ONCE / 2)}"
+        let written = std.bytes.of_str(text)
+        recorder.take(.Stdout, written[0..LOGGED_AT_ONCE])
+        recorder.take(.Stdout, written[LOGGED_AT_ONCE..text.len()])
+        recorder.end(0, [])
+        let pieces = [text.clone() for event in logged_events(home, "a")? if event is .Output { text, .. }]
+        assert pieces.len() == 2 && pieces[0].len() == LOGGED_AT_ONCE - 1 && pieces[0].ends_with("ü") && pieces[1] == "ü"
     }
 }

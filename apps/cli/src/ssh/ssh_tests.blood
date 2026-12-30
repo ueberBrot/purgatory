@@ -166,7 +166,7 @@ test "the guard reads the same however the bytes arrive" {
             guard.hear(list[0..cut])?
             assert guard.lets_out(order)? == (cut == list.len())
             guard.hear(list[cut..list.len()])?
-            for end in 0..=order.len() { assert guard.lets_out(order[0..end])? == (end >= order.len() - 4 || guard.wanted.is_some()) }
+            for end in 0..=order.len() { assert guard.lets_out(order[0..end])? == (end >= order.len() - 4 || cut == list.len()) }
         }
         for broken in ["zzzz", "0001", "0003", "-001"] {
             let guard = PushGuard.new(box, push_to("a.git"))
@@ -178,8 +178,8 @@ test "the guard reads the same however the bytes arrive" {
 
 test "the log gets no more than the beginning of a long call" {
     assert beginning_of("a b") == "a b"
-    let long = beginning_of(std.text.repeat("ü", 40_000))
-    assert long.len() < 1_010 && long.ends_with("ü …")
+    let prefix = std.text.repeat("a", 999)
+    assert beginning_of("${prefix}ü") == "$prefix …"
 }
 
 test "what comes back to git keeps its pieces" {

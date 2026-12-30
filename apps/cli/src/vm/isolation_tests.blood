@@ -41,7 +41,9 @@ test "no sandbox is made while the parts of machines are missing" {
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
+        for part in vm_parts.all_parts() { std.sys.Fs.make_dir_all(part.place(vm_folder(at)))? }
         assert files_for_machines(at).is_none()
+        std.sys.Fs.remove_tree(vm_folder(at))?
         std.sys.Fs.make_dir_all(vm_folder(at))?
         std.sys.write_text(first_disk(at), "")?
         assert files_for_machines(at).is_none()

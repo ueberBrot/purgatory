@@ -31,8 +31,8 @@ test "the screen never drops a letter without a sign" {
 }
 
 test "a message shows a name as it is, unless it could deceive" {
-    let names = [named(path) for path in ["Büro/日本.txt", "a b", "two\nlines", "say \"hi\"", "hid\u{200B}den"]]
-    assert names == ["Büro/日本.txt", "a b", "\"two\\012lines\"", "\"say \\\"hi\\\"\"", "\"hid\\342\\200\\213den\""]
+    let names = [named(path) for path in ["Büro/日本.txt", "a b", "two\nlines", "say \"hi\"", "hid\u{200B}den", "a\\b"]]
+    assert names == ["Büro/日本.txt", "a b", "\"two\\012lines\"", "\"say \\\"hi\\\"\"", "\"hid\\342\\200\\213den\"", "\"a\\\\b\""]
 }
 
 test "nothing hidden gets into a message through a name" {

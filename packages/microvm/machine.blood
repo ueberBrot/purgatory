@@ -1,7 +1,7 @@
 namespace microvm
 
 /// A virtual machine as it is asked for. It goes from one Purgatory to the next in a file.
-@derive(Eq, std.Json)
+@derive(std.Json)
 pub struct Machine {
     /// The files of libkrun and the kernel.
     pub library: str
@@ -20,7 +20,7 @@ pub struct Machine {
 }
 
 /// What `/` is in the machine.
-@derive(Eq, std.Json)
+@derive(std.Json)
 pub enum Root {
     /// A disk without partitions, with ext4.
     Disk(str)
@@ -29,7 +29,7 @@ pub enum Root {
 }
 
 /// A folder of the host that the machine sees at `at`. `owner` has all files in there.
-@derive(Eq, std.Json)
+@derive(std.Json)
 pub struct Folder {
     pub host: str
     pub at: str
@@ -37,11 +37,11 @@ pub struct Folder {
 }
 
 /// Programs in the machine reach this socket of the host by a port of their own localhost.
-@derive(Eq, std.Json)
+@derive(std.Json)
 pub struct Outward { pub port: u16, pub socket: str }
 
 /// A port of the machine on which the host may call a server. The sockets are those of `gateway.call_in`.
-@derive(Eq, std.Json)
+@derive(std.Json)
 pub struct Served { pub port: u16, pub lines: str, pub servers: str }
 
 /// Only the kernels know these numbers.

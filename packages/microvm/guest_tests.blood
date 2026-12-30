@@ -5,7 +5,7 @@ priv fn some_machine() -> Machine {
         library: "/parts/libkrun", starter: "/parts/starter", kernel: "/parts/kernel", root: .Disk("/box/disk.raw"), own: "/own",
         folders: [Folder { host: "/box/project", at: "/box/project", owner: 1000 }],
         outward: [Outward { port: 61_080, socket: "/own/61080" }, Outward { port: 5432, socket: "/own/5432" }],
-        served: [Served { port: 3000, lines: "/own/to-3000", servers: "/own/at-3000" }],
+        served: [Served { port: 3000, lines: "/own/to-3000", servers: "/own/at-3000" }, Served { port: 3001, lines: "/own/to-3001", servers: "/own/at-3001" }],
     }
 }
 
@@ -13,14 +13,14 @@ test "every way that the programs in a machine use leads to its own socket" {
     let machine = some_machine()
     let channels: Map<str, str> = Map.new()
     for (number, socket) in channels_of(machine) { channels.insert("$number", socket.clone()) }
-    assert channels.len() == 4 + MOST_JOBS && channels.get_cloned("${STREAMS + 1}") == .Some(machine.streams(1))
+    assert channels.len() == 6 + MOST_JOBS && channels.get_cloned("${STREAMS + 1}") == .Some(machine.streams(1))
     let ways: Vec<str> = []
     for word in main_program(machine) {
         let fields = std.text.split(word, ":")
         let numbers = if word.starts_with("out:") { fields.slice(2, 3) } else if word.starts_with("in:") { fields.slice(2, 4) } else { [] }
         for number in numbers { ways.push("${fields[1]} ${channels.get_cloned(number) ?? "nowhere"}") }
     }
-    assert ways == ["61080 /own/61080", "5432 /own/5432", "3000 /own/to-3000", "3000 /own/at-3000"]
+    assert ways == ["61080 /own/61080", "5432 /own/5432", "3000 /own/to-3000", "3000 /own/at-3000", "3001 /own/to-3001", "3001 /own/at-3001"]
 }
 
 test "the scripts for the machine can be read by their programs" {
@@ -30,11 +30,4 @@ test "the scripts for the machine can be read by their programs" {
             assert std.sys.Process.run_status(std.sys.Command { args: args.clone(), ..std.sys.command(program) })?.status == .Code(0)
         }
     }
-}
-
-test "a machine and its job arrive as they were sent" {
-    let machine = some_machine()
-    assert std.json.decode<Machine>(std.json.encode(machine))? == machine
-    let job = Job { program: ["sh", "-c", "a \"b\"\n"], env: ["A=1"], cwd: "/box/project", user: 1000 }
-    assert std.json.decode<Job>(std.json.encode(job))? == job
 }

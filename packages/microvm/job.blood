@@ -1,7 +1,7 @@
 namespace microvm
 
 /// One program in a machine.
-@derive(Eq, std.Json)
+@derive(std.Json)
 pub struct Job {
     pub program: Vec<str>
     /// The whole environment of the program.

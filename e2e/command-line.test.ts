@@ -452,7 +452,7 @@ test("a command ends with Purgatory, also when nobody reads its output", async (
 
     expect(child.exitCode).toBe(Number(status));
     // oxlint-disable-next-line no-await-in-loop
-    await expect.poll(() => sleeps(seconds)).toBeFalsy();
+    await expect.poll(() => pgrepStatus(seconds)).toBe(1);
   }
 });
 
@@ -638,8 +638,8 @@ test("an accept that is stopped can go on later", async ({
   expect(readdirSync(project)).toHaveLength(2001);
 });
 
-const sleeps = (seconds: string) =>
-  spawnSync("pgrep", ["-f", `sleep ${seconds}`]).status === 0;
+const pgrepStatus = (seconds: string) =>
+  spawnSync("pgrep", ["-f", `sleep ${seconds}`]).status;
 
 test("the settings come from a file, and a mistake in it is named", async ({
   world: { configure, purgatory },
