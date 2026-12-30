@@ -1,5 +1,7 @@
+import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 
 import type {
   JSONRPCMessage,
@@ -7,6 +9,7 @@ import type {
 } from "@modelcontextprotocol/client";
 import { expect, onTestFinished, vi } from "vite-plus/test";
 
+import { PURGATORY } from "../build-purgatory.ts";
 import { test } from "../world.ts";
 import type { World } from "../world.ts";
 import { callFor, connect, sandboxId, transport } from "./client.ts";
@@ -205,6 +208,76 @@ test("a message of up to 16 MiB arrives, and a longer one is refused without los
   await request(3, "tools/list", { padding: "x".repeat(15 * 1024 * 1024) });
 
   await expect(response(3)).resolves.toHaveProperty("result.tools");
+});
+
+const legacyRequest = (
+  id: number,
+  method: string,
+  params: JSONRPCRequest["params"] = {}
+) => ({ id, method, params, jsonrpc: "2.0" }) satisfies JSONRPCRequest;
+
+test("a client of 2025-03-26 gets one list of answers for a batch, without the call it took back", async ({
+  world: { env, project },
+}) => {
+  const server = spawn(PURGATORY, ["mcp"], {
+    env,
+    cwd: project,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+
+  onTestFinished(() => {
+    server.kill();
+  });
+
+  const lines: string[] = [];
+  createInterface({ input: server.stdout }).on("line", (line) => {
+    lines.push(line);
+  });
+
+  const ask = async (message: JSONRPCMessage | JSONRPCMessage[]) => {
+    const index = lines.length;
+    server.stdin.write(`${JSON.stringify(message)}\n`);
+    const line = await until(() => lines[index]);
+
+    const answer: unknown = JSON.parse(line ?? "");
+
+    return answer;
+  };
+
+  await expect(ask([legacyRequest(1, "ping")])).resolves.toMatchObject({
+    error: { code: -32_600 },
+  });
+  await expect(
+    ask(legacyRequest(2, "initialize", { protocolVersion: "2025-03-26" }))
+  ).resolves.toHaveProperty("result.protocolVersion", "2025-03-26");
+
+  const answers = await ask([
+    legacyRequest(3, "tools/call", {
+      arguments: { command: "echo from-a-batch" },
+      name: "run",
+    }),
+    legacyRequest(4, "tools/call", {
+      arguments: { command: "sleep 60" },
+      name: "run",
+    }),
+    legacyRequest(5, "ping"),
+    {
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 4 },
+    },
+  ]);
+
+  expect(answers).toHaveLength(2);
+  expect(answers).toStrictEqual(
+    expect.arrayContaining([
+      { id: 5, jsonrpc: "2.0", result: {} },
+      expect.objectContaining({ id: 3 }),
+    ])
+  );
+  expect(JSON.stringify(answers)).toContain("from-a-batch");
+
+  await expect(ask(legacyRequest(6, "ping"))).resolves.toMatchObject({ id: 6 });
 });
 
 test("push and poll share history, even for external decisions with logging off", async ({

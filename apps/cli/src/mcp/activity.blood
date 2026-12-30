@@ -167,7 +167,7 @@ priv fn refresh_monitor(mut monitor: Monitor, mut subs: Subscriptions, created: 
     monitor.roots = roots
 }
 
-priv fn read_updates(mut monitor: Monitor, mut subs: Subscriptions, output: std.sync.Mutex<bool>, read_only: bool)
+priv fn read_updates(mut monitor: Monitor, mut subs: Subscriptions, output: std.sync.Mutex<Output>, read_only: bool)
     needs { FolderReading, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
 {
     if monitor.pipe is .Some(fd) {
@@ -211,7 +211,7 @@ priv fn inspect_files(requests: std.sync.Channel<Inspection>, reports: std.sync.
 }
 
 priv fn check_files(
-    mut monitor: Monitor, mut subs: Subscriptions, output: std.sync.Mutex<bool>, read_only: bool, now: u64,
+    mut monitor: Monitor, mut subs: Subscriptions, output: std.sync.Mutex<Output>, read_only: bool, now: u64,
     requests: std.sync.Channel<Inspection>, reports: std.sync.Channel<Inspected>,
 ) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if now - monitor.checked < FOLLOW_EVERY_NS { return }
