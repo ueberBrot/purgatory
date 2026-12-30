@@ -22,7 +22,8 @@ jobs:
   # With changesets on main, a pull request proposes the next version. Merging it leaves none, and that starts a release.
   # Machines with macOS are rare, so only a release waits for them, and a run that somebody starts by hand.
   # If only docs or the website changed, the program is the same, and "Check" is enough. The install scripts in
-  # apps/site/public are not docs, because the end-to-end tests run them.
+  # apps/site/public are not docs, because the end-to-end tests run them. Neither is anything that belongs to the tools,
+  # such as the version of Blood, its skill, and AGENTS.md.
   plan:
     name: See what is next
     runs-on: ubuntu-24.04
@@ -37,7 +38,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      DOCS: ^([^/]+\.md|\.changeset/[^/]+\.md|packages/[^/]+/README\.md|apps/site/src/.+)$
+      DOCS: ^((README|CONTRIBUTING|CHANGELOG)\.md|\.changeset/[^/]+\.md|packages/[^/]+/README\.md|apps/site/src/.+)$
       BUILDS: |
         [
           { "system": "macos-arm64", "runner": "macos-15" },
