@@ -17,15 +17,17 @@ const update = Effect.gen(function* () {
   const { exitCode } = yield* sandbox.run("npm update && npm test");
 
   if (exitCode === 0) {
-    yield* sandbox.accept(yield* sandbox.changes);
+    const read = yield* sandbox.changes;
+
+    yield* sandbox.accept(read).pipe(
+      Effect.catchReason("PurgatoryError", "project_changed", () =>
+        sandbox.accept(read, { merge: true }),
+      ),
+    );
   }
 });
 
-await update.pipe(
-  Effect.provide(Sandbox.layer({ allow: ["npm"] })),
-  Effect.catchReason("PurgatoryError", "project_changed", ({ fix }) => Effect.logWarning(fix)),
-  Effect.runPromise,
-);
+await update.pipe(Effect.provide(Sandbox.layer({ allow: ["npm"] })), Effect.runPromise);
 ```
 
 At the end of its scope, the sandbox stops what still runs and is deleted, unless you set `keep: true`.

@@ -27,6 +27,9 @@ if [ -e "$1" ] && ! [ -f "$1" ]; then echo "It is no ordinary file."; exit; fi
 { mkdir -p -- "\${1%/*}" && cat > "$1"; } 2>&1
 exit 0`;
 
+const CHECK =
+  'iconv -f UTF-8 -t UTF-8 "$1" > /dev/null 2>&1 && echo text; exit 0';
+
 const PROBLEMS = new Map([
   ["big", "is larger than 4 MB."],
   ["folder", "is a folder, not a file."],
@@ -92,8 +95,11 @@ const textIn = Effect.fnUntraced(function* textIn(
 
   const text = answer.slice(end + 1);
 
-  // WARNING: What is no UTF-8 would not come back the same after an edit.
-  if (text.includes("\uFFFD") || text.includes("\0")) {
+  // WARNING: What is no UTF-8 would not come back the same after an edit. It becomes this character, which a file can also have.
+  const isDamaged =
+    text.includes("\uFFFD") && (yield* script(sandbox, CHECK, place)) === "";
+
+  if (isDamaged || text.includes("\0")) {
     return yield* Effect.fail(`${place} is not text in UTF-8.`);
   }
 
@@ -105,7 +111,10 @@ const writeIn = Effect.fnUntraced(function* writeIn(
   place: string,
   content: string
 ) {
-  const problem = yield* script(sandbox, WRITE, place, content);
+  // WARNING: An interruption would leave half of the file.
+  const problem = yield* Effect.uninterruptible(
+    script(sandbox, WRITE, place, content)
+  );
 
   if (problem !== "") {
     yield* Effect.fail(`${place} could not be written. ${problem.trim()}`);
@@ -144,7 +153,7 @@ const portionOf = (text: string, { fromLine: first = 1, lines }: Portion) => {
   }
 
   if (last < first) {
-    const head = (all[last] ?? "").slice(0, LONGEST_ANSWER);
+    const head = (all[last] ?? "").slice(0, LONGEST_ANSWER).toWellFormed();
 
     return `${head}\n[Line ${first} of ${all.length} goes on, but it is too long for one answer.]`;
   }

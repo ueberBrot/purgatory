@@ -15,6 +15,10 @@ import { Sandbox } from "./sandbox.ts";
 const LONGEST_OUTPUT = 40_000;
 const DEFAULT_SECONDS = 240;
 
+// WARNING: A machine takes up to 32 commands at once and refuses more.
+const MOST_COMMANDS = 20;
+const MOST_FILE_WORK = 8;
+
 const Problem = Schema.String;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
@@ -138,7 +142,7 @@ const run = Effect.fnUntraced(
     const shorten = (longest: number) => {
       if (output.length > longest) {
         leftOut += output.length - LONGEST_OUTPUT;
-        output = output.slice(-LONGEST_OUTPUT);
+        output = output.slice(-LONGEST_OUTPUT).toWellFormed();
       }
     };
 
@@ -190,8 +194,11 @@ const run = Effect.fnUntraced(
 export const SandboxToolkitLayer = SandboxToolkit.toLayer(
   Effect.gen(function* handlers() {
     const sandbox = yield* Sandbox;
+    const commands = yield* Semaphore.make(MOST_COMMANDS);
+    const files = yield* Semaphore.make(MOST_FILE_WORK);
     // WARNING: Models call several tools at once, and a second edit has to see the first one.
-    const alone = Semaphore.withPermit(yield* Semaphore.make(1));
+    const alone = Semaphore.withPermits(files, MOST_FILE_WORK);
+    const beside = Semaphore.withPermit(files);
 
     const ready = sandbox.isMachine
       ? sandbox.startMachine().pipe(Effect.mapError(({ message }) => message))
@@ -199,8 +206,11 @@ export const SandboxToolkitLayer = SandboxToolkit.toLayer(
 
     return SandboxToolkit.of({
       editFile: (wish) => alone(Effect.andThen(ready, edit(sandbox, wish))),
-      readFile: (wish) => Effect.andThen(ready, read(sandbox, wish)),
-      runCommand: (wish) => Effect.andThen(ready, run(sandbox, wish)),
+      readFile: (wish) => beside(Effect.andThen(ready, read(sandbox, wish))),
+      runCommand: (wish) =>
+        Semaphore.withPermit(commands)(
+          Effect.andThen(ready, run(sandbox, wish))
+        ),
       writeFile: (wish) => alone(Effect.andThen(ready, write(sandbox, wish))),
     });
   })

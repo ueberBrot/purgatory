@@ -42,15 +42,16 @@ export const textOf = (output: OutputText) =>
     return output;
   });
 
+// WARNING: A command that ended takes no input, and an endless stream would never notice.
 export const inputOf = (stdin: Writable) =>
-  Sink.forEachArray((parts: readonly (string | Uint8Array)[]) =>
-    Effect.callback<null>((resume) => {
+  Sink.forEachWhileArray((parts: readonly (string | Uint8Array)[]) =>
+    Effect.callback<boolean>((resume) => {
       for (const part of parts.slice(0, -1)) {
         stdin.write(part);
       }
 
-      stdin.write(parts.at(-1) ?? "", () => {
-        resume(Effect.succeed(null));
+      stdin.write(parts.at(-1) ?? "", (problem) => {
+        resume(Effect.succeed(!problem));
       });
     })
   ).pipe(

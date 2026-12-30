@@ -100,6 +100,14 @@ export const followEvents = <Kind extends EventKind = EventKind>(
   wish?: Omit<FollowOptions<Kind>, "signal">
 ) => streamOf((signal) => follow<Kind>(options, { ...wish, signal }));
 
+// WARNING: Someone else can use the sandbox at the end of the scope, and the program did nothing wrong then.
+const orWarn = (work: Effect.Effect<void, PurgatoryError>) =>
+  work.pipe(
+    Effect.catchTag("PurgatoryError", ({ message }) =>
+      Effect.logWarning(message)
+    )
+  );
+
 const machineOf = Effect.fnUntraced(function* machineOf(
   options: PurgatoryProject,
   base: Base
@@ -114,13 +122,10 @@ const machineOf = Effect.fnUntraced(function* machineOf(
   // WARNING: A machine that was on before belongs to someone else.
   const start = (more?: MachineAccess) =>
     attempt(async () => {
-      if (!isOurs) {
-        const all = await list(options);
-        const own = all.find(({ id }) => id === base.id);
-        isOurs ||= own?.machine === "off";
-      }
-
+      const all = isOurs ? [] : await list(options);
+      const own = all.find(({ id }) => id === base.id);
       await base.startMachine(more);
+      isOurs ||= own?.machine === "off";
     });
 
   yield* Effect.addFinalizer(() =>
@@ -130,7 +135,7 @@ const machineOf = Effect.fnUntraced(function* machineOf(
         "unknown_sandbox",
         () => Effect.void
       ),
-      Effect.orDie
+      orWarn
     )
   );
 
@@ -201,7 +206,10 @@ const serve = Effect.fnUntraced(function* serve(
 export class Sandbox extends Context.Service<Sandbox, Opened>()(
   "@ueberbrot/purgatory-effect/Sandbox"
 ) {
-  /** Copies the project into a new sandbox, which is discarded at the end of the scope, unless you accepted it or set `keep`. */
+  /**
+   * Copies the project into a new sandbox, which is discarded at the end of the scope, unless you accepted it or set `keep`. If
+   * someone else still uses it then, it stays, and the log of your program has a warning.
+   */
   static readonly make = Effect.fn("Sandbox.make")(function* make({
     keep = false,
     ...options
@@ -211,9 +219,11 @@ export class Sandbox extends Context.Service<Sandbox, Opened>()(
       (sandbox) =>
         keep
           ? Effect.void
-          : Effect.promise(async () => {
-              await sandbox.discard();
-            })
+          : orWarn(
+              attempt(async () => {
+                await sandbox.discard();
+              })
+            )
     );
 
     return yield* serve(options, base, options.vm === true);

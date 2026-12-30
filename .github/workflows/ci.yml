@@ -300,7 +300,7 @@ jobs:
       # npm shows a package only some minutes after it took it, and not in order. An install that finds the package but not
       # its program goes through without it, because the programs are optional. So the package waits for them, and the
       # release on GitHub waits for the package.
-      - name: Publish the programs, and then the packages that need them
+      - name: Publish the programs, and then the package that needs them
         working-directory: packed
         run: |
           is_there() {
@@ -333,12 +333,47 @@ jobs:
           publish purgatory
           wait_for purgatory
 
-          # npm takes a package from a workflow only if somebody published it by hand once.
-          if npm view @ueberbrot/purgatory-effect name >/dev/null 2>&1; then
-            publish purgatory-effect
-            wait_for purgatory-effect
+  # The release does not wait for it. npm takes a package from a workflow only if somebody published it by hand once.
+  npm-effect:
+    name: Publish the package for Effect to npm
+    needs: [plan, packages, npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    env:
+      NAME: "@ueberbrot/purgatory-effect"
+      SUMS: ${{ needs.packages.outputs.sums }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: packed
+      - name: Check that these are the packages that were packed
+        working-directory: packed
+        run: printf '%s\n' "$SUMS" | sha256sum --check --strict
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - working-directory: packed
+        run: |
+          if ! known=$(npm view "$NAME" versions --json --prefer-online 2>&1); then
+            if [[ $known == *E404* ]]; then
+              echo "::warning::$NAME is not on npm yet. Publish it by hand once, and let it trust this workflow."
+              exit 0
+            fi
+            echo "$known"
+            exit 1
+          fi
+
+          if jq -e --arg version "$VERSION" '[.] | flatten | index($version)' <<< "$known"; then
+            echo "$NAME@$VERSION is already on npm."
           else
-            echo "::warning::@ueberbrot/purgatory-effect is not on npm yet. Publish it by hand once, and let it trust this workflow."
+            npm publish "./ueberbrot-purgatory-effect-$VERSION.tgz" --access public
           fi
 
   release:

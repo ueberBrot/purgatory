@@ -281,7 +281,7 @@ To accept changes, call `server.call("diff", { sandbox: id })`, review the patch
 npm install @ueberbrot/purgatory-effect effect
 ```
 
-The sandbox is a service. At the end of its scope, Purgatory stops what still runs and deletes the sandbox:
+The sandbox is a service. At the end of its scope, Purgatory stops what still runs and deletes the sandbox. If somebody else uses the sandbox at that time, it stays, and your program logs a warning:
 
 ```ts
 import { Sandbox } from "@ueberbrot/purgatory-effect";
@@ -292,25 +292,30 @@ const update = Effect.gen(function* () {
   const { exitCode } = yield* sandbox.run("npm update && npm test");
 
   if (exitCode === 0) {
-    yield* sandbox.accept(yield* sandbox.changes);
+    const read = yield* sandbox.changes;
+
+    yield* sandbox.accept(read).pipe(
+      Effect.catchReason("PurgatoryError", "project_changed", () =>
+        sandbox.accept(read, { merge: true }),
+      ),
+    );
   }
 });
 
-await update.pipe(
-  Effect.provide(Sandbox.layer({ allow: ["npm"] })),
-  Effect.catchReason("PurgatoryError", "project_changed", ({ fix }) => Effect.logWarning(fix)),
-  Effect.runPromise,
-);
+await update.pipe(Effect.provide(Sandbox.layer({ allow: ["npm"] })), Effect.runPromise);
 ```
+
+If you change the project while the command runs, this example keeps both sides.
 
 `Sandbox.layer` takes the same [options](#options) as `createSandbox`. With `keep: true`, the sandbox stays, and you can review it later. To continue in a sandbox, use `Sandbox.layerOpen(id)`. If you need several sandboxes, use `Sandbox.make` and `Sandbox.open` without a layer.
 
 The service has the same members as [the object above](#sandboxes), with these differences:
 
+- `changes`, `discard`, and `stopMachine` are effects, not functions.
 - If you interrupt `run`, for example with `Effect.timeout`, the command ends before the next effect starts.
 - `spawn` needs a scope, and the command ends with that scope. Its output is a `Stream`, and its input is a `Sink`.
 - `events`, `followEvents`, and `setUpMachines` return a `Stream`.
-- Every failure is a `PurgatoryError`. The `_tag` of its `reason` is one of the [codes above](#scripts).
+- Every failure is a `PurgatoryError`. The `_tag` of its `reason` is a code, such as [those above](#scripts). TypeScript suggests all of them. If `purgatory` cannot start, it is `system_failed`.
 
 For a language model, the package has a toolkit with the tools `runCommand`, `readFile`, `writeFile`, and `editFile`:
 

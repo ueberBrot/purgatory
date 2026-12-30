@@ -1,9 +1,12 @@
+import { spawn as startProgram } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { Effect, Fiber, Layer, Stream } from "effect";
 import { LanguageModel } from "effect/ai";
-import { expect, expectTypeOf } from "vite-plus/test";
+import { expect, expectTypeOf, vi } from "vite-plus/test";
 
 import {
   SandboxToolkit,
@@ -158,6 +161,12 @@ test("an effect talks to a command, which ends with its scope", async ({
       cat.exitCode,
     ]);
 
+    const brief = yield* spawn("head -c 1 > /dev/null");
+    yield* Stream.run(
+      Stream.forever(Stream.make("x".repeat(1000))),
+      brief.stdin
+    );
+
     const sleeper = yield* spawn(["sleep", "60"]);
     yield* sleeper.kill();
     const killed = yield* sleeper.exitCode;
@@ -190,6 +199,102 @@ test("an effect talks to a command, which ends with its scope", async ({
     said: ["ü hello", "oops\n", 4],
     silent: "None",
   });
+});
+
+test("a write is whole, even if nobody waits for it any more", async ({
+  world: { project },
+}) => {
+  const content = "0123456789".repeat(300_000);
+
+  const program = Effect.gen(function* program() {
+    const { run } = yield* Sandbox;
+
+    const writing = yield* Effect.forkChild(
+      answersTo([{ name: "writeFile", params: { content, path: "big" } }])
+    );
+
+    yield* run("until [ -s big ]; do :; done");
+    yield* Fiber.interrupt(writing);
+
+    return yield* run("wc -c < big");
+  });
+
+  const { stdout } = await Effect.runPromise(
+    program.pipe(
+      Effect.provide(
+        SandboxToolkitLayer.pipe(
+          Layer.provideMerge(Sandbox.layer({ project, purgatory: PURGATORY }))
+        )
+      )
+    )
+  );
+
+  expect(Number(stdout)).toBe(content.length);
+});
+
+test("a sandbox that someone else uses stays, and the program goes on", async ({
+  world: { env, project, purgatory },
+}) => {
+  const options = { project, purgatory: PURGATORY };
+
+  const program = Effect.gen(function* program() {
+    const { id, path: copy } = yield* Sandbox.make(options);
+
+    const other = startProgram(
+      PURGATORY,
+      ["exec", id, "sh", "-c", "touch begun; sleep 60"],
+      { env, cwd: project, stdio: "ignore" }
+    );
+
+    yield* Effect.promise(async () => {
+      await vi.waitUntil(() => existsSync(path.join(copy, "begun")), 20_000);
+    });
+
+    return { id, other };
+  });
+
+  const { id, other } = await Effect.runPromise(Effect.scoped(program));
+
+  await expect(
+    Effect.runPromise(listSandboxes(options))
+  ).resolves.toMatchObject([{ id }]);
+
+  const ended = once(other, "exit");
+  other.kill();
+  await ended;
+
+  await expect(purgatory("discard", id)).resolves.toMatchObject({ status: 0 });
+});
+
+test("a refused accept can go on and keep both sides", async ({
+  world: { notes, project },
+}) => {
+  await writeFile(notes, "one\ntwo\nthree\nfour\nfive\n");
+
+  const program = Effect.gen(function* program() {
+    const { accept, changes, run } = yield* Sandbox;
+    yield* run("sed 's/one/1/' notes.txt > n && mv n notes.txt");
+    yield* Effect.promise(async () => {
+      await writeFile(notes, "one\ntwo\nthree\nfour\n5\n");
+    });
+    const read = yield* changes;
+
+    yield* accept(read).pipe(
+      Effect.catchReason("PurgatoryError", "project_changed", () =>
+        accept(read, { merge: true })
+      )
+    );
+  });
+
+  await Effect.runPromise(
+    program.pipe(
+      Effect.provide(Sandbox.layer({ project, purgatory: PURGATORY }))
+    )
+  );
+
+  await expect(readFile(notes, "utf-8")).resolves.toBe(
+    "1\ntwo\nthree\nfour\n5\n"
+  );
 });
 
 test("streams tell what happens until nobody listens", async ({
@@ -290,6 +395,8 @@ test("a model works on files and runs commands, only in the sandbox", async ({
   await mkdir(path.join(project, "src"));
   await writeFile(path.join(project, "src/app.ts"), "one\ntwo\ntwo\nthree");
   await writeFile(path.join(project, "data"), Buffer.from([0xff, 0xfe, 0]));
+  await writeFile(path.join(project, "odd"), "a \uFFFD b");
+  await writeFile(path.join(project, "long"), `x${"😀".repeat(30_000)}`);
   await symlink("/etc/hosts", path.join(project, "hosts"));
 
   const program = Effect.gen(function* program() {
@@ -309,7 +416,14 @@ test("a model works on files and runs commands, only in the sandbox", async ({
       { name: "readFile", params: { path: "src" } },
       { name: "readFile", params: { path: "data" } },
       { name: "readFile", params: { path: "none" } },
+      { name: "readFile", params: { path: "odd" } },
     ]);
+
+    const [long] = yield* answersTo([
+      { name: "readFile", params: { path: "long" } },
+    ]);
+
+    expect(long).toMatch(/^x(?:😀)+\uFFFD\n\[Line 1 of 1 /u);
 
     const changed = yield* answersTo([
       {
@@ -369,6 +483,7 @@ test("a model works on files and runs commands, only in the sandbox", async ({
     "src is a folder, not a file.",
     "data is not text in UTF-8.",
     "none does not exist in the sandbox.",
+    "a \uFFFD b",
   ]);
   expect(changed).toStrictEqual([
     "Edited src/app.ts in the sandbox.",
@@ -403,6 +518,7 @@ test.skipIf(!hasMachines)(
 
     const program = Effect.gen(function* program() {
       const { accept, changes, stopMachine } = yield* Sandbox;
+      const linux = { exitCode: 0, output: "Linux\n" };
       const wait = "echo up > $0; until [ -e $1 ]; do sleep 0.1; done; uname";
 
       const answers = yield* answersTo([
@@ -417,14 +533,23 @@ test.skipIf(!hasMachines)(
         { name: "readFile", params: { path: "notes.txt" } },
       ]);
 
+      const many = yield* answersTo(
+        Array.from({ length: 40 }, () => ({
+          name: "runCommand",
+          params: { command: "sleep 0.2; uname" },
+        }))
+      );
+
+      expect(many).toStrictEqual(many.map(() => linux));
+
       const early = yield* Effect.flip(accept(yield* changes));
       yield* stopMachine;
       yield* accept(yield* changes);
 
-      return { answers, early: early.reason._tag };
-    });
+      expect(answers).toStrictEqual([linux, linux, "original\n"]);
 
-    const linux = { exitCode: 0, output: "Linux\n" };
+      return early.reason._tag;
+    });
 
     await expect(
       Effect.runPromise(
@@ -436,10 +561,7 @@ test.skipIf(!hasMachines)(
           )
         )
       )
-    ).resolves.toStrictEqual({
-      answers: [linux, linux, "original\n"],
-      early: "still_running",
-    });
+    ).resolves.toBe("still_running");
     await expect(
       Effect.runPromise(listSandboxes(options))
     ).resolves.toStrictEqual([]);
