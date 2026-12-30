@@ -238,7 +238,7 @@ The loop runs until the sandbox is gone. To stop earlier, leave the loop or pass
 
 ### MCP client
 
-Install the optional MCP SDK to connect to the local server from TypeScript.
+Your app can also use the [tools and events](../coding-agents/#connect-an-agent-over-mcp) that agents get over MCP. For that, install the MCP SDK too:
 
 ```sh
 npm install @ueberbrot/purgatory @modelcontextprotocol/client@^2.6.0
@@ -265,13 +265,21 @@ for await (const { data } of exits) {
 }
 ```
 
-Subscribe before starting work to see the first event. You can choose `"poll"`, filter by `sandbox`, or resume with a `cursor`. Break out of the loop or call `cancel()` on the subscription to stop it. Closing the connection leaves the sandbox available for review.
+Subscribe before you start the work, or you miss the first events. A subscription also takes `delivery: "poll"`, a `sandbox` to filter by, and a `cursor` to continue from. To stop it, leave the loop or call `cancel()`.
 
-`server.state(id)`, `server.preview(id)` and `server.logs(id)` read the [sandbox resources](../coding-agents/#live-updates). Use `server.client` for SDK features such as `listen`. To watch copies made by another program, pass `readOnly: true`.
+`server.call` knows the arguments of each tool. A tool that fails does not throw, so look at `isError` first. With `vm: true`, the server also has the tools `setup_vm`, `start_vm`, and `stop_vm`.
 
-`server.call` takes the tool's typed arguments and returns an MCP result. Check `isError` before relying on it. With `vm: true`, the server also has the tools `setup_vm`, `start_vm`, and `stop_vm`.
+To accept changes, call the tool `diff`, read the patches, and then call `accept` on the same connection:
 
-To accept changes, call `server.call("diff", { sandbox: id })`, review the patches, then call `server.call("accept", { sandbox: id })` on that connection. A preview alone cannot authorize an accept.
+```ts
+const diff = await server.call("diff", { sandbox: id });
+// Read the patches in diff.content, and then:
+await server.call("accept", { sandbox: id });
+```
+
+`server.state(id)`, `server.preview(id)`, and `server.logs(id)` read the [resources of a sandbox](../coding-agents/#live-updates). A preview is not enough to accept. To watch the sandboxes of other programs, pass `readOnly: true`. For other features of the SDK, use `server.client`.
+
+The sandboxes stay when you close the connection.
 
 ### Effect
 
@@ -385,7 +393,7 @@ await sandbox.accept(read, { paths, merge: read.needsMerge.length > 0 });
 
 With `vm: true`, the agent and its commands run in a [virtual machine](#virtual-machines) that stays on until TanStack AI destroys the sandbox or your app ends. Give the machine its agent with `planMachines({ agents: ["claude"] })`. To accept changes earlier, call `sandbox.stopMachine()` before `sandbox.changes()`. The next run turns the machine on again.
 
-File events can arrive late or combine several edits. On macOS, Purgatory also checks file metadata while watching up to 2,048 entries and once more when the watcher stops. Larger trees use native notifications alone. Read the final diff before accepting changes.
+File events can arrive late, and one event can stand for several edits. In a project with more than 2,048 files and folders on macOS, some events can be missing. To see what really changed, use `sandbox.changes()`.
 
 ### Pi Durable
 

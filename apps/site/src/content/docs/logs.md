@@ -20,7 +20,7 @@ purgatory logs --follow       # everything that happens next, in any sandbox
           ▲ Blocked example.com. To allow it: --allow example.com
 ```
 
-With logging on, successful MCP writes and edits appear in `purgatory logs` and in the log pane of `purgatory ui`. A `file_changed` entry records the relative `path` and whether the agent `edited` an existing piece of text. It leaves out the file contents. For commands that change files, the log shows the command and the diff shows its changes. The dashboard shows a blocked host immediately.
+If an agent writes or edits a file over [MCP](../coding-agents/#connect-an-agent-over-mcp), the log names the file, but not its contents. If a command changes files, the log shows only the command. To see the changes, run `purgatory diff`.
 
 A log holds the full command line, but only the names of `--env` variables. By default, it leaves out command output, because output can hold secrets.
 

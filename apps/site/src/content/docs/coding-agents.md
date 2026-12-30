@@ -72,9 +72,15 @@ Ask the agent to work in a Purgatory sandbox. It gets these tools:
 | `accept` | Copies changes into your project, or brings one new commit into a branch |
 | `create`, `discard` | Make one more sandbox, or delete one |
 
-The agent can accept changes on its own after calling `diff` in the same connection. If you want to review them first, tell the agent not to accept. Then run `purgatory diff` and `purgatory accept` yourself. Purgatory checks that the changes still match when it copies them. The agent must wait for commands to finish and read the patches. A list, a resource preview, a truncated answer, or a diff from another connection cannot authorize an accept. For a long diff, the agent can ask for a few `paths` at a time. For a binary file or a single patch over 40,000 bytes, inspect the file in the copy and use the command line to accept it.
+### Who accepts the changes
 
-With `branch`, the agent can bring in one new commit. Each changed file needs a patch in the diff. The final diff can't show everything in earlier commits, such as a file added and then deleted. For a series, review each commit in the sandbox and [accept into a branch from the command line](../review/#keep-commits).
+The agent can accept changes on its own after it calls `diff`. If you want to review them first, tell the agent not to accept. Then run `purgatory diff` and `purgatory accept` yourself.
+
+The agent can accept only what it read in a `diff` of the same connection. If a file changes after that, or if a command still runs, Purgatory refuses.
+
+If a diff is too long for one answer, the agent can ask for a few `paths` at a time. It cannot accept a binary file, or a file with a patch over 40,000 bytes. Accept these from the command line.
+
+With `branch`, the agent can bring in one new commit. If there are several, review each commit, and [accept them from the command line](../review/#keep-commits).
 
 ### Options
 
@@ -88,35 +94,6 @@ They apply to each command of the agent, and the agent cannot change them. If th
 
 With `--read-only`, the agent gets only `read`, `diff`, and `logs`. For example, Codex can then review what Claude Code changed.
 
-### Live updates
-
-Clients can request progress on tool calls and subscribe to sandbox resources. They can also request diagnostic messages for tool calls with a log level. Each active sandbox has three URIs under `purgatory://sandbox/ID/`. Use the full 12-character ID.
-
-| Resource | What you can read |
-| --- | --- |
-| `state` | The sandbox ID, whether a command is running, and whether logging is on |
-| `diff` | A preview of the changes |
-| `logs` | The latest complete JSON log entries that fit in the last 40,000 bytes |
-
-A writable server sees copies made by agents in this project. A read-only server sees every copy of this project. When a sandbox is gone, its resources disappear. You can still use [the command line](../logs/) to read a saved log.
-
-Clients using MCP 2026-07-28 can use `subscriptions/listen`. Older clients can subscribe to an individual URI with `resources/subscribe`. A notification means the client should read the resource again. A client decides which notifications reach its model or appear on screen.
-
-Purgatory also advertises the optional [MCP Events extension](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx) on modern connections. A client can list the events with `events/list`, open a stream with `events/stream`, or use `events/poll`. Both delivery methods work over stdio with logging off. See the [TypeScript example](../programs/#mcp-client).
-
-| Event | Meaning |
-| --- | --- |
-| `sandbox.created` | A sandbox became visible |
-| `sandbox.changes_detected` | The copy changed. Read the diff to see what changed |
-| `sandbox.policy_denied` | Purgatory refused a network or SSH request |
-| `sandbox.process_exited` | A command ended with exit code `status` |
-| `sandbox.accepted` | Changes were accepted. `stays` says whether the sandbox remains |
-| `sandbox.discarded` | A sandbox was discarded |
-
-Each event identifies the `sandbox`. You can filter by that field. Commands, output and host names stay out of event payloads. File checks run on demand and can group several edits into one update. The stream sends a heartbeat after 30 seconds of silence by default. Cancel the request to stop it.
-
-Start without a cursor to follow new activity. Within one server process, a cursor can replay up to 256 recent events. Push and poll share event IDs. Refresh the inventory and read the resources again if the server reports `truncated`, or after reconnecting. Live updates are best effort. Use [saved logs](../logs/) for history.
-
 ### Any other agent
 
 Run `purgatory mcp config` to print the JSON for the MCP settings of your agent. If the agent does not start in your project folder, add `--project FOLDER`.
@@ -126,3 +103,36 @@ If your agent uses the command line instead of MCP, tell it to run `purgatory gu
 ### Long commands
 
 Purgatory stops an MCP command after 4 minutes, unless the agent asks for more time. Codex waits 5 minutes at most. To raise that, set `tool_timeout_sec` under `[mcp_servers.purgatory]` in `~/.codex/config.toml`.
+
+### Live updates
+
+You need this part only if you write an MCP client. In TypeScript, the [client of the package](../programs/#mcp-client) does most of it for you.
+
+A client can ask for progress and log messages when it calls a tool. It can also subscribe to three resources of each sandbox. Their URIs start with `purgatory://sandbox/ID/`, with all 12 characters of the ID:
+
+| Resource | What you can read |
+| --- | --- |
+| `state` | The sandbox ID, whether a command is running, and whether logging is on |
+| `diff` | A preview of the changes. To accept changes, the client must call the tool `diff` |
+| `logs` | The newest log entries as JSON, up to 40,000 bytes |
+
+With MCP 2026-07-28, subscribe with `subscriptions/listen`. With older versions, use `resources/subscribe` for each URI. After a notification, read the resource again. When a sandbox is gone, so are its resources, but `purgatory logs` still shows its log.
+
+A server sees the sandboxes that agents made in this project. With `--read-only`, it sees all sandboxes of the project.
+
+With MCP 2026-07-28, the server also has the [MCP Events extension](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx). List the events with `events/list`. Then open a stream with `events/stream`, or ask for new events with `events/poll`:
+
+| Event | Meaning |
+| --- | --- |
+| `sandbox.created` | There is a new sandbox |
+| `sandbox.changes_detected` | Files in the copy changed. One event can stand for several edits |
+| `sandbox.policy_denied` | Purgatory refused a network or SSH request |
+| `sandbox.process_exited` | A command ended with the exit code `status` |
+| `sandbox.accepted` | Somebody accepted changes. `stays` tells whether the sandbox is still there |
+| `sandbox.discarded` | Somebody discarded the sandbox |
+
+Each event names its `sandbox`, and you can filter by it. Events never contain commands, output, or host names.
+
+To get only new events, start without a cursor. To continue after a break, pass the last cursor. The server remembers the last 256 events until it ends. If you missed some, it answers with `truncated`. Then read the resources again. If you need every event, use the [logs](../logs/).
+
+A quiet stream sends a heartbeat every 30 seconds. To end the stream, cancel the request.
