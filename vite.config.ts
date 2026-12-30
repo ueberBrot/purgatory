@@ -52,12 +52,16 @@ export default defineConfig({
         "error",
         {
           allow: ["WARNING", "SAFETY"],
-          publicApi: ["/packages/purgatory/src/"],
+          publicApi: [
+            "/packages/purgatory/src/",
+            "/packages/purgatory-effect/src/",
+          ],
         },
       ],
       "sonarjs/no-os-command-from-path": "off",
     },
   },
+  resolve: { tsconfigPaths: true },
   run: {
     cache: false,
     tasks: {

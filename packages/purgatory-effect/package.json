@@ -1,0 +1,42 @@
+{
+  "name": "@ueberbrot/purgatory-effect",
+  "version": "0.0.3",
+  "private": true,
+  "description": "Purgatory for Effect: sandboxes as scoped services, typed errors, and tools for language models.",
+  "homepage": "https://github.com/ueberBrot/purgatory#readme",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ueberBrot/purgatory.git",
+    "directory": "packages/purgatory-effect"
+  },
+  "files": [
+    "LICENSE",
+    "NOTICE",
+    "licenses",
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./ai": {
+      "types": "./dist/ai.d.ts",
+      "default": "./dist/ai.js"
+    }
+  },
+  "scripts": {
+    "build": "vp pack"
+  },
+  "dependencies": {
+    "@ueberbrot/purgatory": "0.0.3"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

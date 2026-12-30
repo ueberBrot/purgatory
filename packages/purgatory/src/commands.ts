@@ -269,9 +269,19 @@ export const finish = async (
 ) => {
   child.stdin.end(input);
   const ended = Promise.race([once(child, "close"), closeOutput(child)]);
-  const output = await outputOf(child, ended);
 
-  return { ...output, exitCode: statusOf(child) };
+  try {
+    const output = await outputOf(child, ended);
+
+    return { ...output, exitCode: statusOf(child) };
+  } catch (error) {
+    // WARNING: Whoever goes on before the end finds the sandbox busy. A program that did not start has no process to wait for.
+    if (child.pid !== undefined) {
+      await untilEnded(child);
+    }
+
+    throw error;
+  }
 };
 
 // WARNING: Node.js throws away what nobody has read when the process ends.

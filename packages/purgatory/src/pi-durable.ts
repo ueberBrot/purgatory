@@ -16,7 +16,7 @@ import type {
   OtherKey,
   SandboxOptions,
 } from "./commands.ts";
-import { powerOf, seenFromInside } from "./folders.ts";
+import { findPlace, seenFromInside } from "./folders.ts";
 import { createSandbox, openSandbox } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
 
@@ -64,8 +64,8 @@ const users = new Map<string, number>();
 // WARNING: A machine that was on before the first environment belongs to someone else, so no environment turns it off.
 const useMachine = async (sandbox: Sandbox, options: PurgatoryProject) => {
   const { id } = sandbox;
-  const power = await powerOf(options, id);
-  let isUsing = users.has(id) || power !== "on";
+  const place = await findPlace(options, id);
+  let isUsing = users.has(id) || place?.machine !== "on";
 
   if (isUsing) {
     users.set(id, (users.get(id) ?? 0) + 1);

@@ -89,7 +89,7 @@ export interface Sandbox extends AsyncDisposable, SandboxPlace {
 }
 
 const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
-  const { id } = place;
+  const { id, path, project } = place;
   const commands = commandsIn(options, id);
 
   let isOn = false;
@@ -110,12 +110,15 @@ const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
   };
 
   const sandbox: Sandbox = {
-    ...place,
+    discard,
+    id,
+    path,
+    project,
+    stopMachine,
     accept: async ({ digest }, how = {}) => {
       await acceptChanges(options, id, digest, how);
     },
     changes: async () => await readChanges(options, id),
-    discard,
     events: (wish) => follow(options, id, wish),
     run: async (command, { input, ...only } = {}) => {
       const ran = await finish(commands.start(command, only), input);
@@ -148,7 +151,6 @@ const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
       await turnOn(options, id, more);
       isOn = true;
     },
-    stopMachine,
     [Symbol.asyncDispose]: discard,
   };
 

@@ -29,13 +29,7 @@ import type {
   Commands,
   SandboxOptions,
 } from "./commands.ts";
-import {
-  discardPlace,
-  findPlace,
-  isOutside,
-  makePlace,
-  powerOf,
-} from "./folders.ts";
+import { discardPlace, findPlace, isOutside, makePlace } from "./folders.ts";
 import type { SandboxPlace } from "./folders.ts";
 import { turnOff, turnOn } from "./power.ts";
 import { startRelay } from "./tanstack-ai/relay.ts";
@@ -433,7 +427,9 @@ export const purgatorySandbox = (options: SandboxOptions) => {
   const destroy = async (id: string) => {
     await forget(id);
 
-    if ((await powerOf(options, id)) !== undefined) {
+    const place = await findPlace(options, id);
+
+    if (place?.machine !== undefined) {
       await turnOff(options, id);
     }
 

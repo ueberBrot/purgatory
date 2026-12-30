@@ -74,8 +74,11 @@ const pack = (name: string, archive?: string) => {
 
 try {
   mkdirSync(to, { recursive: true });
-  run("vp", ["pack"], path.join(packages, "purgatory"));
-  pack("purgatory");
+
+  for (const name of ["purgatory", "purgatory-effect"]) {
+    run("vp", ["pack"], path.join(packages, name));
+    pack(name);
+  }
 
   for (const [archive, name] of Object.entries(SYSTEMS)) {
     const at = path.resolve(archives, archive);

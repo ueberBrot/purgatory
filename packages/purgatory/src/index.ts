@@ -34,7 +34,7 @@ export type {
 
 export { listSandboxes } from "./folders.ts";
 
-export type { SandboxPlace } from "./folders.ts";
+export type { ListedSandbox, SandboxPlace } from "./folders.ts";
 
 export { planMachines, setUpMachines } from "./machines.ts";
 

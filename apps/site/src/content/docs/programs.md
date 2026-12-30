@@ -1,6 +1,6 @@
 ---
 title: Scripts and TypeScript
-description: Use Purgatory from shell scripts, from TypeScript, and with TanStack AI or Pi Durable.
+description: Use Purgatory from shell scripts, from TypeScript, and with Effect, TanStack AI, or Pi Durable.
 ---
 
 ## Scripts
@@ -89,7 +89,7 @@ If anything changed since then, Purgatory accepts nothing and exits with 125.
 npm install @ueberbrot/purgatory    # or: bun add @ueberbrot/purgatory
 ```
 
-The package brings the `purgatory` program for your system. It works with Bun and with Node.js 22 or later. You can use it on its own, with TanStack AI, or with Pi Durable.
+The package brings the `purgatory` program for your system. It works with Bun and with Node.js 22 or later. You can use it on its own, with [Effect](#effect), with [TanStack AI](#tanstack-ai), or with [Pi Durable](#pi-durable).
 
 ```ts
 import { createSandbox } from "@ueberbrot/purgatory";
@@ -234,7 +234,7 @@ for await (const { host, reason } of sandbox.events({ only: ["blocked"] })) {
 
 The `reason` is a fixed word, such as `not_allowed` or `not_public`. When a command ends, the `ended` event has the list `refused`. It holds every host that the command did not get to, with the reason. That includes allowed hosts that did not answer.
 
-The loop runs until the sandbox is gone. To stop earlier, leave the loop or pass a `signal`. `followEvents` streams the events of all sandboxes, and `listSandboxes` returns all of them.
+The loop runs until the sandbox is gone. To stop earlier, leave the loop or pass a `signal`. `followEvents` streams the events of all sandboxes, and `listSandboxes` returns all of them. For a sandbox with a virtual machine, `machine` is `on` or `off`.
 
 ### MCP client
 
@@ -272,6 +272,79 @@ Subscribe before starting work to see the first event. You can choose `"poll"`, 
 `server.call` takes the tool's typed arguments and returns an MCP result. Check `isError` before relying on it. With `vm: true`, the server also has the tools `setup_vm`, `start_vm`, and `stop_vm`.
 
 To accept changes, call `server.call("diff", { sandbox: id })`, review the patches, then call `server.call("accept", { sandbox: id })` on that connection. A preview alone cannot authorize an accept.
+
+### Effect
+
+[Effect](https://effect.website) 4.2 or later has its own package:
+
+```sh
+npm install @ueberbrot/purgatory-effect effect
+```
+
+The sandbox is a service. At the end of its scope, Purgatory stops what still runs and deletes the sandbox. If somebody else uses the sandbox at that time, it stays, and your program logs a warning:
+
+```ts
+import { Sandbox } from "@ueberbrot/purgatory-effect";
+import { Effect } from "effect";
+
+const update = Effect.gen(function* () {
+  const sandbox = yield* Sandbox;
+  const { exitCode } = yield* sandbox.run("npm update && npm test");
+
+  if (exitCode === 0) {
+    const read = yield* sandbox.changes;
+
+    yield* sandbox.accept(read).pipe(
+      Effect.catchReason("PurgatoryError", "project_changed", () =>
+        sandbox.accept(read, { merge: true }),
+      ),
+    );
+  }
+});
+
+await update.pipe(Effect.provide(Sandbox.layer({ allow: ["npm"] })), Effect.runPromise);
+```
+
+If you change the project while the command runs, this example keeps both sides.
+
+`Sandbox.layer` takes the same [options](#options) as `createSandbox`. With `keep: true`, the sandbox stays, and you can review it later. To continue in a sandbox, use `Sandbox.layerOpen(id)`. If you need several sandboxes, use `Sandbox.make` and `Sandbox.open` without a layer.
+
+The service has the same members as [the object above](#sandboxes), with these differences:
+
+- `changes`, `discard`, and `stopMachine` are effects, not functions.
+- If you interrupt `run`, for example with `Effect.timeout`, the command ends before the next effect starts.
+- `spawn` needs a scope, and the command ends with that scope. Its output is a `Stream`, and its input is a `Sink`.
+- `events`, `followEvents`, and `setUpMachines` return a `Stream`.
+- Every failure is a `PurgatoryError`. The `_tag` of its `reason` is a code, such as [those above](#scripts). TypeScript suggests all of them. If `purgatory` cannot start, it is `system_failed`.
+
+For a language model, the package has a toolkit with the tools `runCommand`, `readFile`, `writeFile`, and `editFile`:
+
+```ts
+import { Sandbox } from "@ueberbrot/purgatory-effect";
+import { SandboxToolkit, SandboxToolkitLayer } from "@ueberbrot/purgatory-effect/ai";
+import { Effect, Layer } from "effect";
+import { Chat } from "effect/ai";
+
+const fix = Effect.gen(function* () {
+  const sandbox = yield* Sandbox;
+  const chat = yield* Chat.empty;
+  let answer = yield* chat.generateText({ prompt: "Fix the tests.", toolkit: SandboxToolkit });
+
+  while (answer.toolCalls.length > 0) {
+    answer = yield* chat.generateText({ prompt: [], toolkit: SandboxToolkit });
+  }
+
+  return yield* sandbox.changes;
+});
+
+const Tools = SandboxToolkitLayer.pipe(
+  Layer.provideMerge(Sandbox.layer({ allow: ["npm"], keep: true })),
+);
+```
+
+Provide `Tools` and the model of your choice to `fix`. The model cannot accept changes by itself. Read them in your program or with `purgatory diff`, and then accept them.
+
+With `vm: true`, the first tool turns on the [virtual machine](#virtual-machines). Before you accept changes in the same scope, use `sandbox.stopMachine`, and read `sandbox.changes` again.
 
 ### TanStack AI
 

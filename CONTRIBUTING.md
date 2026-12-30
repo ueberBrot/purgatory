@@ -3,7 +3,7 @@
 ## Layout
 
 - `apps/cli/`: Purgatory and its unit tests
-- `packages/`: Blood packages that Purgatory consists of, the TypeScript package, and per-platform binary packages
+- `packages/`: Blood packages that Purgatory consists of, the TypeScript packages, and per-platform binary packages
 - `scripts/`: packaging and version scripts
 - `e2e/`: end-to-end tests with real agents and [aimock](https://github.com/CopilotKit/aimock)
 - `bench/`: Docker comparison benchmark
