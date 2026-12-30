@@ -12,7 +12,7 @@
 
 ## Build and test
 
-Install [Blood](https://github.com/anomalyco/blood) 0.0.27, [Vite+](https://viteplus.dev), and [Bun](https://bun.sh). On Linux, also install `bubblewrap`, `clang`, `lld`, and `netcat-openbsd`.
+Install [Blood](https://github.com/anomalyco/blood) 0.0.28, [Vite+](https://viteplus.dev), and [Bun](https://bun.sh). On Linux, also install `bubblewrap`, `clang`, `lld`, and `netcat-openbsd`.
 
 The tasks are in `vite.config.ts`. Run them in the root of the repository:
 
