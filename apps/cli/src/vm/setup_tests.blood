@@ -1,0 +1,24 @@
+namespace purgatory
+
+test "the plan names every part, its source, and the sum" {
+    // There are none for some systems.
+    let downloads = [part.clone() for part in vm_parts.all_parts() if part.kind is .Kernel | .System]
+    let plan = vm_parts.Plan { library: .Homebrew { command: ["/opt/homebrew/bin/brew", "install", "libkrun"] }, downloads: downloads.clone(), makes_disk: true }
+    let (text, about) = (plan_text(plan), described_plan(plan))
+    assert text.contains("Homebrew installs it: brew install libkrun")
+    assert text.contains("from $PACKAGES_HOST") && text.contains("about ${vm_parts.size_text(plan.bytes())} to download")
+    for part in downloads { assert text.contains("${part.name} ${part.version}, the ") && text.contains("from ${host_in(part.url)}, license: ${part.license}") }
+    assert !about.is_ready && about.homebrew == .Some("brew install libkrun") && about.digest == plan.digest() && about.downloads.len() == downloads.len() + 1
+    let ready = vm_parts.Plan { library: .There { folder: "/x" }, downloads: [], makes_disk: false }
+    assert plan_text(ready).contains("are ready") && described_plan(ready).downloads.is_empty()
+}
+
+test "apt says how far the disk is" {
+    let cases: Vec<(str, u64)> = [
+        ("dlstatus:3:50.0:Retrieving file 3 of 9", 20), ("pmstatus:git:0.0:Installing git", 40), ("pmstatus:libc6:arm64:50.5:Unpacking libc6", 70),
+        ("pmstatus:git:100.0000:Installed git", 100), ("pmerror:git:50.0:It failed", 999), ("E: Unable to fetch some archives", 999), ("", 999), ("pmstatus:git:x.y:z", 999),
+    ]
+    for (line, expected) in cases {
+        assert (install_percent(line) ?? 999) == expected
+    }
+}

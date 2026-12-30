@@ -12,16 +12,16 @@ import {
 } from "@tanstack/ai-sandbox";
 import { expect, vi } from "vite-plus/test";
 
-import { execCall } from "../packages/purgatory/src/commands.ts";
-import { openSandbox } from "../packages/purgatory/src/index.ts";
-import { takeApart } from "../packages/purgatory/src/take-apart.ts";
+import { execCall } from "../../packages/purgatory/src/commands.ts";
+import { openSandbox } from "../../packages/purgatory/src/index.ts";
+import { takeApart } from "../../packages/purgatory/src/take-apart.ts";
 import {
   purgatorySandbox,
   withPurgatoryBridge,
-} from "../packages/purgatory/src/tanstack-ai.ts";
-import { PURGATORY } from "./build-purgatory.ts";
-import { claudeEnv, isInstalled, PROMPT } from "./model.ts";
-import { test } from "./world.ts";
+} from "../../packages/purgatory/src/tanstack-ai.ts";
+import { PURGATORY } from "../build-purgatory.ts";
+import { claudeEnv, isInstalled, PROMPT } from "../model.ts";
+import { test } from "../world.ts";
 
 const IS_LINUX = platform === "linux";
 

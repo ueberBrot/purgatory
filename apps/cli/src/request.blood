@@ -19,6 +19,8 @@ priv enum Request {
     KeySet { name: str }
     KeyList
     KeyRemove { name: str }
+    /// Gets the parts for virtual machines.
+    VmSetup(SetupWish)
     /// The log of one sandbox, or without an id of all.
     Logs { id: Option<str>, format: LogFormat, follow: bool }
     /// About the changes at these paths, or without one about all of them.
@@ -55,6 +57,8 @@ priv struct ServerOptions {
     log: Vec<str> = []
     /// Without it, the folder in which the client starts the server.
     project: Option<str> = .None
+    /// What keeps the commands in each sandbox that it makes.
+    isolation: Isolation = .Native
     /// Whether the client only gets to see what changed and what ran.
     read_only: bool = false
     /// What its commands get, when it isn't the environment of the server itself.
@@ -67,7 +71,7 @@ priv struct Misuse { trouble: plain_text.Trouble }
 
 priv fn misuse(problem: str, fix: str) -> Misuse { Misuse { trouble: plain_text.trouble_of(problem, fix) } }
 
-const COMMANDS: [str; 17] = ["run", "diff", "accept", "discard", "ui", "logs", "list", "create", "exec", "mcp", "key", "config", "guide", "upgrade", "uninstall", "help", "version"]
+const COMMANDS: [str; 18] = ["run", "diff", "accept", "discard", "ui", "logs", "list", "create", "exec", "mcp", "key", "vm", "config", "guide", "upgrade", "uninstall", "help", "version"]
 const LAUNCH_OPTIONS: [str; 7] = ["--allow", "--auth", "--cwd", "--env", "--key", "--listen", "--macos-certificates"]
 const LOG_OPTIONS: [str; 4] = ["--log", "--no-log", "--log-output", "--no-log-output"]
 
@@ -101,6 +105,7 @@ priv fn parse_request(args: Vec<str>) -> Request fails { Misuse } {
         "logs" => parse_logs(rest)?,
         "config" => parse_config_request(rest)?,
         "key" => parse_key_request(rest)?,
+        "vm" => parse_vm_request(rest)?,
         "list" => .List { json: parse_flag(command, "--json", rest)? },
         "diff" => {
             let (id, paths, given) = parse_changes(rest, ["--list", "--json", "--digest"])?
@@ -252,6 +257,23 @@ priv fn parse_key_request(args: Vec<str>) -> Request fails { Misuse } {
     if doing == "set" { .KeySet(name) } else { .KeyRemove(name) }
 }
 
+/// `setup [--plan] [--json] [--yes] [--digest DIGEST] [--without-homebrew]`
+priv fn parse_vm_request(args: Vec<str>) -> Request fails { Misuse } {
+    if args.get_cloned(0) != .Some("setup") { fail misuse("'purgatory vm' takes setup.", "To see what virtual machines need: purgatory vm setup --plan") }
+    let rest = args.slice(1, args.len())
+    let wish = SetupWish { digest: take_value(mut rest, "--digest", "--digest needs the digest of the plan.", "purgatory vm setup --yes --digest DIGEST")? }
+    for option in rest {
+        match option {
+            "--plan" => wish.only_plan = true,
+            "--json" => wish.json = true,
+            "--yes" => wish.agreed = true,
+            "--without-homebrew" => wish.without_homebrew = true,
+            _ => fail unknown_option(option, ["--plan", "--json", "--yes", "--digest", "--without-homebrew"]),
+        }
+    }
+    .VmSetup(wish)
+}
+
 /// `[--json] [LOG OPTION...]`
 priv fn parse_create(args: Vec<str>) -> Request fails { Misuse } {
     let json = false
@@ -345,6 +367,11 @@ priv fn parse_server_options(args: Vec<str>) -> ServerOptions fails { Misuse } {
             at += 1
             continue
         }
+        if args[at] == "--vm" {
+            server.isolation = .Vm
+            at += 1
+            continue
+        }
         if option == "--cwd" { fail misuse("'purgatory mcp' takes no --cwd, because the agent chooses the folder for each command.", "For another project, use --project FOLDER.") }
         if !args[at].starts_with("-") || args[at] == "--" { fail misuse("'purgatory mcp' can't take '${args[at]}'.", "It takes add, remove, config, or options such as --allow npm.") }
         if parse_log_option(mut log, args[at]) {
@@ -356,7 +383,7 @@ priv fn parse_server_options(args: Vec<str>) -> ServerOptions fails { Misuse } {
         server.launch.append_move(args.slice(at, next))
         at = next
     }
-    if server.read_only && !(server.launch.is_empty() && server.log.is_empty()) {
+    if server.read_only && !(server.launch.is_empty() && server.log.is_empty() && server.isolation is .Native) {
         fail misuse("With --read-only, the agent runs nothing, so only --project goes with it.", "Leave out --read-only or the other options.")
     }
     server

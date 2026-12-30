@@ -157,7 +157,17 @@ test "only a new run can accept by itself" {
 test "only a new sandbox can have a machine" {
     assert parse_request(["run", "--vm", "ls", "--vm"])? == .Run { launch: Launch { command: ["ls", "--vm"] }, accept: false, log: LogWish {}, isolation: .Vm }
     assert parse_request(["create", "--vm", "--json"])? == .Create { json: true, log: LogWish {}, isolation: .Vm }
-    assert complaint(["exec", "ab12", "--vm", "ls"]).contains("only for a new sandbox") && complaint(["mcp", "--vm"]) != ""
+    assert complaint(["exec", "ab12", "--vm", "ls"]).contains("only for a new sandbox")
+    assert parse_request(["mcp", "--vm"])? == .Mcp(ServerOptions { isolation: .Vm })
+    assert complaint(["mcp", "--vm", "--read-only"]) != ""
+}
+
+test "virtual machines are set up only as somebody wants it" {
+    assert parse_request(["vm", "setup"])? == .VmSetup(SetupWish {})
+    assert parse_request(["vm", "setup", "--plan", "--json"])? == .VmSetup(SetupWish { only_plan: true, json: true })
+    assert parse_request(["vm", "setup", "--yes", "--digest", "ab", "--without-homebrew"])? == .VmSetup(SetupWish { agreed: true, digest: .Some("ab"), without_homebrew: true })
+    assert parse_request(["vm", "setup", "--digest=ab"])? == .VmSetup(SetupWish { digest: .Some("ab") })
+    for line in ["vm", "vm remove", "vm setup now", "vm setup --allow npm", "vm setup --digest"] { assert complaint(line.split(" ")) != "" }
 }
 
 test "lending a login allows its hosts" {

@@ -4,7 +4,11 @@ namespace purgatory
 const INSTRUCTIONS: str = "Runs commands in a sandboxed copy of the project, so they can't harm the user's files. Call run: the first call makes the copy, later calls go on in it. read, write and edit work on one file there. Call diff before accept. Only changes reviewed in this connection can enter the project. If the user wants to review them first, leave that to them: they run `purgatory accept ID` or `purgatory ui`. A blocked host needs the user too: they allow it with `purgatory mcp add AGENT --allow HOST` and start you again. Then pass the id of your sandbox to go on in it. More: `purgatory guide`."
 const READING_INSTRUCTIONS: str = "Shows what commands changed in sandboxed copies of this project, for example to review the work of another agent. diff answers the changes, read a file as it is now, and logs what ran. You can only read here. Whether the changes come into the project is up to others."
 
-priv fn instructions_for(server: ServerOptions) -> str { if server.read_only { READING_INSTRUCTIONS } else { INSTRUCTIONS } }
+const VM_INSTRUCTIONS: str = "Every sandbox here is a Linux virtual machine of its own, with git, Node.js, Python and a compiler, and `sudo apt-get install` works in it when the user allowed the host deb.debian.org. If a call says vm_not_ready, call setup_vm."
+
+priv fn instructions_for(server: ServerOptions) -> str {
+    if server.read_only { READING_INSTRUCTIONS } else if server.isolation is .Vm { "$INSTRUCTIONS $VM_INSTRUCTIONS" } else { INSTRUCTIONS }
+}
 
 /// A tool as the client gets to know it.
 @derive(std.Json)
@@ -64,6 +68,13 @@ priv fn tools_for(server: ServerOptions) -> Catalog {
             input_schema: arguments_schema<DiscardArguments>(), annotations: Hints { destructive_hint: .Some(true) },
         },
     ] }
+    if server.isolation is .Vm && !server.read_only {
+        tools.push(KnownTool {
+            name: "setup_vm", title: "Set up virtual machines",
+            description: "Gets what the virtual machines need, once for this computer. Without arguments, it only answers what it would download, from where and how large, and changes nothing. Show that to the user and ask. Only when they agree, call it again with the digest from that answer. It can take some minutes. If it stops before the end, call it again, and it goes on.",
+            input_schema: arguments_schema<SetupArguments>(), annotations: Hints { open_world_hint: true, ..changing },
+        })
+    }
     tools.append_move([
         KnownTool {
             name: "read", title: "Read a file",
@@ -95,6 +106,8 @@ priv fn tool_names(catalog: Catalog) -> Vec<str> { [tool.name.clone() for tool i
 
 /// Codex waits no longer than 5 minutes for a tool, and then the model wouldn't see any output.
 const DEFAULT_SECONDS: u64 = 240
+/// Slow connections need that long for the parts of virtual machines.
+const SETUP_SECONDS: u64 = 3_600
 
 @derive(std.Json)
 priv struct ToolCall {
@@ -198,6 +211,15 @@ priv struct DiscardArguments {
     sandbox: Option<str>
 }
 
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct SetupArguments {
+    /// The digest of the plan that the user agreed to. Leave it out to read the plan first.
+    agreed_digest: Option<str>
+    /// Download libkrun without Homebrew, if that failed or the user doesn't want it. Give it for the plan, too.
+    without_homebrew: bool = false
+}
+
 /// What the client's model wants.
 @derive(Eq)
 pub enum Tool {
@@ -210,6 +232,8 @@ pub enum Tool {
     /// Everything, when there are no paths.
     Accept { paths: Vec<str>, merge: bool, branch: Option<str> }
     Discard
+    /// Only shows the plan, unless the user agreed to one.
+    SetUp { agreed: Option<str>, without_homebrew: bool }
 }
 
 /// Only fixed text goes to the progress display, never arguments or command output.
@@ -221,6 +245,7 @@ priv fn tool_action(tool: Tool) -> str {
         .Logs => "Reading logs",
         .Accept => "Accepting changes",
         .Discard => "Discarding sandbox",
+        .SetUp => "Setting up virtual machines",
         .File { work: .Read, .. } => "Reading file",
         .File { work: .Write, .. } => "Writing file",
         .File { work: .Edit, .. } => "Editing file",
@@ -241,6 +266,10 @@ priv fn wish_of(call: ToolCall, tools: Catalog) -> ToolWish fails { jsonrpc.RpcE
     let given = call.checked(schema)?
     match call.name {
         "create" => ToolWish { tool: .Create, sandbox: .None }
+        "setup_vm" => {
+            let setup: SetupArguments = call.decoded(given)?
+            ToolWish { tool: .SetUp { agreed: setup.agreed_digest, without_homebrew: setup.without_homebrew }, sandbox: .None }
+        }
         "run" => {
             let run: RunArguments = call.decoded(given)?
             ToolWish { tool: .Run { command: run.command, cwd: run.cwd, seconds: std.num.min(run.timeout_seconds, LONGEST_SECONDS) }, sandbox: run.sandbox }
@@ -367,10 +396,13 @@ pub struct PurgatoryCall {
     seconds: u64 = DEFAULT_SECONDS
     /// Whether the beginning of a long output counts more than its end.
     starts_with_summary: bool = false
+    /// Whether the client hears each line of the output as progress, and only the last lines count in the end.
+    tells_steps: bool = false
 }
 
 priv fn create_call(options: ServerOptions) -> PurgatoryCall {
     let args: Vec<str> = ["create", "--json"]
+    if options.isolation is .Vm { args.push("--vm") }
     args.append_cloned(options.log)
     PurgatoryCall { args }
 }
@@ -405,6 +437,11 @@ pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str
             if !paths.is_empty() { args.push("--") }
             args.append_cloned(paths)
             PurgatoryCall { args, starts_with_summary: true }
+        }
+        .SetUp { agreed, without_homebrew } => {
+            let args: Vec<str> = ["vm", "setup", "--yes", "--digest=${agreed?}"]
+            if without_homebrew { args.push("--without-homebrew") }
+            PurgatoryCall { args, seconds: SETUP_SECONDS, tells_steps: true }
         }
         .Discard => PurgatoryCall { args: ["discard", id.clone()], starts_with_summary: true },
     }

@@ -46,6 +46,7 @@ export default defineConfig({
             "docs/review",
             "docs/coding-agents",
             { label: "Hosts, ports, and logins", slug: "docs/network" },
+            "docs/virtual-machines",
             "docs/logs",
             "docs/programs",
           ],
