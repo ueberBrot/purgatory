@@ -367,19 +367,39 @@ test("the script uninstalls Purgatory, even one that does not start", async ({
   expect(broken.stdout).toContain("which did not start");
   expect(existsSync(purgatory)).toBeFalsy();
 
-  await symlink("../lib/node_modules/@ueberbrot/purgatory/run", purgatory);
-  const packaged = await run("sh", ["-c", `${script} | sh`]);
+  const link = path.join(bin, "linked");
 
-  expect(packaged.stdout).toContain("npm uninstall --global");
-  expect(packaged.status).toBe(1);
+  for (const [origin, remover] of [
+    ["../lib/node_modules/@ueberbrot/purgatory/run", "npm uninstall --global"],
+    ["../Cellar/purgatory/1.0.0/bin/purgatory", "brew uninstall purgatory"],
+    [undefined, "npm uninstall --global"],
+  ]) {
+    /* oxlint-disable no-await-in-loop */
+    if (origin === undefined) {
+      const shim = 'exec node "$0/../node_modules/@ueberbrot/purgatory/run"';
+      await writeFile(link, `#!/bin/sh\n${shim}\n`, { mode: 0o755 });
+    } else {
+      await symlink(origin, link);
+    }
 
-  await unlink(purgatory);
+    await symlink(link, purgatory);
+    const packaged = await run("sh", ["-c", `${script} | sh`]);
+
+    expect(packaged.stdout).toContain(remover);
+    expect(packaged.status).toBe(1);
+
+    await unlink(purgatory);
+    await unlink(link);
+    /* oxlint-enable no-await-in-loop */
+  }
 
   env.PATH = `${bin}:/usr/bin:/bin:/usr/sbin`;
   const none = await run("sh", ["-c", `${script} | sh`]);
 
   expect(none).toMatchObject({ status: 0, stderr: "" });
-  expect(none.stdout).toContain("There is no Purgatory in");
+  expect(none.stdout).toContain(
+    `There is no Purgatory in ${path.dirname(purgatory)}, `
+  );
 });
 
 test("in a terminal, nothing is deleted before somebody says yes", async ({
@@ -392,20 +412,26 @@ test("in a terminal, nothing is deleted before somebody says yes", async ({
   const purgatory = await installOwn(world);
   await run(purgatory, ["run", "sh", "-c", "echo mine > new"]);
   await run(purgatory, ["create"]);
-  const command = `'${purgatory}' uninstall --purge`;
 
-  const answer = async (word: string) => {
+  const purge = async (more: string, word = "") => {
     // WARNING: The script of macOS reads no socket, and that is what Node gives it.
-    const inTerminal =
-      platform === "linux"
-        ? `cat | script -qc "${command}" /dev/null`
-        : `cat | script -q /dev/null ${command}`;
-
-    const child = spawn("sh", ["-c", inTerminal], {
-      cwd: project,
-      stdio: ["pipe", "pipe", "ignore"],
-      env,
-    });
+    const child = spawn(
+      "sh",
+      [
+        "-c",
+        platform === "linux"
+          ? `cat | script -qc "$COMMAND" /dev/null`
+          : `cat | script -q /dev/null /bin/sh -c "$COMMAND"`,
+      ],
+      {
+        cwd: project,
+        stdio: ["pipe", "pipe", "ignore"],
+        env: {
+          ...env,
+          COMMAND: `'${purgatory}' uninstall --purge ${more}; echo Done`,
+        },
+      }
+    );
 
     let shown = "";
 
@@ -413,10 +439,10 @@ test("in a terminal, nothing is deleted before somebody says yes", async ({
       const before = shown;
       shown += part;
 
-      if (!before.includes("[y/N]") && shown.includes("[y/N]")) {
-        child.stdin.write(`${word}\n`);
-      } else if (/Nothing was|Removed/u.test(shown)) {
+      if (shown.includes("Done")) {
         child.stdin.end();
+      } else if (!before.includes("[y/N]") && shown.includes("[y/N]")) {
+        child.stdin.write(`${word}\n`);
       }
     });
 
@@ -425,15 +451,27 @@ test("in a terminal, nothing is deleted before somebody says yes", async ({
     return shown;
   };
 
-  const refused = await answer("n");
+  const refused = await purge("", "n");
 
   expect(refused).toContain("This deletes 2 sandboxes, the logs");
   expect(refused.split(project)).toHaveLength(2);
   expect(refused).toContain("Nothing was deleted.");
+
+  const unseen = await purge(`2>'${path.join(bin, "unseen")}'`);
+
+  expect(unseen).not.toContain("[y/N]");
+  expect(readFileSync(path.join(bin, "unseen"), "utf-8")).toContain("--yes");
   expect(existsSync(purgatory) && existsSync(data)).toBeTruthy();
 
-  const agreed = await answer("y");
+  const agreed = await purge("", "y");
 
   expect(agreed).toContain("Deleted 2 sandboxes, the logs");
+  expect(existsSync(purgatory) || existsSync(data)).toBeFalsy();
+
+  await installOwn(world);
+  await run(purgatory, ["create"]);
+  const inAdvance = await purge("--yes");
+
+  expect(inAdvance).not.toContain("[y/N]");
   expect(existsSync(purgatory) || existsSync(data)).toBeFalsy();
 });

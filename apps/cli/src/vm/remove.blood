@@ -1,41 +1,20 @@
 namespace purgatory
 
-/// Fails when a command, a machine or a setup still needs what is in `~/.purgatory`.
-priv fn check_nothing_runs(purgatory: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    for entry in std.sys.Fs.list(purgatory)? {
-        // One that is still being made has no record yet.
-        let box = Sandbox { id: entry.name.clone(), root: "$purgatory/${entry.name}", original: "" }
-        if !is_id(box.id) || !is_running(box) { continue }
-        fail if box.standing().is_some() { Error.MachineOn(box.id.clone()) } else { Error.StillRunning(box.id.clone()) }
-    }
-    if is_locked(vm_parts.setup_lock(vm_folder(purgatory))) { fail .SetupRunning }
-}
-
-/// Deletes what the setup got. The sandboxes stay, with their own disks. None when there is nothing to delete, or else about
-/// how many bytes that was.
-priv fn remove_machine_parts(home: str) -> Option<u64> needs { Machine } fails { Error, std.sys.IoError } {
-    let purgatory = purgatory_folder(home)?
-    let (folder, trash) = (vm_folder(purgatory), "$purgatory/deleted")
-    if !vm_parts.has_parts(folder) { return .None }
-    let bytes = vm_parts.used_room(folder)
-    make_shared_folder(trash)?
-    if !vm_parts.move_parts(folder, "$trash/${random_id()?}")? {
-        check_nothing_runs(purgatory)?
-        fail .SetupRunning
-    }
-    empty_trash(trash)?
-    .Some(bytes)
-}
-
+/// Deletes what the setup got. The sandboxes stay, with their own disks.
 priv fn remove_parts_and_report(home: str) needs { Machine } fails { Error, std.sys.IoError } {
-    let .Some(bytes) = remove_machine_parts(home)? else {
-        say("There are no parts for virtual machines.")
-        return
+    let boxes = [box.clone() for box in list_sandboxes(home)? if box.isolation is .Vm]
+    match vm_parts.remove_parts(vm_folder(purgatory_folder(home)?))? {
+        .Nothing => say("There are no parts for virtual machines."),
+        .Busy => {
+            if boxes.find({ box => is_running(box) }) is .Some(box) { fail if box.standing().is_some() { Error.MachineOn(box.id.clone()) } else { Error.StillRunning(box.id.clone()) } }
+            fail .SetupRunning
+        }
+        .Removed(bytes) => {
+            say("Deleted the parts for virtual machines, about ${vm_parts.size_text(bytes)}.")
+            if !boxes.is_empty() { say("You can still review ${plain_text.few_of([box.id.clone() for box in boxes])}. To run a command there again, you need: purgatory vm setup") }
+            say_homebrew_part()
+        }
     }
-    say("Deleted the parts for virtual machines, about ${vm_parts.size_text(bytes)}.")
-    let left = [box.id.clone() for box in list_sandboxes(home)? if box.isolation is .Vm]
-    if !left.is_empty() { say("You can still review ${plain_text.few_of(left)}. To run a command there again, you need: purgatory vm setup") }
-    say_homebrew_part()
 }
 
 /// Homebrew's libkrun may have other users, so nobody else removes it.

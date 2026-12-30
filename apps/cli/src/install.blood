@@ -78,32 +78,65 @@ priv fn run_in_view(command: Vec<str>) needs { std.sys.Process } fails { Error, 
 }
 
 /// What Purgatory has in `~/.purgatory`.
-priv struct KeptData { boxes: Vec<Sandbox>, parts_bytes: u64 }
+priv struct KeptData {
+    boxes: Vec<Sandbox>
+    /// Those that only another version can read.
+    unread: Vec<str>
+    parts_bytes: u64
+}
 
-/// Fails when something in there still runs.
-priv fn kept_data(home: str) -> KeptData needs { Machine } fails { Error, std.sys.IoError } {
+/// Fails when a command, a machine or a setup needs something in there. Until the entries in `held` are closed, nobody can
+/// start one, or change a sandbox. Answers the ids of the sandboxes, also of those that are only half made.
+priv fn hold_everything(home: str, mut held: Vec<std.os.Fd>) -> Vec<str> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let purgatory = purgatory_folder(home)?
-    check_nothing_runs(purgatory)?
-    let parts = vm_folder(purgatory)
-    KeptData { boxes: list_sandboxes(home)?, parts_bytes: if vm_parts.has_parts(parts) { vm_parts.used_room(parts) } else { 0 } }
+    // One that is still being made has no record yet.
+    let ids = sandbox_folders(purgatory)?
+    for id in ids { held.push_linear(hold_sandbox(Sandbox { id: id.clone(), root: "$purgatory/$id", original: "" }, .ExclusiveNonBlocking)?) }
+    if !vm_parts.hold_parts(vm_folder(purgatory), mut held)? { fail .SetupRunning }
+    ids
+}
+
+priv fn let_go(move held: Vec<std.os.Fd>) needs { std.sys.Fs } { for lock in move held { std.sys.Fs.close_quiet(move lock) } }
+
+priv fn sandbox_folders(purgatory: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    [entry.name.clone() for entry in std.sys.Fs.list(purgatory)? if entry.kind is .Dir && is_id(entry.name)]
+}
+
+priv fn kept_data(home: str) -> KeptData needs { Machine } fails { std.sys.IoError } {
+    let purgatory = purgatory_folder(home)?
+    let boxes = list_sandboxes(home)?
+    let unread = [id.clone() for id in sandbox_folders(purgatory)? if platform.is_there("$purgatory/$id/record.json") && !(boxes.any() { box => box.id == id })]
+    KeptData { boxes, unread, parts_bytes: vm_parts.parts_size(vm_folder(purgatory))? }
 }
 
 /// The disks of the sandboxes share most of their room with other files, so only the parts have a size.
 priv fn kept_text(data: KeptData) -> str {
+    let count = data.boxes.len() + data.unread.len()
     let parts = if data.parts_bytes > 0 { ", and about ${vm_parts.size_text(data.parts_bytes)} of parts for virtual machines" } else { "" }
-    "${if data.boxes.len() == 1 { "1 sandbox" } else { "${data.boxes.len()} sandboxes" }}, the logs, the keys and the settings$parts"
+    "${if count == 1 { "1 sandbox" } else { "$count sandboxes" }}, the logs, the keys and the settings$parts"
 }
 
-/// The sandboxes with changes that aren't in the project. One that can't be read may have some.
-priv fn unaccepted(boxes: Vec<Sandbox>) -> Vec<Sandbox> needs { Machine } { [box.clone() for box in boxes if (try has_changes(box)).ok() ?? true] }
+/// A line for each sandbox with changes that aren't in the project, as far as anybody can tell.
+priv fn unaccepted(data: KeptData) -> Vec<str> needs { Machine } {
+    let lines = ["${box.id}  ${plain_text.named(box.original)}" for box in data.boxes if (try has_changes(box)).ok() ?? true]
+    for id in data.unread { lines.push("$id  from another version, which has to show them") }
+    lines
+}
 
-/// Deletes all sandboxes, logs, keys and settings. Before anything is gone, it fails when something still runs.
-priv fn delete_everything(home: str) needs { Machine } fails { Error, std.sys.IoError } {
+/// Deletes all sandboxes, logs, keys and settings. `known` is the answer of `hold_everything`, which still counts. Nobody was
+/// asked about a sandbox that came later, and then everything stays.
+priv fn delete_everything(home: str, known: Vec<str>) needs { Machine } fails { Error, std.sys.IoError } {
     let purgatory = purgatory_folder(home)?
-    check_nothing_runs(purgatory)?
-    let paths = ["$purgatory/${entry.name}" for entry in std.sys.Fs.list(purgatory)?]
+    let entries = std.sys.Fs.list(purgatory)?
+    if sandbox_folders(purgatory)?.find({ id => !known.contains(id) }) is .Some(id) { fail .MadeMeanwhile(id) }
+    let trash = "$purgatory/deleted"
+    make_shared_folder(trash)?
+    // Whoever waits for a sandbox finds it gone, and whoever makes a new one from now on keeps it.
+    for entry in entries { if entry.name != "deleted" && entry.name != "deleted.lock" { std.sys.Fs.rename("$purgatory/${entry.name}", "$trash/${random_id()?}")? } }
     // It waits for what still deletes the sandboxes that were discarded before.
-    let call = deleting(paths, purgatory, "$purgatory/deleted")?
+    let call = deleting(["$trash/${entry.name}" for entry in std.sys.Fs.list(trash)?], purgatory, trash)?
     let _ = std.sys.Process.run_status(command_of(call, purgatory, ["PATH=/usr/bin:/bin"]))?
-    std.sys.Fs.remove_tree(purgatory)?
+    std.sys.Fs.remove_tree(trash)?
+    std.sys.Fs.remove("$trash.lock")?
+    let _ = std.sys.Process.run_status(std.sys.Command { args: [purgatory], ..std.sys.command("/bin/rmdir") })?
 }

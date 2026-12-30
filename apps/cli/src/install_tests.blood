@@ -20,14 +20,23 @@ test "what installed Purgatory shows in its path" {
     }
 }
 
-priv fn refusal_of_purge(home: str) -> Option<Error> needs { Machine } {
-    try { delete_everything(home)?; .None } catch {
+/// What `purgatory uninstall --purge` does with the data. The user takes some time to agree.
+priv fn purge(home: str, meanwhile: () -> ()) needs { Machine } fails { Error, std.sys.IoError } {
+    let held = Vec.new_linear<std.os.Fd>()
+    defer let_go(move held)
+    let known = hold_everything(home, mut held)?
+    meanwhile()
+    delete_everything(home, known)?
+}
+
+priv fn refusal_of_purge(home: str, meanwhile: () -> ()) -> Option<Error> needs { Machine } {
+    try { purge(home, meanwhile)?; .None } catch {
         std.sys.IoError { .. } => .None,
         e => .Some(e),
     }
 }
 
-test "everything that Purgatory keeps can be deleted, but not while a command runs" {
+test "everything that Purgatory keeps can be deleted, but not while something needs it" {
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
@@ -37,21 +46,18 @@ test "everything that Purgatory keeps can be deleted, but not while a command ru
         // Its deletion goes on in the background.
         discard_sandbox(create_sandbox("$home/work", home)?)?
         let held = hold_sandbox(box, .Shared)?
-        let refused = refusal_of_purge(home)
+        let refused = refusal_of_purge(home, { => () })
         std.sys.Fs.close_quiet(move held)
         assert refused is .Some(.StillRunning(_)) && std.sys.Fs.exists(box.root)?
-        // Neither while another Purgatory still makes a sandbox, or gets the parts for machines.
-        let making = "$home/.purgatory/0123456789ab"
-        std.sys.Fs.make_dir_all(making)?
-        let held = hold_sandbox(Sandbox { id: "0123456789ab", root: making, original: "" }, .Exclusive)?
-        let refused = refusal_of_purge(home)
-        std.sys.Fs.close_quiet(move held)
-        assert refused is .Some(.StillRunning(_))
         let held = vm_parts.hold_folder("$home/.purgatory/vm", { _progress => false })?
-        let refused = refusal_of_purge(home)
+        let refused = refusal_of_purge(home, { => () })
         std.sys.Fs.close_quiet(move held)
         assert refused is .Some(.SetupRunning) && std.sys.Fs.exists(box.root)?
-        delete_everything(home)?
+        // One that is still being made has no record yet.
+        let making = "$home/.purgatory/0123456789ab"
+        let refused = refusal_of_purge(home, { => std.sys.Fs.make_dir_all(making) ?? () })
+        assert refused is .Some(.MadeMeanwhile(_)) && std.sys.Fs.exists(box.root)? && std.sys.Fs.exists(making)?
+        purge(home, { => () })?
         assert !std.sys.Fs.exists("$home/.purgatory")? && std.sys.Fs.read_text("$home/outside/file")? == "x"
     }
 }
@@ -60,17 +66,19 @@ test "whoever uninstalls Purgatory sees what is lost with it" {
     provide { Machine } {
         let (temp, home) = temp_folder()?
         defer temp.close_quiet()
-        let (same, changed) = (put_sandbox(home)?, put_sandbox(home)?)
+        let (same, changed, later) = (put_sandbox(home)?, put_sandbox(home)?, put_sandbox(home)?)
         run_script(changed, home, "echo x > new", [])?
+        std.sys.write_text("${later.root}/record.json", """
+            {"id":"${later.id}","isolation":"of a later version"}
+            """)?
         let kept = kept_data(home)?
-        assert kept_text(kept) == "2 sandboxes, the logs, the keys and the settings" && [box.id.clone() for box in unaccepted(kept.boxes)] == [changed.id.clone()]
+        assert kept_text(kept) == "3 sandboxes, the logs, the keys and the settings"
+        assert [line[0..ID_DIGITS].clone() for line in unaccepted(kept)] == [changed.id.clone(), later.id.clone()]
         std.sys.Fs.make_dir_all("$home/.purgatory/vm/agents")?
         std.sys.write_text("$home/.purgatory/vm/agents/pi", std.text.repeat("x", 100_000))?
         assert kept_text(kept_data(home)?).ends_with(" KB of parts for virtual machines")
-        // Without the parts, everything else stays as it was.
-        assert (remove_machine_parts(home)? ?? 0) >= 100_000 && remove_machine_parts(home)?.is_none()
-        assert !platform.is_there("$home/.purgatory/vm/agents") && list_sandboxes(home)?.len() == 2 && has_changes(changed)? && !has_changes(same)?
         discard_sandbox(same)?
+        discard_sandbox(later)?
         assert kept_text(kept_data(home)?).starts_with("1 sandbox, ")
     }
 }

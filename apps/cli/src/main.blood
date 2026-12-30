@@ -204,16 +204,21 @@ priv fn uninstall_and_report(home: str, purge: bool, agreed: bool) needs { Machi
     let path = std.sys.Fs.resolve(platform.own_path()?)?
     let origin = install_origin(path)
     if origin is .Package { fail .NotForAll { path, doing: "Remove" } }
+    let held = Vec.new_linear<std.os.Fd>()
+    defer let_go(move held)
+    let known: Vec<str> = if platform.is_there("$home/.purgatory") { hold_everything(home, mut held)? } else { [] }
     let kept: Option<KeptData> = if platform.is_there("$home/.purgatory") { .Some(kept_data(home)?) } else { .None }
     if kept is .Some(data) && purge {
         say("This deletes ${kept_text(data)}.")
-        let lost = unaccepted(data.boxes)
-        if !lost.is_empty() { say("You didn't accept the changes in:\n${std.text.join(["  ${box.id}  ${plain_text.named(box.original)}" for box in lost], "\n")}") }
-        if !agreed && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && !asks_yes("Delete all of that, and Purgatory? [y/N] ")? {
+        let lost = unaccepted(data)
+        if !lost.is_empty() { say("You didn't accept the changes in:\n${std.text.join(["  $line" for line in lost], "\n")}") }
+        // Somebody is there, but wouldn't see the question.
+        if !agreed && std.sys.Stdio.is_tty(0) && !std.sys.Stdio.is_tty(2) { fail .NotAsked }
+        if !agreed && std.sys.Stdio.is_tty(0) && !asks_yes("Delete all of that, and Purgatory? [y/N] ")? {
             say("Nothing was deleted.")
             return
         }
-        delete_everything(home)?
+        delete_everything(home, known)?
         say("Deleted ${kept_text(data)}.")
         if data.parts_bytes > 0 { say_homebrew_part() }
     }

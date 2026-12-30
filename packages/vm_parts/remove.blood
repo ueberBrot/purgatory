@@ -1,37 +1,67 @@
 namespace vm_parts
 
-/// Whether a setup left something in `folder` that takes room.
-pub fn has_parts(folder: str) -> bool needs { std.sys.Fs } { !((try part_paths(folder)).ok() ?? []).is_empty() }
-
-/// How much room `folder` takes on the disk. 0 when nobody can tell.
-pub fn used_room(folder: str) -> u64 needs { std.sys.Process } {
-    let said = (try std.sys.Process.run_status(std.sys.Command { args: ["-s", "-k", folder.clone()], ..std.sys.command("/usr/bin/du") })).ok() ?? return 0
-    (std.num.parse_u64(said.stdout.split("\t")[0]) ?? 0) * 1024
+/// What came of `remove_parts`.
+@derive(Eq, Copy)
+pub enum Removal {
+    /// There was nothing.
+    Nothing
+    /// A machine or a setup needs the parts right now, so they are all still there.
+    Busy
+    /// They took about so many bytes.
+    Removed { bytes: u64 }
 }
 
-/// Moves all parts to names that begin with `to`, so none is ever half there. The answer is false, and nothing has moved, when
-/// a machine or a setup needs them right now.
-pub fn move_parts(folder: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Deletes all parts, unless something needs them. Each one leaves its place at once, so a machine never finds half of one.
+pub fn remove_parts(folder: str) -> Removal needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let held = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move held) { move lock => std.sys.Fs.close_quiet(move lock) }
+    if !hold_parts(folder, mut held)? { return .Busy }
+    if part_paths(folder)?.is_empty() { return .Nothing }
+    let bytes = used_room(folder)
+    // An earlier attempt can have left some.
+    let old = "$folder/$OLD_FOLDER"
+    std.sys.Fs.remove_tree(old)?
+    std.sys.Fs.make_dir_all(old)?
+    let paths = part_paths(folder)?
+    for at in 0..paths.len() { if paths[at] != old { std.sys.Fs.rename(paths[at], "$old/$at")? } }
+    std.sys.Fs.remove_tree(old)?
+    .Removed { bytes }
+}
+
+/// What is about to be deleted.
+const OLD_FOLDER: str = "old"
+
+/// Whether nothing needs the parts. Then nothing can until the new entries in `held` are closed.
+pub fn hold_parts(folder: str, mut held: Vec<std.os.Fd>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? { return true }
     std.sys.Fs.make_dir_all("$folder/downloads")?
-    let setup = std.sys.Fs.open(setup_lock(folder), .ReadWriteCreateNoFollow)?
-    defer std.sys.Fs.close_quiet(move setup)
-    if !takes_lock(setup)? { return false }
-    let use = std.sys.Fs.open("$folder/$USE_FILE", .ReadWriteCreateNoFollow)?
-    defer std.sys.Fs.close_quiet(move use)
-    if !takes_lock(use)? { return false }
-    let count: u64 = 0
-    for path in part_paths(folder)? {
-        std.sys.Fs.rename(path, "$to-$count")?
-        count += 1
+    for file in [setup_lock(folder), "$folder/$USE_FILE"] {
+        let lock = std.sys.Fs.open(file, .ReadWriteCreateNoFollow)?
+        errdefer std.sys.Fs.close_quiet(move lock)
+        let is_free = takes_lock(lock)?
+        held.push_linear(move lock)
+        if !is_free { return false }
     }
     true
 }
 
-/// Everything but the files that only hold the locks.
+/// About how many bytes the parts take. 0 without any.
+pub fn parts_size(folder: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } { if part_paths(folder)?.is_empty() { 0 } else { used_room(folder) } }
+
+/// 0 when nobody can tell.
+priv fn used_room(folder: str) -> u64 needs { std.sys.Process } {
+    let said = (try std.sys.Process.run_status(std.sys.Command { args: ["-s", "-k", folder.clone()], ..std.sys.command("/usr/bin/du") })).ok() ?? return 0
+    (std.num.parse_u64(said.stdout.split("\t")[0]) ?? 0) * 1024
+}
+
+/// Everything but the files that only hold the locks. A link counts as itself, and nothing behind it.
 priv fn part_paths(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let paths = ["$folder/${entry.name}" for entry in std.sys.Fs.list(folder)? if entry.name != "downloads" && entry.name != USE_FILE]
-    if platform.is_there("$folder/downloads") {
-        for entry in std.sys.Fs.list("$folder/downloads")? { if entry.name != "lock" { paths.push("$folder/downloads/${entry.name}") } }
+    let paths: Vec<str> = []
+    if !std.sys.Fs.exists(folder)? { return paths }
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name == "downloads" && entry.kind is .Dir {
+            for inside in std.sys.Fs.list("$folder/downloads")? { if inside.name != "lock" { paths.push("$folder/downloads/${inside.name}") } }
+        } else if entry.name != USE_FILE { paths.push("$folder/${entry.name}") }
     }
     paths
 }

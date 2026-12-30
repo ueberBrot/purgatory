@@ -400,10 +400,13 @@ test.skipIf(!hasMachines)(
     expect(inUse.status).toBe(125);
     expect(inUse.stderr).toContain(`purgatory vm stop ${id}`);
 
-    const uninstalled = await world.purgatory("uninstall", "--purge");
+    for (const options of [[], ["--purge"]]) {
+      // oxlint-disable-next-line no-await-in-loop
+      const refused = await world.purgatory("uninstall", ...options);
 
-    expect(uninstalled.status).toBe(125);
-    expect(uninstalled.stderr).toContain(`purgatory vm stop ${id}`);
+      expect(refused.status).toBe(125);
+      expect(refused.stderr).toContain(`purgatory vm stop ${id}`);
+    }
 
     await world.purgatory("vm", "stop", id);
     const removed = await world.purgatory("vm", "remove");

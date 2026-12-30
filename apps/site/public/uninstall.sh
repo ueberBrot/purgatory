@@ -16,11 +16,12 @@ say() {
 }
 
 main() {
-  program=${PURGATORY_INSTALL_DIR:-$HOME/.local/bin}/purgatory
+  folder=${PURGATORY_INSTALL_DIR:-$HOME/.local/bin}
+  program=$folder/purgatory
 
   if [ ! -e "$program" ] && [ ! -L "$program" ]; then
     program=$(command -v purgatory) || {
-      say "There is no Purgatory in ${program%/*}, and your shell finds none."
+      say "There is no Purgatory in $folder, and your shell finds none."
       return
     }
   fi
@@ -31,19 +32,45 @@ main() {
   fi
 
   # Only what installed a package can also remove it.
-  case "$(readlink "$program" || true)" in
-    *node_modules*)
-      say "$program does not start. It belongs to a package, so remove that:"
-      say "  npm uninstall --global @ueberbrot/purgatory    # or: bun remove --global @ueberbrot/purgatory"
-      return 1
-      ;;
+  case "$(origin_of "$program")" in
+    */Cellar/purgatory/*) remover="brew uninstall purgatory" ;;
+    *node_modules*) remover="npm uninstall --global @ueberbrot/purgatory" ;;
+    *) remover="" ;;
   esac
+
+  if [ -n "$remover" ]; then
+    say "$program does not start. It belongs to a package, so remove that with what installed it, such as:"
+    say "  $remover"
+    return 1
+  fi
 
   # Without the program, nobody else knows what belongs to it.
   rm -f "$program"
   say "Removed $program, which did not start."
   say "Your sandboxes, logs, keys and settings are still in ~/.purgatory. If you don't need them: rm -rf ~/.purgatory"
   say "If an agent uses Purgatory, remove it there, such as with: claude mcp remove --scope user purgatory"
+}
+
+# Prints every path that the links lead to, and what a small script such as pnpm's starts.
+origin_of() {
+  at=$1
+  steps=0
+
+  while [ -L "$at" ] && [ "$steps" -lt 20 ]; do
+    say "$at"
+    to=$(readlink "$at")
+    case "$to" in
+      /*) at=$to ;;
+      *) at=${at%/*}/$to ;;
+    esac
+    steps=$((steps + 1))
+  done
+
+  say "$at"
+
+  if [ "$(head -c 2 "$at" 2>/dev/null)" = "#!" ]; then
+    cat "$at"
+  fi
 }
 
 # All of it is read before anything starts, also when the download of this script stops early.
