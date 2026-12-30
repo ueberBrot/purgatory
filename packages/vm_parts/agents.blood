@@ -74,7 +74,7 @@ pub fn agent_part(agent: Agent, version: str) -> Option<Part> needs { std.sys.Pr
     let bytes = whole_length(headers) ?? return .None
     let (license, steps, packed): (str, u64, u64) = match agent { .Claude => ("Anthropic's own terms", 1, 47), .Codex => ("Apache-2.0", 3, 37), .Pi => ("MIT", 1, 44) }
     .Some(Part {
-        kind: .Agent(agent), name: agent.title(), version: version.clone(), from: match agent { .Claude => "Anthropic, through npm", .Codex => "OpenAI, through npm", .Pi => "the pi project" }, license, url, sum,
+        kind: .Agent(agent), name: agent.title(), version: version.clone(), from: match agent { .Claude => "Anthropic, through npm", .Codex => "OpenAI, through npm", .Pi => "the Pi project" }, license, url, sum,
         bytes, installed_bytes: bytes * 100 / packed, unpacking: .Tree { steps }, unpacked_length: bytes * 100 / packed,
     })
 }

@@ -325,7 +325,7 @@ const GUIDE: str = """
     `purgatory vm setup --yes --digest DIGEST` with the `digest` of the plan. With MCP, the tool `setup_vm` does the same.
     When it fails or was stopped, start it again. It goes on where it stopped.
 
-    For Claude Code, Codex and pi, the setup can also get the version for Linux. `--agents codex,pi` names them, `--agents none`
+    For Claude Code, Codex and Pi, the setup can also get the version for Linux. `--agents codex,pi` names them, `--agents none`
     leaves them out, and otherwise it gets those that the user has, in the same version. Give the same `--agents` for the plan
     and for the setup. The tool `setup_vm` gets only those in `agents`.
 
