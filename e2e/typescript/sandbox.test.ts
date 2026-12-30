@@ -16,17 +16,20 @@ import {
   followEvents,
   listSandboxes,
   openSandbox,
-} from "../packages/purgatory/src/index.ts";
+  sandboxOptions,
+} from "../../packages/purgatory/src/index.ts";
 import type {
   AcceptOptions,
   Allowed,
   EventOf,
+  Key,
   PurgatoryEvent,
   RunResult,
-} from "../packages/purgatory/src/index.ts";
-import { purgatorySandbox } from "../packages/purgatory/src/tanstack-ai.ts";
-import { PURGATORY } from "./build-purgatory.ts";
-import { test } from "./world.ts";
+  SandboxOptions,
+} from "../../packages/purgatory/src/index.ts";
+import { purgatorySandbox } from "../../packages/purgatory/src/tanstack-ai.ts";
+import { PURGATORY } from "../build-purgatory.ts";
+import { test } from "../world.ts";
 
 test("an app runs commands in a copy, and the project stays as it is", async ({
   world: { env, purgatory, notes, project },
@@ -74,6 +77,38 @@ test("an app runs commands in a copy, and the project stays as it is", async ({
   await expect(sandbox.run("true")).rejects.toThrow(
     `the sandbox ${sandbox.id} is gone`
   );
+});
+
+test("a command gets a placeholder instead of a key", async ({
+  world: { project, purgatory },
+}) => {
+  vi.stubEnv("OPENAI_API_KEY", "sk-proj-of-the-app");
+
+  const sandbox = await createSandbox({
+    keys: [
+      { hosts: ["a.example", "b.example"], name: "MY_KEY", value: "secret" },
+      "OPENAI_API_KEY",
+    ],
+    purgatory: PURGATORY,
+    project,
+  });
+
+  const { stdout } = await sandbox.run("env");
+
+  expect(stdout).toMatch(/^MY_KEY=purgatory[0-9a-f]{32}$/mu);
+  expect(stdout).toMatch(/^OPENAI_API_KEY=sk-proj-purgatory[0-9a-f]{32}$/mu);
+  expect(stdout).not.toMatch(/secret|of-the-app/u);
+
+  const missing = sandbox.run("true", {
+    keys: [{ hosts: ["a.b"], name: "OTHER" }],
+  });
+
+  await expect(missing).resolves.toMatchObject({ exitCode: 125 });
+
+  const log = await purgatory("logs", sandbox.id, "--json");
+
+  expect(log.stdout).toContain('"env":["MY_KEY","OPENAI_API_KEY"]');
+  expect(log.stdout).not.toMatch(/secret|of-the-app/u);
 });
 
 test("an app talks to a command while it runs", async ({
@@ -166,6 +201,20 @@ test("the types tell what goes together", () => {
     Allowed[]
   >();
   expectTypeOf<"cluade">().not.toExtend<Allowed>();
+
+  expectTypeOf<"OPENAI_API_KEY">().toExtend<Key>();
+  expectTypeOf<{ name: "GH_TOKEN"; value: string }>().toExtend<Key>();
+  expectTypeOf<{ hosts: ["a.example"]; name: "MY_KEY" }>().toExtend<Key>();
+  expectTypeOf<"MY_KEY">().not.toExtend<Key>();
+  expectTypeOf<{ name: "MY_KEY" }>().not.toExtend<Key>();
+
+  const shared = sandboxOptions({ allow: ["npm"], keys: ["GH_TOKEN"] });
+
+  expectTypeOf(shared).toEqualTypeOf<{
+    readonly allow: readonly ["npm"];
+    readonly keys: readonly ["GH_TOKEN"];
+  }>();
+  expectTypeOf(shared).toExtend<SandboxOptions>();
 
   expectTypeOf(blocked).returns.toExtend<AsyncIterable<EventOf<"blocked">>>();
   expectTypeOf<EventOf<"blocked">["host"]>().toEqualTypeOf<string>();

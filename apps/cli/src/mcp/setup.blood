@@ -45,6 +45,7 @@ priv fn server_args(server: ServerOptions) -> Vec<str> {
     let args: Vec<str> = ["mcp"]
     if server.project is .Some(folder) { args.append_move(["--project", folder.clone()]) }
     if server.read_only { args.push("--read-only") }
+    if server.isolation is .Vm { args.push("--vm") }
     args.append_cloned(server.launch)
     args.append_cloned(server.log)
     args

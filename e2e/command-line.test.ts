@@ -670,3 +670,33 @@ test("a new settings file works as it is", async ({ world: { purgatory } }) => {
 
   expect(stdout).toMatch(/log +true/u);
 });
+
+test("a stored key is only used where it belongs", async ({
+  world: { purgatory, run },
+}) => {
+  const set = 'printf "%s\\n" "$1" | "$0" key set MY_KEY';
+  const spoiled = await run("sh", ["-c", set, PURGATORY, "two words"]);
+  const stored = await run("sh", ["-c", set, PURGATORY, "sk-secret"]);
+
+  expect([spoiled.status, stored.status]).toStrictEqual([125, 0]);
+  expect(stored.stderr).toContain("--key MY_KEY@HOST");
+
+  const list = await purgatory("key", "list");
+
+  expect(list.stdout).toBe("MY_KEY\n");
+
+  const key = ["--key", "MY_KEY@a.example"];
+  const shown = await purgatory("run", ...key, "sh", "-c", 'echo "$MY_KEY"');
+
+  expect(shown.stdout).toMatch(/^sk-purgatory[0-9a-f]{32}\n$/u);
+
+  await expect(purgatory("key", "remove", "MY_KEY")).resolves.toMatchObject({
+    status: 0,
+  });
+
+  const refused = await purgatory("run", ...key, "true");
+
+  expect(refused.status).toBe(125);
+  expect(refused.stderr).toContain("code: no_login");
+  expect(refused.stderr).toContain("purgatory key set MY_KEY");
+});

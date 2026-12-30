@@ -18,10 +18,10 @@ priv struct CallOutcome {
 
 /// Runs Purgatory itself, until it ends, its time is over, or `is_unwanted` says that nobody waits for it any more. What
 /// it writes to its errors is part of the output.
-priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool, message: str, report: str -> ()) -> CallOutcome
+priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool, message: str, report: str -> (), environment: Option<Vec<str>> = .None) -> CallOutcome
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError }
 {
-    let child = std.sys.spawn_io(std.sys.Command { args: call.args.clone(), cwd: folder.clone(), ..std.sys.command(platform.own_path()?) }, std.sys.SpawnOptions {
+    let child = std.sys.spawn_io(std.sys.Command { args: call.args.clone(), cwd: folder.clone(), env: environment.clone(), ..std.sys.command(platform.own_path()?) }, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
     })?
     defer child.abort()
@@ -30,6 +30,7 @@ priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool,
     let left_out: u64 = 0
     let started = std.sys.Clock.now()
     let next_update: u64 = 10
+    let told = ""
     report(message)
     let deadline = started + std.num.min(call.seconds, LONGEST_SECONDS) * 1_000_000_000
     let has_ended = false
@@ -45,9 +46,14 @@ priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool,
             let _ = std.sys.ProcSys.kill(child.pid().to_i32(), std.sys.Signal.Term.number())
             killed_at = now + STOP_NS
         }
+        if call.tells_steps && last_line(output) is .Some(line) && line != told {
+            report(line)
+            told = line
+            next_update = (now - started) / 1_000_000_000 + 10
+        }
         let elapsed = (now - started) / 1_000_000_000
         if killed_at == 0 && elapsed >= next_update {
-            report("$message ($elapsed seconds)")
+            report("${if told.is_empty() { message } else { told }} ($elapsed seconds)")
             next_update = elapsed + 10
         }
         // Something that outlived the command can still hold its output open, and even write to it.
@@ -74,6 +80,14 @@ priv fn run_purgatory(call: PurgatoryCall, folder: str, is_unwanted: () -> bool,
     CallOutcome { status: exit_status(exit ?? .Unknown), output: text }
 }
 
+/// The last line that is whole, without the name of Purgatory before it.
+priv fn last_line(output: std.bytes.Bytes) -> Option<str> {
+    let lines = std.text.from_utf8_lossy(output).split("\n")
+    if lines.len() < 2 { return .None }
+    let line = lines[lines.len() - 2].clone()
+    .Some(line.strip_prefix("purgatory: ") ?? line)
+}
+
 /// Keeps the end of a long output, where a command says how it went, or its beginning. Answers how much is gone.
 priv fn shorten(mut output: std.bytes.Bytes, keep_beginning: bool) -> u64 {
     if output.len() <= LONGEST_OUTPUT { return 0 }
@@ -96,6 +110,7 @@ priv fn fulfil(
     if !same_project(options.project ?? ".", folder) {
         fail Unfulfilled { reason: "The project is gone or the folder changed. Reconnect this server to the project." }
     }
+    if wish.tool is .SetUp { without_homebrew, .. } { return Answered { result: set_up_for_client(wish.tool, without_homebrew, id, folder, options, state, report)? } }
     if wish.tool is .Create { return Answered { result: result(ready(make_sandbox(id, folder, options, state, report)?), false) } }
 
     let is_new = false
@@ -144,7 +159,7 @@ priv fn fulfil(
         digest = .Some(hash_text(lines_of(accepted)))
     }
     let outcome = if wish.tool.call(box.id, options, digest) is .Some(call) {
-        run_purgatory(call, folder, { => is_unwanted(state, id) }, message, report)?
+        run_purgatory(call, folder, { => is_unwanted(state, id) }, message, report, options.environment)?
     } else {
         // One after the other, because two edits of a file at once would lose one of them.
         making.with { mut _held =>
@@ -242,7 +257,10 @@ priv fn make_sandbox(id: jsonrpc.Id, folder: str, options: ServerOptions, state:
 {
     if is_unwanted(state, id) { fail Unfulfilled { reason: "Nobody waits for it any more." } }
     let made = run_purgatory(create_call(options), folder, { => is_unwanted(state, id) }, "Creating sandbox", report)?
-    if made.status != 0 { fail Unfulfilled { reason: made.output.clone() } }
+    if made.status != 0 {
+        let hint = if made.output.contains("code: ${Code.VmNotReady.word()}") { "\n[Call setup_vm. It answers what is missing, so that you can ask the user.]" } else { "" }
+        fail Unfulfilled { reason: "${made.output}$hint" }
+    }
     let (original, home) = state.with { now => (now.original.clone(), now.home.clone()) }
     let purgatory = purgatory_folder(std.sys.Fs.resolve(home)?)?
     // A warning can stand beside it, with a name in it that a command chose. So only the id counts.
@@ -258,6 +276,27 @@ priv fn make_sandbox(id: jsonrpc.Id, folder: str, options: ServerOptions, state:
     state.with { mut now => now.made.push(box.clone()) }
     box
 }
+
+/// Shows the client's model what virtual machines need, or gets it when the user agreed to that.
+priv fn set_up_for_client(tool: Tool, without_homebrew: bool, id: jsonrpc.Id, folder: str, options: ServerOptions, state: std.sync.Mutex<CallState>, report: str -> ()) -> ToolResult
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Unfulfilled, std.sys.IoError }
+{
+    let home = std.sys.Fs.resolve(state.with({ now => now.home.clone() }))?
+    let plan = machine_plan(home, without_homebrew) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        e => fail Unfulfilled { reason: e.text() },
+    }
+    if plan.is_ready() { return result(VMS_ARE_READY, false) }
+    let .Some(call) = tool.call("", options) else {
+        return result("${plan_text(plan)}\n\n[Ask the user. Only if they agree, call setup_vm again with agreed_digest ${plan.digest()}]", false)
+    }
+    let outcome = run_purgatory(call, folder, { => is_unwanted(state, id) }, tool_action(tool), report)?
+    if outcome.status == 0 { return result(VMS_ARE_READY, false) }
+    // The steps before that say nothing about the reason.
+    failure(outcome.output[outcome.output.rfind("purgatory: ") ?? 0..outcome.output.len()].clone())
+}
+
+const VMS_ARE_READY: str = "Virtual machines are ready. Go on with run."
 
 /// The file that tells the sandboxes of agents from those of the user.
 priv fn agent_mark(project: str) -> str { "${std.path.parent(project) ?? project}/agent" }

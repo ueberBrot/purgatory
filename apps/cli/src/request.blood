@@ -15,6 +15,12 @@ priv enum Request {
     /// Shows the settings, or makes a file for them.
     Config
     MakeConfig { json: bool }
+    /// Asks for the key, or reads it from its input.
+    KeySet { name: str }
+    KeyList
+    KeyRemove { name: str }
+    /// Gets the parts for virtual machines.
+    VmSetup(SetupWish)
     /// The log of one sandbox, or without an id of all.
     Logs { id: Option<str>, format: LogFormat, follow: bool }
     /// About the changes at these paths, or without one about all of them.
@@ -51,8 +57,12 @@ priv struct ServerOptions {
     log: Vec<str> = []
     /// Without it, the folder in which the client starts the server.
     project: Option<str> = .None
+    /// What keeps the commands in each sandbox that it makes.
+    isolation: Isolation = .Native
     /// Whether the client only gets to see what changed and what ran.
     read_only: bool = false
+    /// What its commands get, when it isn't the environment of the server itself.
+    environment: Option<Vec<str>> = .None
 }
 
 /// Why a command line makes no sense, and what to type instead.
@@ -61,8 +71,8 @@ priv struct Misuse { trouble: plain_text.Trouble }
 
 priv fn misuse(problem: str, fix: str) -> Misuse { Misuse { trouble: plain_text.trouble_of(problem, fix) } }
 
-const COMMANDS: [str; 16] = ["run", "diff", "accept", "discard", "ui", "logs", "list", "create", "exec", "mcp", "config", "guide", "upgrade", "uninstall", "help", "version"]
-const LAUNCH_OPTIONS: [str; 6] = ["--allow", "--auth", "--cwd", "--env", "--listen", "--macos-certificates"]
+const COMMANDS: [str; 18] = ["run", "diff", "accept", "discard", "ui", "logs", "list", "create", "exec", "mcp", "key", "vm", "config", "guide", "upgrade", "uninstall", "help", "version"]
+const LAUNCH_OPTIONS: [str; 7] = ["--allow", "--auth", "--cwd", "--env", "--key", "--listen", "--macos-certificates"]
 const LOG_OPTIONS: [str; 4] = ["--log", "--no-log", "--log-output", "--no-log-output"]
 
 priv fn parse_request(args: Vec<str>) -> Request fails { Misuse } {
@@ -94,6 +104,8 @@ priv fn parse_request(args: Vec<str>) -> Request fails { Misuse } {
         "create" => parse_create(rest)?,
         "logs" => parse_logs(rest)?,
         "config" => parse_config_request(rest)?,
+        "key" => parse_key_request(rest)?,
+        "vm" => parse_vm_request(rest)?,
         "list" => .List { json: parse_flag(command, "--json", rest)? },
         "diff" => {
             let (id, paths, given) = parse_changes(rest, ["--list", "--json", "--digest"])?
@@ -174,6 +186,7 @@ priv fn parse_option(mut launch: Launch, args: Vec<str>, at: u64) -> u64 fails {
         "--auth" => "codex",
         "--cwd" => "src",
         "--env" => "CI=1",
+        "--key" => "OPENAI_API_KEY",
         "--listen" => "3000",
         "--project" => fail misuse("--project is only for 'purgatory mcp'.", "Go to the folder of the project first. 'purgatory run' copies the folder that you are in."),
         _ => fail unknown_option(args[at], launch_options()),
@@ -193,11 +206,17 @@ priv fn parse_option(mut launch: Launch, args: Vec<str>, at: u64) -> u64 fails {
                 }
                 "ssh" => if launch.ssh.is_none() { launch.ssh = .Some(.Fetch) },
                 "ssh-push" => launch.ssh = .Some(.Push),
-                _ => fail misuse("--auth only knows codex, ssh and ssh-push.", "For Claude, make a token with 'claude setup-token' and pass it with --env CLAUDE_CODE_OAUTH_TOKEN."),
+                _ => fail misuse("--auth only knows codex, ssh and ssh-push.", "For Claude, make a token with 'claude setup-token' and store it with 'purgatory key set CLAUDE_CODE_OAUTH_TOKEN'. Then use --key CLAUDE_CODE_OAUTH_TOKEN."),
             }
         }
         "--cwd" => launch.cwd = value,
         "--env" => launch.env.push(value),
+        "--key" => {
+            let wish = parse_key_wish(value) ?? fail misuse("--key can't take '$value'.", "Name the variable and the hosts that get the key, such as --key OPENAI_API_KEY or --key MY_TOKEN@api.example.com. The key itself never belongs here.")
+            if (launch.keys.any() { known => known.name == wish.name }) { fail misuse("--key ${wish.name} is there twice.", "Give all its hosts at once: --key ${wish.name}@${std.text.join(wish.hosts, ",")}") }
+            launch.allow.append_move([.Host(host.clone()) for host in wish.hosts])
+            launch.keys.push(wish)
+        }
         _ => launch.listen.push(gateway.parse_port(value) ?? fail misuse("--listen can't take '$value'.", "Give it a port from 1 to 65535, such as --listen 3000.")),
     }
     if joined.is_some() { at + 1 } else { at + 2 }
@@ -224,6 +243,35 @@ priv fn parse_config_request(args: Vec<str>) -> Request fails { Misuse } {
     if args.is_empty() { return .Config }
     if args == ["init"] || args == ["init", "--json"] { return .MakeConfig { json: args.len() == 2 } }
     fail misuse("'purgatory config' can't change a setting.", "Make a settings file with 'purgatory config init', or 'purgatory config init --json', and change it there.")
+}
+
+/// `set NAME`, `remove NAME` or `list`
+priv fn parse_key_request(args: Vec<str>) -> Request fails { Misuse } {
+    let doing = args.get_cloned(0) ?? ""
+    if doing == "list" && args.len() == 1 { return .KeyList }
+    if !(doing == "set" || doing == "remove") { fail misuse("'purgatory key' takes set, list or remove.", "To store a key: purgatory key set OPENAI_API_KEY") }
+    let name = args.get_cloned(1) ?? ""
+    if args.len() != 2 || !is_variable(name) {
+        fail misuse("'purgatory key $doing' takes the name of a variable and nothing else.", "Type it like this: purgatory key $doing OPENAI_API_KEY${if doing == "set" { ". Purgatory asks for the key itself, or reads it from its input" } else { "" }}.")
+    }
+    if doing == "set" { .KeySet(name) } else { .KeyRemove(name) }
+}
+
+/// `setup [--plan] [--json] [--yes] [--digest DIGEST] [--without-homebrew]`
+priv fn parse_vm_request(args: Vec<str>) -> Request fails { Misuse } {
+    if args.get_cloned(0) != .Some("setup") { fail misuse("'purgatory vm' takes setup.", "To see what virtual machines need: purgatory vm setup --plan") }
+    let rest = args.slice(1, args.len())
+    let wish = SetupWish { digest: take_value(mut rest, "--digest", "--digest needs the digest of the plan.", "purgatory vm setup --yes --digest DIGEST")? }
+    for option in rest {
+        match option {
+            "--plan" => wish.only_plan = true,
+            "--json" => wish.json = true,
+            "--yes" => wish.agreed = true,
+            "--without-homebrew" => wish.without_homebrew = true,
+            _ => fail unknown_option(option, ["--plan", "--json", "--yes", "--digest", "--without-homebrew"]),
+        }
+    }
+    .VmSetup(wish)
 }
 
 /// `[--json] [LOG OPTION...]`
@@ -319,6 +367,11 @@ priv fn parse_server_options(args: Vec<str>) -> ServerOptions fails { Misuse } {
             at += 1
             continue
         }
+        if args[at] == "--vm" {
+            server.isolation = .Vm
+            at += 1
+            continue
+        }
         if option == "--cwd" { fail misuse("'purgatory mcp' takes no --cwd, because the agent chooses the folder for each command.", "For another project, use --project FOLDER.") }
         if !args[at].starts_with("-") || args[at] == "--" { fail misuse("'purgatory mcp' can't take '${args[at]}'.", "It takes add, remove, config, or options such as --allow npm.") }
         if parse_log_option(mut log, args[at]) {
@@ -330,7 +383,7 @@ priv fn parse_server_options(args: Vec<str>) -> ServerOptions fails { Misuse } {
         server.launch.append_move(args.slice(at, next))
         at = next
     }
-    if server.read_only && !(server.launch.is_empty() && server.log.is_empty()) {
+    if server.read_only && !(server.launch.is_empty() && server.log.is_empty() && server.isolation is .Native) {
         fail misuse("With --read-only, the agent runs nothing, so only --project goes with it.", "Leave out --read-only or the other options.")
     }
     server

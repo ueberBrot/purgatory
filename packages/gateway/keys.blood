@@ -1,0 +1,78 @@
+namespace gateway
+
+/// A key or token that a command uses without seeing it.
+@derive(Eq)
+pub struct Key {
+    /// What the command has instead. It is worth nothing anywhere else.
+    pub placeholder: str
+    pub value: str
+    /// Only these hosts get the value.
+    pub hosts: Vec<str>
+}
+
+/// The words in the names of headers that hold a key. In all others, a placeholder stays as it is, so that a command can't
+/// have the value written somewhere, such as into the text of a comment.
+const KEY_WORDS: [str; 4] = ["auth", "key", "token", "secret"]
+
+/// The head of a request to `host` as it goes on, with the values instead of the placeholders. A head that another server
+/// could read in another way is refused. The connection ends with the answer, so there is one head on each.
+priv fn with_keys(head: str, host: str, keys: Vec<Key>) -> str fails { Refusal } {
+    let lines = [line.clone() for line in head.split("\r\n")]
+    // A replaced byte may have meant something to somebody.
+    if head.contains("\u{fffd}") || (lines.any() { line => line.contains("\r") || line.contains("\n") || line.contains("\0") }) { fail .Malformed }
+    let words = lines[0].split(" ")
+    if words.len() != 3 || !(words[1].starts_with("/") || words[1] == "*") || !(words[2] == "HTTP/1.1" || words[2] == "HTTP/1.0") { fail .Malformed }
+    // The answer to it is the request itself, with the key.
+    if words[0].is_empty() || !is_token(words[0]) || std.text.ascii_lower_str(words[0]) == "trace" { fail .Malformed }
+    let own = [key.clone() for key in keys if key.hosts.contains(host)]
+    let sent: Vec<str> = [lines[0].clone()]
+    let (hosts, lengths, upgrades): (u64, u64, bool) = (0, 0, false)
+    for line in lines[1..lines.len()] {
+        let colon = line.find(":") ?? fail .Malformed
+        let (name, value) = (line[0..colon].clone(), line[colon + 1..line.len()].trim().clone())
+        // Also refuses a line that goes on with the one before it.
+        if name.is_empty() || !is_token(name) { fail .Malformed }
+        let name = std.text.ascii_lower_str(name)
+        if name == "host" {
+            let asked = host_name(if value.ends_with(":443") { value[0..value.len() - 4].clone() } else { value.clone() }) ?? fail .Malformed
+            if asked != host { fail .OtherHost { host: host.clone(), name: asked } }
+            hosts += 1
+        }
+        if name == "content-length" || name == "transfer-encoding" { lengths += 1 }
+        if name == "upgrade" { upgrades = true }
+        if name == "connection" || name == "keep-alive" || name.starts_with("proxy-") { continue }
+        let is_for_key = KEY_WORDS.any() { word => name.contains(word) }
+        sent.push(if is_for_key { "${line[0..colon]}: ${with_value(value, own)}" } else { line.clone() })
+    }
+    if hosts != 1 || lengths > 1 { fail .Malformed }
+    sent.push(if upgrades { "Connection: Upgrade" } else { "Connection: close" })
+    "${std.text.join(sent, "\r\n")}\r\n\r\n"
+}
+
+/// Whether this can be the name of a header.
+priv fn is_token(name: str) -> bool {
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        let is_plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '-' || byte == '_'
+        if !is_plain { return false }
+    }
+    true
+}
+
+/// The value of a header with the key in it: `KEY`, `Bearer KEY`, or a user and a password in `Basic`.
+priv fn with_value(header: str, keys: Vec<Key>) -> str {
+    let start = (header.find(" ") ?? return value_of(header, keys)) + 1
+    let (scheme, word) = (header[0..start].clone(), header[start..header.len()].trim().clone())
+    if std.text.ascii_lower_str(scheme) != "basic " { return "$scheme${value_of(word, keys)}" }
+    let decoded: Option<str> = try { std.text.from_utf8(std.enc.base64_decode_vec(word, .Standard)?)? }
+    let login = decoded ?? return header.clone()
+    let colon = login.find(":") ?? return header.clone()
+    let (user, password) = (login[0..colon].clone(), login[colon + 1..login.len()].clone())
+    let filled = "${value_of(user, keys)}:${value_of(password, keys)}"
+    "$scheme${std.enc.base64_str(std.bytes.of_str(filled), .Standard)}"
+}
+
+priv fn value_of(word: str, keys: Vec<Key>) -> str {
+    for key in keys { if key.placeholder == word { return key.value.clone() } }
+    word.clone()
+}

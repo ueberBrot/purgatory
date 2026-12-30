@@ -3,8 +3,8 @@ namespace purgatory
 /// A login file as Codex writes it, whose access token still holds for so many seconds.
 priv fn codex_login(seconds: i64) -> str needs { std.sys.Clock } {
     let exp = std.sys.Clock.wall().ns / 1_000_000_000 + seconds
-    let access = "head.${std.enc.base64_str("{\"exp\":$exp}", .UrlNoPad)}.signature"
-    let tokens = "{\"id_token\":\"identity\",\"access_token\":\"$access\",\"refresh_token\":\"renewal\",\"account_id\":\"account\"}"
+    let access = "head.${std.enc.base64_str("{\"exp\":$exp}", .UrlNoPad)}.realsignature"
+    let tokens = "{\"id_token\":\"a.b.realidentity\",\"access_token\":\"$access\",\"refresh_token\":\"renewal\",\"account_id\":\"account\"}"
     "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":\"api-key\",\"tokens\":$tokens,\"last_refresh\":\"2026-01-01T00:00:00Z\"}"
 }
 
@@ -21,7 +21,7 @@ test "a lent login can't be renewed, and is gone after the command" {
 
         let seen = std.sys.Fs.read_text("${box.home()}/seen")?
         assert seen.contains("\"access_token\":\"head.") && seen.contains("\"refresh_token\":\"\"")
-        assert !seen.contains("renewal") && !seen.contains("api-key")
+        assert !seen.contains("renewal") && !seen.contains("api-key") && !seen.contains("real")
         assert std.sys.Fs.read_text("${box.home()}/mode")? == "-rw-------\n"
         assert !std.sys.Fs.exists("${box.home()}/.codex/auth.json")?
         assert std.sys.Fs.read_text("$at/home/.codex/auth.json")? == login
@@ -83,7 +83,7 @@ test "commands that begin at once all get the login" {
         defer temp.close_quiet()
         let box = put_victim_sandbox(at)?
         std.sys.write_text("$at/home/.codex/auth.json", codex_login(3600))?
-        let lent = std.tasks.par_map([i for i in 0..48u64]) { _ => let done: Option<()> = try lend_codex_login(box, "$at/home"); done.is_some() }
+        let lent = std.tasks.par_map([i for i in 0..48u64]) { _ => let done: Option<gateway.Key> = try lend_codex_login(box, "$at/home"); done.is_some() }
         assert lent.all() { is_done => is_done }
         assert std.sys.Fs.read_text("${box.home()}/.codex/auth.json")?.contains("access_token")
         // None of them still runs, so the login is taken back first.

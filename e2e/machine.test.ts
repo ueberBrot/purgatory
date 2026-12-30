@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { expect } from "vite-plus/test";
 
+import { callFor, connect } from "./mcp/client.ts";
 import { test } from "./world.ts";
 
 const { PURGATORY_TESTED_VM = path.join(homedir(), ".purgatory/vm") } =
@@ -39,9 +40,8 @@ test.skipIf(!hasMachines)(
       "uname; id -u; echo changed > notes.txt; echo kept > $TMPDIR/kept; echo said >&2; exit 7"
     );
 
-    expect(ran.stdout).toBe("Linux\n1000\n");
     expect(ran.stderr).toContain("said\n");
-    expect(ran.status).toBe(7);
+    expect(ran).toMatchObject({ status: 7, stdout: "Linux\n1000\n" });
     await expect(readFile(world.notes, "utf-8")).resolves.toBe("original\n");
 
     const id = /Sandbox (?<id>\w+)/u.exec(ran.stderr)?.groups?.id ?? "";
@@ -86,5 +86,63 @@ test.skipIf(!hasMachines)(
     const closed = await world.purgatory("run", "--vm", "sh", "-c", call);
 
     expect(closed.stdout).toBe("7\n7\n");
+  }
+);
+
+const canHaveMachines =
+  process.platform === "darwin" && process.arch === "arm64";
+
+test.skipIf(!canHaveMachines)(
+  "nothing is downloaded for machines before the user agrees",
+  async ({ world, onTestFinished }) => {
+    const refused = await world.purgatory("run", "--vm", "true");
+
+    expect(refused.status).toBe(125);
+    expect(refused.stderr).toContain("code: vm_not_ready");
+
+    const planned = await world.purgatory("vm", "setup", "--plan", "--json");
+
+    expect(planned.stdout).toContain('"is_ready":false');
+    expect(planned.stdout).toContain("https://nodejs.org/");
+
+    const digest = /"digest":"(?<digest>[0-9a-f]{16})"/u.exec(planned.stdout)
+      ?.groups?.digest;
+
+    expect(digest).toBeDefined();
+
+    const unasked = await world.purgatory("vm", "setup");
+
+    expect(unasked.status).toBe(125);
+    expect(unasked.stderr).toContain("code: not_agreed");
+
+    const other = await world.purgatory(
+      "vm",
+      "setup",
+      "--yes",
+      "--digest",
+      "0123456789abcdef"
+    );
+
+    expect(other.stderr).toContain("the plan is another one by now");
+
+    const agent = await connect(world, "auto", "--vm");
+    onTestFinished(async () => {
+      await agent.close();
+    });
+
+    const run = await callFor(agent, "run", { command: "true" });
+
+    expect(run).toContain("setup_vm");
+
+    const plan = await callFor(agent, "setup_vm");
+
+    expect(plan).toContain(`call setup_vm again with agreed_digest ${digest}`);
+
+    const wrong = await callFor(agent, "setup_vm", {
+      agreed_digest: "0123456789abcdef",
+    });
+
+    expect(wrong).toContain("not_agreed");
+    expect(existsSync(path.join(path.dirname(world.logs), "vm"))).toBeFalsy();
   }
 );

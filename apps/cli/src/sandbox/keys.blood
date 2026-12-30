@@ -1,0 +1,191 @@
+namespace purgatory
+
+/// A key that a command uses without seeing it, as `--key` asks for it.
+@derive(Eq)
+pub struct KeyWish {
+    /// The variable that the command reads it from.
+    pub name: str
+    /// Only these hosts get it.
+    pub hosts: Vec<str>
+}
+
+/// Where the keys of well-known services belong. Any other needs its host in the option.
+priv fn hosts_of_key(name: str) -> Vec<str> {
+    match name {
+        "ANTHROPIC_API_KEY" | "CLAUDE_CODE_OAUTH_TOKEN" => [gateway.CLAUDE_HOST],
+        "CODEX_API_KEY" | "OPENAI_API_KEY" => ["api.openai.com"],
+        "GEMINI_API_KEY" => ["generativelanguage.googleapis.com"],
+        "OPENROUTER_API_KEY" => ["openrouter.ai"],
+        "GROQ_API_KEY" => ["api.groq.com"],
+        "MISTRAL_API_KEY" => ["api.mistral.ai"],
+        "XAI_API_KEY" => ["api.x.ai"],
+        "DEEPSEEK_API_KEY" => ["api.deepseek.com"],
+        "GH_TOKEN" | "GITHUB_TOKEN" => ["api.github.com", "github.com"],
+        "NPM_TOKEN" => ["registry.npmjs.org"],
+        _ => [],
+    }
+}
+
+/// What `--key` means: `NAME`, or `NAME@HOST` with further hosts after commas. None when there is no name or no host in it.
+priv fn parse_key_wish(text: str) -> Option<KeyWish> {
+    let (name, given) = if text.contains("@") { let parts = text.split("@"); (parts[0].clone(), std.text.join(parts.slice(1, parts.len()), "@").split(",")) } else { (text.clone(), hosts_of_key(text)) }
+    if !is_variable(name) || is_own(name) || name == "PATH" || given.is_empty() { return .None }
+    let hosts: Vec<str> = []
+    for host in given {
+        // A key is for hosts with a name, and not for a group or for all of them.
+        if gateway.parse_network_rules(host)? != [gateway.NetworkRule.Host(host.clone())] { return .None }
+        if !hosts.contains(host) { hosts.push(host.clone()) }
+    }
+    .Some(KeyWish { name, hosts })
+}
+
+/// Whether it can be the name of a variable, and of a file.
+priv fn is_variable(name: str) -> bool {
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        let is_letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_'
+        if !is_letter && (i == 0 || byte < '0' || byte > '9') { return false }
+    }
+    !name.is_empty()
+}
+
+priv fn key_folder(purgatory: str) -> str { "$purgatory/keys" }
+
+/// Keeps a key for later commands. No command can read that folder.
+priv fn store_key(home: str, name: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = key_folder(purgatory_folder(home)?)
+    make_shared_folder(folder)?
+    std.sys.Fs.write_atomic("$folder/$name", std.bytes.of_str(value))?
+    set_mode("$folder/$name", ONLY_FOR_THE_USER)?
+}
+
+const ONLY_FOR_THE_USER: u16 = 0o600
+
+/// False when there is none with this name.
+priv fn remove_key(home: str, name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "${key_folder(purgatory_folder(home)?)}/$name"
+    if !is_variable(name) || !std.sys.Fs.exists(file)? { return false }
+    std.sys.Fs.remove(file)?
+    true
+}
+
+priv fn stored_keys(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = key_folder(purgatory_folder(home)?)
+    if !std.sys.Fs.exists(folder)? { return [] }
+    let names = [entry.name.clone() for entry in std.sys.Fs.list(folder)? if is_variable(entry.name)]
+    names.sort()
+    names
+}
+
+/// A key as it can stand in a header. None for anything else.
+priv fn whole_key(text: str) -> Option<str> {
+    let key = text.trim().clone()
+    if key.is_empty() { return .None }
+    for i in 0..key.len() { if key.byte(i) <= ' ' || key.byte(i) > '~' { return .None } }
+    .Some(key)
+}
+
+/// Purgatory's own memory, where the system keeps the variables that it was started with.
+pub shareable extern service OwnMemory {
+    fn find_variable(@ptr name: [u8]) -> u64 = "getenv";
+    fn fill(place: u64, byte: i32, length: std.ffi.CSize) -> u64 = "memset";
+}
+
+/// The variable of that name, or else the stored key.
+priv fn take_key(home: str, name: str) -> str needs { OwnMemory, std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let stored = "${key_folder(purgatory_folder(home)?)}/$name"
+    let text = take_variable(name) ?? (if std.sys.Fs.exists(stored)? { platform.text_at(stored) } else { "" })
+    whole_key(text) ?? fail .NoKey(name.clone())
+}
+
+/// The value of a variable. On macOS, every program can read what another one was started with, so the variable is empty from
+/// then on. None when it was before.
+priv fn take_variable(name: str) -> Option<str> needs { OwnMemory, std.sys.Env } {
+    let value = std.sys.Env.var(name)?
+    if value.is_empty() { return .None }
+    let place = OwnMemory.find_variable(std.bytes.of_str("$name\0"))
+    if place != 0 { let _ = OwnMemory.fill(place, 0, std.ffi.CSize.from_u64(value.len())) }
+    .Some(value)
+}
+
+/// The keys that these options ask for.
+priv fn keys_in(options: Vec<str>) -> Vec<KeyWish> {
+    let (launch, at) = (Launch { command: [] }, 0u64)
+    while at < options.len() { at = parse_option(mut launch, options, at) ?? options.len() }
+    launch.keys
+}
+
+/// Takes the variables for the keys of a server, which runs for long. Only its commands get them again.
+priv fn with_keys_taken(server: ServerOptions) -> ServerOptions needs { OwnMemory, std.sys.Env } {
+    let (environment, names): (Vec<str>, Vec<str>) = ([], [])
+    for wish in keys_in(server.launch) {
+        let .Some(value) = take_variable(wish.name) else { continue }
+        environment.push("${wish.name}=$value")
+        names.push(wish.name.clone())
+    }
+    if names.is_empty() { return server.clone() }
+    for entry in std.sys.Env.vars_bytes() {
+        let name = std.text.from_utf8_lossy(entry.key)
+        if !names.contains(name) { environment.push("$name=${std.text.from_utf8_lossy(entry.value)}") }
+    }
+    ServerOptions { environment: .Some(environment), ..server.clone() }
+}
+
+/// How the keys of well-known services begin. Some programs look at that.
+const KEY_PREFIXES: [str; 13] = ["sk-ant-api03-", "sk-ant-oat01-", "sk-proj-", "sk-or-v1-", "sk-", "github_pat_", "ghp_", "gho_", "ghs_", "glpat-", "gsk_", "npm_", "xai-"]
+
+/// What stands for a key in this sandbox, in all of its commands.
+priv fn placeholder_for(box: Sandbox, name: str, value: str) -> str {
+    let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${box.id} ${box.root} $name")))
+    for prefix in KEY_PREFIXES { if value.starts_with(prefix) { return "${prefix}purgatory${digest[0..32]}" } }
+    "purgatory${digest[0..32]}"
+}
+
+/// What a command gets instead of its keys.
+priv struct LentKeys {
+    keeper: gateway.Keeper = gateway.no_keeper()
+    /// The variables with the placeholders.
+    variables: Vec<(str, str)> = []
+    /// The file with the certificates that the command trusts. Empty without keys.
+    certificates: str = ""
+}
+
+/// Programs that check certificates read the file from one of these.
+const CERTIFICATE_VARIABLES: [str; 11] = [
+    "SSL_CERT_FILE", "NIX_SSL_CERT_FILE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "PIP_CERT", "CARGO_HTTP_CAINFO", "DENO_CERT",
+    "AWS_CA_BUNDLE", "CODEX_CA_CERTIFICATE",
+]
+
+const SYSTEM_CERTIFICATES: [str; 4] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
+
+/// The certificates that programs of the host trust, as far as they are in a file.
+priv fn system_certificates() -> str needs { std.sys.Env, std.sys.Fs } {
+    let known = [path.clone() for path in SYSTEM_CERTIFICATES if platform.is_there(path)]
+    platform.text_at(std.sys.Env.var("SSL_CERT_FILE") ?? known.get_cloned(0) ?? "").trim().clone()
+}
+
+/// Prepares everything for the keys of a command, and for the Codex login.
+priv fn lend_keys(box: Sandbox, home: str, launch: Launch) -> LentKeys needs { Machine } fails { Error, std.sys.IoError } {
+    let lent = LentKeys {}
+    let keys: Vec<gateway.Key> = []
+    for wish in launch.keys {
+        let value = take_key(home, wish.name)?
+        let placeholder = placeholder_for(box, wish.name, value)
+        lent.variables.push((wish.name.clone(), placeholder.clone()))
+        keys.push(gateway.Key { placeholder, value, hosts: wish.hosts.clone() })
+    }
+    if launch.codex_login { keys.push(lend_codex_login(box, home)?) }
+    if keys.is_empty() { return lent }
+    if platform.is_linux() && !gateway.can_reach_hosts() { fail .NoCurl }
+    lent.keeper = gateway.Keeper.new(keys, std.sys.Clock.wall())?
+    lent.certificates = "${box.temp()}/purgatory-${random_id()?}.pem"
+    // The command may write to this folder, but it can't know the name, and no link is followed.
+    let file = std.sys.Fs.open(lent.certificates, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, "${system_certificates()}\n${lent.keeper.certificate}")?
+    lent
+}
+
+priv fn delete_certificates(lent: LentKeys) needs { std.sys.Fs } {
+    if !lent.certificates.is_empty() { std.sys.Fs.remove(lent.certificates) ?? () }
+}

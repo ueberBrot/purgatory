@@ -2,10 +2,11 @@ Package {
     name: "gateway"
     caps: [.Fs]
     test_caps: [.Net, .Scheduler]
-    ffi: Ffi { symbols: ["freeifaddrs", "getifaddrs", "memcpy"] }
+    ffi: Ffi { symbols: ["dlopen", "dlsym", "freeifaddrs", "getifaddrs", "memcpy", "@indirect"] }
     deps: [
         Dep { name: "plain_text" }
         Dep { name: "platform", caps: [.Fs], allow_ffi: true }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

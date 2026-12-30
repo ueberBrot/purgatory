@@ -1,0 +1,170 @@
+namespace gateway
+
+/// The library that `curl` is made of. macOS and nearly every Linux has it, and gets its updates with the system. Purgatory
+/// loads it only in the process that needs it.
+pub shareable extern service CurlLoading {
+    fn open_library(@ptr path: [u8], mode: i32) -> u64 = "dlopen"
+    fn find_symbol(library: u64, @ptr name: [u8]) -> u64 = "dlsym"
+}
+
+/// Its functions, as in `curl/easy.h`. The first argument is where the function is.
+///
+/// Two of them take the last argument in the way of a function that has any number of them. On a Mac with Apple silicon, that
+/// is the first place behind the eight that go into registers, which is why there are six empty ones before it.
+pub shareable extern service Curl {
+    @indirect fn make(fp: u64) -> u64
+    @indirect fn add_text(fp: u64, list: u64, @ptr text: [u8]) -> u64
+    @indirect fn set_number(fp: u64, handle: u64, option: u32, value: u64) -> u32
+    @indirect fn set_text(fp: u64, handle: u64, option: u32, @ptr value: [u8]) -> u32
+    @indirect fn get_number(fp: u64, handle: u64, what: u32, @ptr mut value: [i32]) -> u32
+    @indirect fn set_number_behind(fp: u64, handle: u64, option: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, value: u64) -> u32
+    @indirect fn set_text_behind(fp: u64, handle: u64, option: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, @ptr value: [u8]) -> u32
+    @indirect fn get_number_behind(fp: u64, handle: u64, what: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, @ptr mut value: [i32]) -> u32
+    @indirect fn perform(fp: u64, handle: u64) -> u32
+    @indirect fn send(fp: u64, handle: u64, @ptr bytes: [u8], length: u64, @ptr mut moved: [u64]) -> u32
+    @indirect fn receive(fp: u64, handle: u64, @ptr mut bytes: [u8], length: u64, @ptr mut moved: [u64]) -> u32
+}
+
+/// Distributions name it by the library that it encrypts with.
+const CURL_LIBRARIES: [str; 3] = ["libcurl.so.4", "libcurl-gnutls.so.4", "/usr/lib/libcurl.4.dylib"]
+/// `RTLD_NOW`
+const LOADED_AT_ONCE: i32 = 2
+
+/// `CURLOPT_…`
+const URL: u32 = 10_002
+const PROXY: u32 = 10_004
+const RESOLVE: u32 = 10_203
+const SSLVERSION: u32 = 32
+const CONNECTTIMEOUT: u32 = 78
+const HTTP_VERSION: u32 = 84
+const NOSIGNAL: u32 = 99
+const CONNECT_ONLY: u32 = 141
+/// `CURLINFO_ACTIVESOCKET`
+const ACTIVESOCKET: u32 = 0x500_000 + 44
+
+/// `CURLE_AGAIN`
+const NOT_NOW: u32 = 81
+/// What is wrong with the certificate, or with how the host begins to encrypt.
+const NO_PROOF: [u32; 7] = [35, 51, 58, 60, 77, 83, 91]
+
+/// A connection of the library.
+@derive(Copy)
+priv struct Reached { library: u64, handle: u64 }
+
+pub fn Reached.at(reached: Reached, name: str) -> u64 needs { CurlLoading } { CurlLoading.find_symbol(reached.library, std.bytes.of_str("$name\0")) }
+
+pub fn Reached.number(reached: Reached, option: u32, value: u64) -> bool needs { Curl, CurlLoading } {
+    let set = reached.at("curl_easy_setopt")
+    (if platform.is_linux() { Curl.set_number(set, reached.handle, option, value) } else { Curl.set_number_behind(set, reached.handle, option, 0, 0, 0, 0, 0, 0, value) }) == 0
+}
+
+pub fn Reached.text(reached: Reached, option: u32, value: str) -> bool needs { Curl, CurlLoading } {
+    let (set, bytes) = (reached.at("curl_easy_setopt"), std.bytes.of_str("$value\0"))
+    (if platform.is_linux() { Curl.set_text(set, reached.handle, option, bytes) } else { Curl.set_text_behind(set, reached.handle, option, 0, 0, 0, 0, 0, 0, bytes) }) == 0
+}
+
+pub fn Reached.socket(reached: Reached) -> i32 needs { Curl, CurlLoading } {
+    let (get, found) = (reached.at("curl_easy_getinfo"), [-1i32; 1])
+    let _ = if platform.is_linux() { Curl.get_number(get, reached.handle, ACTIVESOCKET, mut found) } else { Curl.get_number_behind(get, reached.handle, ACTIVESOCKET, 0, 0, 0, 0, 0, 0, mut found) }
+    found[0]
+}
+
+/// The first byte that the helper of a `SecureLine` says. After `CONNECTED`, all bytes are those of the host.
+const CONNECTED: str = "+"
+const UNPROVEN: str = "?"
+const SILENT: str = "-"
+
+/// Is the helper of a `SecureLine`: connects to one of the `addresses` of `host`, which are parted by commas, and moves bytes
+/// between it and `socket`. Answers its exit status.
+pub fn reach_host(socket: str, host: str, addresses: str) -> u8
+    needs { Curl, CurlLoading, std.os.Libc, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let purgatory = std.os.unix_connect_nonblocking(socket) catch { std.os.Errno { code } => fail std.sys.io_of(code, socket) }
+    defer std.sys.Net.close_quiet(move purgatory)
+    let reached = connected(host, addresses) catch {
+        why => {
+            std.sys.Net.send(purgatory, if why is .NotVerified { UNPROVEN } else { SILENT })?
+            return 1
+        }
+    }
+    std.sys.Net.send(purgatory, CONNECTED)?
+    let raw = reached.socket()
+    if raw < 0 { return 1 }
+    let server = std.os.from_raw(raw)
+    // The library closes it.
+    defer { let _ = std.os.into_raw(move server) }
+    let waiter = Waiter.new()?
+    defer waiter.close()
+    waiter.watch(purgatory, .Client)?
+    waiter.watch(server, .Server)?
+    reached.carry(purgatory, mut waiter)?
+}
+
+/// Whether there is a library that `SecureLines` can use.
+pub fn can_reach_hosts() -> bool needs { CurlLoading } { curl_library() != 0 }
+
+priv fn curl_library() -> u64 needs { CurlLoading } {
+    for name in CURL_LIBRARIES {
+        let library = CurlLoading.open_library(std.bytes.of_str("$name\0"), LOADED_AT_ONCE)
+        if library != 0 && CurlLoading.find_symbol(library, std.bytes.of_str("curl_easy_perform\0")) != 0 { return library }
+    }
+    0
+}
+
+priv fn connected(host: str, addresses: str) -> Reached needs { Curl, CurlLoading } fails { Unreached } {
+    let library = curl_library()
+    if library == 0 { fail .NoAnswer }
+    let reached = Reached { library, handle: 0 }
+    reached.handle = Curl.make(reached.at("curl_easy_init"))
+    let known = Curl.add_text(reached.at("curl_slist_append"), 0, std.bytes.of_str("$host:443:$addresses\0"))
+    let is_ready = reached.text(URL, "https://$host/") && reached.text(PROXY, "") && reached.number(RESOLVE, known) && reached.number(NOSIGNAL, 1)
+        && reached.number(CONNECTTIMEOUT, CONNECT_SECONDS) && reached.number(HTTP_VERSION, 2) && reached.number(SSLVERSION, 6) && reached.number(CONNECT_ONLY, 1)
+    if !is_ready { fail .NoAnswer }
+    let code = Curl.perform(reached.at("curl_easy_perform"), reached.handle)
+    if code != 0 { fail if (NO_PROOF.any() { known => known == code }) { Unreached.NotVerified } else { Unreached.NoAnswer } }
+    reached
+}
+
+/// Moves bytes both ways until one of them ends. Fails when the host was cut off.
+pub fn Reached.carry(reached: Reached, purgatory: std.os.Fd, mut waiter: Waiter) -> u8
+    needs { Curl, CurlLoading, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let (send, receive) = (reached.at("curl_easy_send"), reached.at("curl_easy_recv"))
+    let up = Flow { bytes: std.bytes.Bytes.new() }
+    let down = Flow { bytes: std.bytes.Bytes.new() }
+    let moved: [u64; 1] = [0]
+    let room: Vec<u8> = Vec.filled(MOVED_AT_ONCE, 0u8)
+    loop {
+        let was_quiet = true
+        if up.sent == up.bytes.len() {
+            up.bytes.clear()
+            up.sent = 0
+            let has_ended = try { std.sys.Net.recv_upto(purgatory, mut up.bytes, MOVED_AT_ONCE)? == 0 } catch {
+                std.sys.IoError { kind, .. } if kind is .WouldBlock => false,
+                _ => ?,
+            }
+            if has_ended { return 0 }
+        }
+        if up.sent < up.bytes.len() {
+            let code = Curl.send(send, reached.handle, up.bytes.view_of()[up.sent..up.bytes.len()], up.bytes.len() - up.sent, mut moved)
+            if code == 0 {
+                up.sent += moved[0]
+                was_quiet = false
+            } else if code != NOT_NOW { return 1 }
+        }
+        if down.sent < down.bytes.len() {
+            if down.send(purgatory)? { was_quiet = false }
+        } else {
+            down.bytes.clear()
+            down.sent = 0
+            let code = Curl.receive(receive, reached.handle, mut room, MOVED_AT_ONCE, mut moved)
+            if code == 0 {
+                was_quiet = false
+                if moved[0] == 0 { return 0 }
+                down.bytes.push_bytes(room[0..moved[0]])
+            } else if code != NOT_NOW { return 1 }
+        }
+        // The library can still hold something that the socket doesn't tell of.
+        if was_quiet { let _ = waiter.wait(.Some(1)) }
+    }
+}

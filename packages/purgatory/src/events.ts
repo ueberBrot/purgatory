@@ -13,12 +13,15 @@ import type { PurgatoryProject } from "./call.ts";
  * - `other_network`: it leads into another network, such as that of a VPN. Only an `allow` with exactly this host helps.
  * - `not_https`: the connection was not HTTPS, or did not name its host.
  * - `plain_http`: the command asked for an `http://` URL.
+ * - `certificate_refused`: the command does not accept the certificate that Purgatory needs to put a key into its requests.
+ * - `not_verified`: it could not prove who it is, so it did not get the key.
  * - `no_address`: its address was not found.
  * - `no_answer`: it did not answer.
  * - `no_network`: Purgatory could not tell which addresses are in your own network.
  * - `port_taken`: another program had this local port, which the command wanted to serve on.
  */
 export type RefusalReason =
+  | "certificate_refused"
   | "no_address"
   | "no_answer"
   | "no_network"
@@ -26,6 +29,7 @@ export type RefusalReason =
   | "not_allowed"
   | "not_https"
   | "not_public"
+  | "not_verified"
   | "other_network"
   | "plain_http"
   | "port_taken";

@@ -35,6 +35,7 @@ test("the optional MCP client receives push and poll, reads resources and review
   await using writer = await connectPurgatoryMcp({
     ...options,
     env: { EXACT: "deliberate", NODE_PATH: process.env.NODE_PATH },
+    keys: [{ hosts: ["a.example"], name: "MY_KEY", value: "secret" }],
     log: true,
     logOutput: false,
   });
@@ -91,12 +92,12 @@ test("the optional MCP client receives push and poll, reads resources and review
 
   const command = await writer.call("run", {
     sandbox,
-    command: 'echo "$EXACT $NODE_PATH"; exit 3',
+    command: 'echo "$EXACT $NODE_PATH $MY_KEY"; exit 3',
   });
 
   expect(command.isError).toBeTruthy();
   expect(JSON.stringify(command.content)).toContain(
-    "deliberate /explicit/node/path"
+    "deliberate /explicit/node/path purgatory"
   );
 
   const ended = await one(done);

@@ -1,6 +1,6 @@
 ---
-title: Allow hosts, ports, and logins
-description: Allow the hosts, ports, logins, and variables a command needs.
+title: Allow hosts, ports, and keys
+description: Allow the hosts, ports, keys, logins, and variables a command needs.
 ---
 
 A command cannot reach any host or local port until you allow it. After the command ends, Purgatory names each host that it blocked:
@@ -39,9 +39,41 @@ purgatory: example.com can't be reached: it doesn't answer.
 ```
 
 - Use `https://`. Plain `http://` does not work.
-- Make sure that the program uses the variable `HTTPS_PROXY`. curl, git, npm, and the `fetch` of Node.js do.
+- Make sure that the program uses the variable `HTTPS_PROXY`. curl, git, npm, and the `fetch` of Node.js 24 or later do.
 - For a host behind a VPN, allow its exact name. A wildcard or `internet` does not include it.
 - If a program on macOS reports a certificate error, add `--macos-certificates`. With this option, macOS also fetches URLs that certificates name. These requests go around the sandbox and your allowed hosts.
+
+## Keys and tokens
+
+With `--key`, a command can use an API key or a token without seeing it. Store the key once, and then pass its name:
+
+```sh
+purgatory key set OPENAI_API_KEY    # asks for the key
+purgatory run --key OPENAI_API_KEY npm run evals
+```
+
+In the sandbox, the variable `OPENAI_API_KEY` holds a placeholder. When the command sends it to `api.openai.com`, Purgatory replaces it with the real key. The placeholder is worth nothing anywhere else.
+
+Purgatory knows the hosts of these keys, and allows them:
+
+`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `NPM_TOKEN`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`
+
+For any other key, name its hosts:
+
+```sh
+purgatory run --key MY_TOKEN@api.example.com,files.example.com npm test
+```
+
+Purgatory keeps stored keys in `~/.purgatory/keys`, as files that only your user can read. Commands in the sandbox cannot read them. `purgatory key list` shows the names, and `purgatory key remove NAME` deletes a key. If you set the variable in your shell, Purgatory uses that value first. On macOS, a command can read the variables of your other programs, so a stored key is safer.
+
+A command can still use the key for any request to its hosts. If a key can delete things there, so can the command. Give the key only the permissions that the command needs.
+
+### If a key does not work
+
+- The program must send the key in a header, such as `Authorization` or `X-Api-Key`. Purgatory does not replace it in a URL or in the body of a request.
+- To change the header, Purgatory reads the requests to the hosts of the key. For that, it gives the command a certificate of its own in `SSL_CERT_FILE` and similar variables. A program that brings its own list of certificates refuses it.
+- The program must support TLS 1.3. The `python3` of macOS does not.
+- If nothing helps, pass the key itself with `--env MY_TOKEN`. Then the command can read it.
 
 ## Dev servers
 
@@ -67,10 +99,11 @@ With `--auth ssh-push`, git can also push new branches, and push to them again. 
 
 A push goes out without your review, and a new branch can start your CI. To review first, use [`purgatory accept --branch`](../review/#keep-commits) and push from your project.
 
-For `https://` remotes on GitHub, or for `gh`, pass a token:
+For `https://` remotes on GitHub, or for `gh`, use a token:
 
 ```sh
-purgatory run --allow github --env GH_TOKEN sh -c 'gh auth setup-git && git fetch'
+purgatory key set GH_TOKEN
+purgatory run --allow github --key GH_TOKEN sh -c 'gh auth setup-git && git fetch'
 ```
 
 Any command in the sandbox can use this token. Make a [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) for one repository.
@@ -83,4 +116,4 @@ A command does not see the variables of your shell. Pass the ones that it needs:
 purgatory run --env CI=1 --env MY_TOKEN npm test    # MY_TOKEN keeps your value
 ```
 
-For the logins of coding agents, see [Use a coding agent](../coding-agents/).
+A command can read each variable that you pass this way. For keys, use [`--key`](#keys-and-tokens). For the logins of coding agents, see [Use a coding agent](../coding-agents/).

@@ -28,7 +28,7 @@ priv fn with_apple_git(path: str) -> str needs { std.sys.Fs } {
 /// The whole environment of a command, as `NAME=VALUE`. Everything else on the host may be a secret, so a command gets
 /// more only when the user `asked` for it: `NAME=VALUE`, or `NAME` for the host's value. The host's own home, temp folder
 /// and proxy are out of reach, so for those `NAME` changes nothing.
-priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyAddress, allow: Vec<gateway.NetworkRule> = [], ssh: Option<SshDoor> = .None) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyAddress, allow: Vec<gateway.NetworkRule> = [], ssh: Option<SshDoor> = .None, lent: LentKeys = LentKeys {}) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let values: Map<str, str> = Map.new()
     values.insert("HOME", box.home())
     let in_machine = box.isolation is .Vm
@@ -56,6 +56,7 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyA
     }
     // The macOS service that checks certificates is out of reach, because it fetches addresses outside the sandbox.
     if !in_machine && !platform.is_linux() { values.insert("SSL_CERT_FILE", "/etc/ssl/cert.pem") }
+    if !lent.certificates.is_empty() { for name in CERTIFICATE_VARIABLES { values.insert(name.clone(), lent.certificates.clone()) } }
     // Cargo from rustup does nothing without its toolchains. They can only be read, but a relative
     // path would lead into the copy.
     let toolchains = std.sys.Env.var("RUSTUP_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.rustup"
@@ -72,6 +73,7 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyA
             (name, .None) => if !is_own(name) && std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) },
         }
     }
+    for (name, placeholder) in lent.variables { values.insert(name.clone(), placeholder.clone()) }
     ["$name=${values.get_cloned(name) ?? ""}" for name in values.keys_view()]
 }
 

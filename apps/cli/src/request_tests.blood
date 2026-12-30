@@ -62,8 +62,8 @@ test "help is about Purgatory only before the command begins" {
 }
 
 /// Some of the words that mean something to Purgatory, or almost do.
-const WORDS: [str; 34] = [
-    "run", "exec", "diff", "accept", "discard", "ui", "logs", "list", "create", "mcp", "config", "guide", "help", "add", "init", "--allow", "--auth",
+const WORDS: [str; 38] = [
+    "run", "exec", "diff", "accept", "discard", "ui", "logs", "list", "create", "mcp", "config", "guide", "help", "add", "init", "key", "set", "--key", "OPENAI_API_KEY", "--allow", "--auth",
     "--cwd=src", "--env", "--listen", "--log", "--no-log-output", "--json", "--otel", "--merge", "--theme", "--project", "--", "-", "", "npm", "codex", "3000", "ab12",
 ]
 
@@ -157,12 +157,33 @@ test "only a new run can accept by itself" {
 test "only a new sandbox can have a machine" {
     assert parse_request(["run", "--vm", "ls", "--vm"])? == .Run { launch: Launch { command: ["ls", "--vm"] }, accept: false, log: LogWish {}, isolation: .Vm }
     assert parse_request(["create", "--vm", "--json"])? == .Create { json: true, log: LogWish {}, isolation: .Vm }
-    assert complaint(["exec", "ab12", "--vm", "ls"]).contains("only for a new sandbox") && complaint(["mcp", "--vm"]) != ""
+    assert complaint(["exec", "ab12", "--vm", "ls"]).contains("only for a new sandbox")
+    assert parse_request(["mcp", "--vm"])? == .Mcp(ServerOptions { isolation: .Vm })
+    assert complaint(["mcp", "--vm", "--read-only"]) != ""
+}
+
+test "virtual machines are set up only as somebody wants it" {
+    assert parse_request(["vm", "setup"])? == .VmSetup(SetupWish {})
+    assert parse_request(["vm", "setup", "--plan", "--json"])? == .VmSetup(SetupWish { only_plan: true, json: true })
+    assert parse_request(["vm", "setup", "--yes", "--digest", "ab", "--without-homebrew"])? == .VmSetup(SetupWish { agreed: true, digest: .Some("ab"), without_homebrew: true })
+    assert parse_request(["vm", "setup", "--digest=ab"])? == .VmSetup(SetupWish { digest: .Some("ab") })
+    for line in ["vm", "vm remove", "vm setup now", "vm setup --allow npm", "vm setup --digest"] { assert complaint(line.split(" ")) != "" }
 }
 
 test "lending a login allows its hosts" {
     let launch = Launch { command: ["codex"], codex_login: true, allow: gateway.parse_network_rules("codex") ?? [] }
     assert parse_request(["run", "--auth", "codex", "--", "codex"])? == .Run { launch, accept: false, log: LogWish {} }
+}
+
+test "a key comes with its hosts, and never on the command line" {
+    let keys: Vec<KeyWish> = [KeyWish { name: "OPENAI_API_KEY", hosts: ["api.openai.com"] }, KeyWish { name: "MY_KEY", hosts: ["a.b", "c.d"] }]
+    let launch = Launch { command: ["ls"], keys, allow: [.Host("api.openai.com"), .Host("a.b"), .Host("c.d")] }
+    assert parse_request(["run", "--key", "OPENAI_API_KEY", "--key=MY_KEY@a.b,c.d", "ls"])? == .Run { launch, accept: false, log: LogWish {} }
+    assert complaint(["run", "--key", "MY_KEY", "ls"]).contains("MY_TOKEN@api.example.com") && complaint(["run", "--key", "OPENAI_API_KEY=x", "ls"]).contains("never belongs here")
+    assert complaint(["run", "--key", "MY_KEY@a.b", "--key", "MY_KEY@c.d", "ls"]).contains("twice")
+    assert parse_request(["mcp", "--key", "OPENAI_API_KEY"])? == .Mcp(ServerOptions { launch: ["--key", "OPENAI_API_KEY"] })
+    assert parse_request(["key", "set", "A"])? == .KeySet("A") && parse_request(["key", "list"])? == .KeyList && parse_request(["key", "remove", "A"])? == .KeyRemove("A")
+    for line in ["key", "key add", "key set", "key set A sk-1", "key set ../A", "key list A", "key remove"] { assert complaint(line.split(" ")) != "" }
 }
 
 test "a new sandbox can have its own log settings" {

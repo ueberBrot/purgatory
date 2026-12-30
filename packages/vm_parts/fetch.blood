@@ -17,6 +17,22 @@ pub enum Stage {
     Downloading
     Checking
     Unpacking
+    /// Homebrew installs the library, or Debian its packages. Then `of` is 100, or 0 when nobody knows how far it is.
+    Installing
+}
+
+/// Such as "Downloading Debian: 12 of 30 MB".
+pub fn Progress.text(progress: Progress) -> str {
+    let name = match progress.part { .Library => "libkrun", .Kernel => "the kernel", .System => "Debian", .Node => "Node.js" }
+    let whole = std.num.max(progress.of, 1)
+    match progress.stage {
+        .Waiting => "Waiting for another Purgatory that sets up virtual machines",
+        .Downloading => "Downloading $name: ${progress.done / 1_000_000} of ${size_text(progress.of)}",
+        .Checking => "Checking $name",
+        .Unpacking => "Unpacking $name",
+        .Installing if progress.part is .Library => "Homebrew is installing $name",
+        .Installing => "Making the disk with Debian's packages: ${progress.done * 100 / whole}%",
+    }
 }
 
 /// Why a part didn't arrive. Whatever the reason is, no half of it is left in its place.
@@ -28,6 +44,9 @@ pub enum Problem {
     /// It isn't the file that Purgatory knows.
     WrongSum { part: str, url: str }
     NotUnpacked { part: str, reason: str }
+    HomebrewFailed { reason: str }
+    /// The machine that makes the disk for the others said this at last.
+    DiskNotMade { reason: str }
 }
 
 pub fn Problem.trouble(problem: Problem) -> plain_text.Trouble {
@@ -37,6 +56,8 @@ pub fn Problem.trouble(problem: Problem) -> plain_text.Trouble {
         .NotDownloaded { part, reason } => plain_text.trouble_of("$part can't be downloaded: $reason", "Check your connection, then try again. It goes on where it stopped."),
         .WrongSum { part, url } => plain_text.trouble_of("The download of $part isn't the file that Purgatory expects, so it was deleted.", "Try again. If it happens again, something between you and this address changes it: $url"),
         .NotUnpacked { part, reason } => plain_text.trouble_of("$part can't be unpacked: $reason", "Check that the disk isn't full, then try again."),
+        .HomebrewFailed(reason) => plain_text.trouble_of("Homebrew couldn't install libkrun: $reason", "Run 'brew install libkrun' to see more. Or let Purgatory download it by itself: purgatory vm setup --without-homebrew"),
+        .DiskNotMade(reason) => plain_text.trouble_of("The disk for virtual machines couldn't be made: $reason", "Check your connection, then try again. The downloads so far stay."),
     }
 }
 
@@ -49,6 +70,8 @@ pub fn size_text(bytes: u64) -> str {
 
 const LOOK_AGAIN_NS: u64 = 100_000_000
 const HASHED_AT_ONCE: u64 = 4_194_304
+/// What a program says beyond that is forgotten, the oldest first.
+const MOST_COMPLAINTS: u64 = 65_536
 
 /// Gets the parts that aren't there yet into `folder`, one after the other. `goes_on` hears how far it is,
 /// several times a second, and answers whether to go on. What was downloaded before a no stays, and the next call goes on from
@@ -57,18 +80,36 @@ pub fn fetch_parts(parts: Vec<Part>, folder: str, goes_on: Progress -> bool)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
 {
     if parts.is_empty() { return }
-    std.sys.Fs.make_dir_all("$folder/downloads")?
-    let lock = std.sys.Fs.open("$folder/downloads/lock", .ReadWriteCreateNoFollow)?
+    let lock = hold_folder(folder, goes_on)?
     defer std.sys.Fs.close_quiet(move lock)
-    while !takes_lock(lock)? {
-        if !goes_on(Progress { part: parts[0].kind, stage: .Waiting, done: 0, of: 0 }) { fail .Cancelled }
-        std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS))
-    }
     // The other Purgatory may have got them meanwhile.
     let missing = [part.clone() for part in parts if !part.is_there(folder)]
-    let needed = Plan { library: .Download, downloads: missing.clone() }.room()
+    let needed = Plan { library: .Download, downloads: missing.clone(), makes_disk: false }.room()
     if free_room(folder) is .Some(free) && free < needed { fail .NoRoom { needed, free } }
     for part in missing { fetch_part(part, folder, goes_on)? }
+}
+
+/// Waits until no other Purgatory changes something in `folder`. None does until the answer is closed.
+pub fn hold_folder(folder: str, goes_on: Progress -> bool) -> std.os.Fd needs { std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$folder/downloads")?
+    let lock = std.sys.Fs.open("$folder/downloads/lock", .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    while !takes_lock(lock)? {
+        if !goes_on(Progress { part: .Library, stage: .Waiting, done: 0, of: 0 }) { fail .Cancelled }
+        std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS))
+    }
+    lock
+}
+
+/// Runs what a plan has for Homebrew. The user has agreed to the plan already, so Homebrew doesn't ask again.
+pub fn install_library(command: Vec<str>, goes_on: Progress -> bool) needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let args: Vec<str> = ["HOMEBREW_NO_ASK=1", "HOMEBREW_NO_COLOR=1"]
+    args.append_cloned(command)
+    let ran = run_until(std.sys.Command { args, ..std.sys.command("/usr/bin/env") }, { => goes_on(Progress { part: .Library, stage: .Installing, done: 0, of: 0 }) })?
+    let .Some(said) = ran else { return }
+    // Its warnings come before its error, and advice after that.
+    let lines = [line.trim().clone() for line in said.lines() if !line.trim().is_empty()]
+    fail .HomebrewFailed { reason: lines.find({ line => line.starts_with("Error: ") }) ?? lines.pop() ?? "it said nothing." }
 }
 
 priv fn takes_lock(lock: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -142,9 +183,12 @@ priv fn run_until(command: std.sys.Command, goes_on: () -> bool) -> Option<str>
     let said = std.bytes.Bytes.new()
     loop {
         if !goes_on() { fail .Cancelled }
-        if child.wait_within(LOOK_AGAIN_NS)? is .Some(exit) {
-            // These programs say one line or two, which the pipe holds until here.
-            let _ = child.read_stderr_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }
+        let ended = child.wait_within(LOOK_AGAIN_NS)?
+        // A full pipe would hold the program up.
+        while (child.read_stderr_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {
+            if said.len() > MOST_COMPLAINTS { said.consume(said.len() - MOST_COMPLAINTS) }
+        }
+        if ended is .Some(exit) {
             let _ = goes_on()
             if exit == .Code(0) { return .None }
             let reason = std.text.from_utf8_lossy(said.view_of()).trim().clone()
@@ -172,7 +216,7 @@ priv fn sum_of(part: Part, file: str, goes_on: Progress -> bool) -> str needs { 
 priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
     needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
 {
-    let inside: Vec<str> = match part.unpacking { .Whole => [], .Files(files) => [name.clone() for (name, _) in files], .Piece { file: name, .. } => [name.clone()] }
+    let inside: Vec<str> = match part.unpacking { .Whole => [], .Files(files) => [name.clone() for (name, _) in files], .Piece { file: name, .. } => [name.clone()], .Kept(name) => return std.sys.Fs.rename(file, "$new/$name")? }
     let into = if part.unpacking is .Whole { "$new/$ROOT_FOLDER" } else { new.clone() }
     std.sys.Fs.make_dir_all(into)?
     let longest = if inside.is_empty() { "" } else { "$new/${inside[0]}" }
@@ -184,6 +228,7 @@ priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
     if ran is .Some(reason) { fail .NotUnpacked { part: part.name.clone(), reason } }
     match part.unpacking {
         .Whole => std.sys.Fs.rename(file, "$new/$ROOT_ARCHIVE")?,
+        .Kept => {}
         .Files(files) => {
             for (name, wanted) in files { if name != wanted { std.sys.Fs.rename("$new/$name", "$new/$wanted")? } }
             for (name, wanted) in files { if name.contains("/") && platform.is_there("$new/${first_step(name)}") { std.sys.Fs.remove_tree("$new/${first_step(name)}")? } }

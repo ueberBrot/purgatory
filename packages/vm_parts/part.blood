@@ -10,6 +10,8 @@ pub enum Kind {
     Kernel
     /// The Linux that commands see.
     System
+    /// Node.js, which most coding agents need. That of Debian is older, and its `fetch` can't use the proxy.
+    Node
 }
 
 /// Something to download. Its version is fixed, so everybody gets the same bytes, whenever they ask.
@@ -47,6 +49,8 @@ priv enum Key {
 priv enum Unpacking {
     /// All files, into `ROOT_FOLDER`. The archive itself stays beside it, because only that knows the owners of the files.
     Whole
+    /// The archive itself, with this name.
+    Kept { name: str }
     /// These files of an archive, each with the name that it gets.
     Files(Vec<(str, str)>)
     /// The kernel is one piece of this file in an archive.
@@ -59,10 +63,11 @@ pub const STARTER_FILE: str = "libkrun_init.dylib"
 pub const KERNEL_FILE: str = "Image"
 pub const ROOT_FOLDER: str = "root"
 pub const ROOT_ARCHIVE: str = "root.tar.gz"
+pub const NODE_ARCHIVE: str = "node.tar.xz"
 
 /// The parts for this computer. None where Purgatory has no virtual machines yet.
 pub fn all_parts() -> Vec<Part> {
-    if std.os.target() is .MacOs { [library(), kernel(), system()] } else { [] }
+    if std.os.target() is .MacOs { [library(), kernel(), system(), node()] } else { [] }
 }
 
 /// The file that Homebrew installs, from Homebrew's own server. The libkrun project offers its source only.
@@ -101,6 +106,20 @@ priv fn system() -> Part {
         unpacking: .Whole, unpacked_length: 103_475_200,
     }
 }
+
+/// The official build, in the version with long support.
+priv fn node() -> Part {
+    Part {
+        kind: .Node, name: "Node.js", version: "24.24.0", from: "the Node.js project", license: "MIT",
+        url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.xz",
+        bytes: 31_173_808, installed_bytes: 31_173_808,
+        sum: "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31",
+        unpacking: .Kept(NODE_ARCHIVE), unpacked_length: 31_173_808,
+    }
+}
+
+/// Whether it is only needed to make the disk of the machines, and can go after that.
+pub fn Part.is_for_disk(part: Part) -> bool { part.kind is .System | .Node }
 
 /// Where the part is in the folder with all of them. It is there only when all of it is.
 pub fn Part.place(part: Part, folder: str) -> str { "$folder/${part.name}-${part.version}" }
