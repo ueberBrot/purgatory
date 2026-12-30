@@ -48,38 +48,13 @@ curl -fsSL https://ueberbrot.github.io/purgatory/install.sh | sh
 
 Then connect your agent over [MCP](https://modelcontextprotocol.io), the standard way for agents to call tools:
 
-<details>
-<summary>Claude Code</summary>
-
-Run this command, and restart Claude Code:
+Run the command for your agent, and restart the agent:
 
 ```sh
 purgatory mcp add claude
-```
-
-</details>
-
-<details>
-<summary>Codex</summary>
-
-Run this command, and restart Codex:
-
-```sh
 purgatory mcp add codex
-```
-
-</details>
-
-<details>
-<summary>Pi</summary>
-
-Run this command, and restart Pi:
-
-```sh
 purgatory mcp add pi
 ```
-
-</details>
 
 <details>
 <summary>Another agent</summary>
@@ -117,7 +92,8 @@ The [documentation](https://ueberbrot.github.io/purgatory/docs/install/) explain
 - [Install with npm, or build from source](https://ueberbrot.github.io/purgatory/docs/install/)
 - [Review and accept changes](https://ueberbrot.github.io/purgatory/docs/review/)
 - [Run an agent inside the sandbox](https://ueberbrot.github.io/purgatory/docs/coding-agents/)
-- [Allow hosts, ports, and logins](https://ueberbrot.github.io/purgatory/docs/network/)
+- [Allow hosts, ports, and keys](https://ueberbrot.github.io/purgatory/docs/network/)
+- [Use a virtual machine](https://ueberbrot.github.io/purgatory/docs/virtual-machines/)
 - [Logs and settings](https://ueberbrot.github.io/purgatory/docs/logs/)
 - [Scripts and TypeScript](https://ueberbrot.github.io/purgatory/docs/programs/)
 - [Limits](https://ueberbrot.github.io/purgatory/docs/limits/)

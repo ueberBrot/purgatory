@@ -15,14 +15,12 @@
   aspect-ratio: 2000 / 880;
 }
 .city img {
-  display: block;
   width: 100%;
   height: auto;
   pointer-events: none;
 }
 .city .roof {
   position: absolute;
-  height: auto;
 }
 .city canvas {
   position: absolute;
@@ -177,13 +175,8 @@
   .city {
     display: contents;
   }
-  .acts {
+  .names {
     order: 1;
-  }
-  .names {
-    order: 2;
-  }
-  .names {
     position: static;
     display: flex;
     flex-wrap: wrap;
@@ -191,8 +184,7 @@
     gap: 0.35rem 0.9rem;
     margin-top: var(--s3);
   }
-  .names li,
-  [data-state] .names li {
+  .names li {
     position: static;
     translate: none;
   }
@@ -211,8 +203,5 @@
   }
   .above .owner {
     top: 0;
-  }
-  .below .owner {
-    bottom: 0;
   }
 }

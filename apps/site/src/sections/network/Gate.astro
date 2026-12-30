@@ -17,14 +17,8 @@ const [wall, far, grid] = await Promise.all([
     aria-label="A city gate with a portcullis. Behind it, a road leads to the host."
   >
     <div class="opening">
-      <img class="far" loading="lazy" src={far.src} alt="" draggable="false" />
-      <img
-        class="grid"
-        loading="lazy"
-        src={grid.src}
-        alt=""
-        draggable="false"
-      />
+      <img class="far" loading="lazy" src={far.src} alt="" />
+      <img class="grid" loading="lazy" src={grid.src} alt="" />
     </div>
     <img
       class="wall"
@@ -33,7 +27,6 @@ const [wall, far, grid] = await Promise.all([
       width={wall.width}
       height={wall.height}
       alt=""
-      draggable="false"
     />
     <div class="hand"></div>
   </div>

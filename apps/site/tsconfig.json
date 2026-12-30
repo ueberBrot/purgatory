@@ -1,10 +1,6 @@
 {
   "extends": "astro/tsconfigs/strict",
   "compilerOptions": {
-    "allowImportingTsExtensions": true,
-    "noUncheckedIndexedAccess": true,
-    "types": ["bun"]
-  },
-  "include": [".astro/types.d.ts", "**/*"],
-  "exclude": ["dist"]
+    "noUncheckedIndexedAccess": true
+  }
 }

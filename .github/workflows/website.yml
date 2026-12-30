@@ -25,14 +25,13 @@ jobs:
       - uses: ./.github/actions/setup-typescript
       - run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check and build the website
-        working-directory: apps/site
         env:
           OWNER: ${{ github.repository_owner }}
           NAME: ${{ github.event.repository.name }}
         run: |
-          vp install --frozen-lockfile
-          vp run check
-          vp run build --site "https://${OWNER,,}.github.io" --base "/$NAME"
+          vp run site:setup
+          vp run site:check
+          vp run site:build --site "https://${OWNER,,}.github.io" --base "/$NAME"
       - name: See whether it can go online
         id: ready
         env:

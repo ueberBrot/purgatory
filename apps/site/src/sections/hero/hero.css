@@ -67,13 +67,11 @@
 }
 
 .acts {
-  position: relative;
   display: grid;
   justify-items: center;
   gap: var(--s3);
   margin-top: var(--s4);
   text-align: center;
-  outline: none;
 }
 .acts p {
   color: var(--bone-dim);

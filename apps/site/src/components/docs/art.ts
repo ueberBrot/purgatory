@@ -2,7 +2,7 @@ import lens from "../../assets/art/lens.svg";
 import { drawn } from "../../city.ts";
 
 interface Art {
-  image: { height: number; src: string; srcset?: string; width: number };
+  image: { height: number; src: string; width: number };
   wide?: boolean;
 }
 

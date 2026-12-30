@@ -66,17 +66,10 @@ const changes = await Promise.all(
       width={city.width}
       height={city.height}
       alt="A white engraved city. It stands for your project."
-      draggable="false"
       fetchpriority="high"
     />
     {changes.map(({ above, risen }) => (
-      <img
-        class="roof"
-        style={above}
-        src={risen.src}
-        alt=""
-        draggable="false"
-      />
+      <img class="roof" style={above} src={risen.src} alt="" />
     ))}
     <p class="owner">
       <strong>Your project</strong>
@@ -92,16 +85,9 @@ const changes = await Promise.all(
         width={mirror.width}
         height={mirror.height}
         alt="Its red reflection in black stone. It stands for the copy."
-        draggable="false"
       />
       {changes.map(({ below, sunken }) => (
-        <img
-          class="roof"
-          style={below}
-          src={sunken.src}
-          alt=""
-          draggable="false"
-        />
+        <img class="roof" style={below} src={sunken.src} alt="" />
       ))}
     </div>
     <canvas aria-hidden="true"></canvas>

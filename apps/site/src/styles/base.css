@@ -30,11 +30,7 @@ h3,
 p,
 ul,
 ol,
-dl,
-dd,
-pre,
-figure,
-table {
+pre {
   margin: 0;
 }
 ul,

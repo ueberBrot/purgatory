@@ -80,7 +80,6 @@
   border-radius: 0.2em;
   background: var(--bone);
   color: var(--ground);
-  font-style: normal;
   font-weight: 700;
   line-height: 1;
 }
@@ -88,7 +87,6 @@
   background: var(--stamp);
 }
 
-/* one part of the page */
 .part {
   margin-top: var(--gap-section);
   padding: 0 var(--gutter);
@@ -215,7 +213,6 @@
 }
 .turn {
   font: 700 var(--size-caption) / 1.1 var(--face-name);
-  color: var(--bone);
 }
 
 /* without scripts, all panels show at once, and no control promises to work */

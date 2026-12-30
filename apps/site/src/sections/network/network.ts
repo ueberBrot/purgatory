@@ -5,7 +5,6 @@ import { movable } from "../../scripts/spring.ts";
 const gate = need(".gate");
 const hand = need(".gate .hand");
 const button = need(".lift button");
-const act = need(".lift [data-act]");
 const state = need(".lift .state");
 
 const TRAVEL = 0.38;
@@ -14,11 +13,10 @@ const FLICK = 400;
 const PASSES = 0.5;
 
 let open = false;
-let height = 0;
 let begin = 0;
 
 const show = (isOpen: boolean) => {
-  act.textContent = isOpen ? "Lower the gate" : "Raise the gate";
+  button.textContent = isOpen ? "Lower the gate" : "Raise the gate";
   state.textContent = isOpen ? "allowed" : "blocked";
   state.classList.toggle("open", isOpen);
 
@@ -28,7 +26,6 @@ const show = (isOpen: boolean) => {
 };
 
 const grid = movable(({ y }) => {
-  height = y;
   gate.style.setProperty("--rise", String(y));
 });
 
@@ -53,19 +50,17 @@ drag(hand, {
     set(open);
   },
   end: ({ y }) => {
-    const wish = Math.abs(y) > FLICK ? y < 0 : height > PASSES;
+    const wish = Math.abs(y) > FLICK ? y < 0 : grid.at().y > PASSES;
     set(wish, -y / (travel() * TRAVEL));
   },
   move: (by) => {
     const wish = begin - by.y / (travel() * TRAVEL);
     grid.place({ x: 0, y: resisted(wish, [0, 1], GIVE) });
-    show(height > PASSES);
+    show(grid.at().y > PASSES);
   },
   start: () => {
     grid.stop();
-    begin = height;
-
-    return true;
+    begin = grid.at().y;
   },
   tap: () => {
     set(!open);

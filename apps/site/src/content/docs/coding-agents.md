@@ -72,11 +72,9 @@ Ask the agent to work in a Purgatory sandbox. It gets these tools:
 | `accept` | Copies changes into your project, or brings one new commit into a branch |
 | `create`, `discard` | Make one more sandbox, or delete one |
 
-The agent can accept changes on its own after calling `diff` in the same connection. Purgatory checks that the changes still match when it copies them. The agent must wait for commands to finish and read the patches. A list, a resource preview, a truncated answer, or a diff from another connection cannot authorize an accept. For a long diff, the agent can ask for a few `paths` at a time. For a binary file or a single patch over 40,000 bytes, inspect the file in the copy and use the command line to accept it.
+The agent can accept changes on its own after calling `diff` in the same connection. If you want to review them first, tell the agent not to accept. Then run `purgatory diff` and `purgatory accept` yourself. Purgatory checks that the changes still match when it copies them. The agent must wait for commands to finish and read the patches. A list, a resource preview, a truncated answer, or a diff from another connection cannot authorize an accept. For a long diff, the agent can ask for a few `paths` at a time. For a binary file or a single patch over 40,000 bytes, inspect the file in the copy and use the command line to accept it.
 
 With `branch`, the agent can bring in one new commit. Each changed file needs a patch in the diff. The final diff can't show everything in earlier commits, such as a file added and then deleted. For a series, review each commit in the sandbox and [accept into a branch from the command line](../review/#keep-commits).
-
-Calling `diff` does not require a person to approve the changes. If you want to review them first, tell the agent not to accept. Then run `purgatory diff` and `purgatory accept` yourself.
 
 ### Options
 
@@ -92,7 +90,7 @@ With `--read-only`, the agent gets only `read`, `diff`, and `logs`. For example,
 
 ### Live updates
 
-Clients can request progress on tool calls and subscribe to sandbox resources. Each active sandbox has three URIs under `purgatory://sandbox/ID/`. Use the full 12-character ID.
+Clients can request progress on tool calls and subscribe to sandbox resources. They can also request diagnostic messages for tool calls with a log level. Each active sandbox has three URIs under `purgatory://sandbox/ID/`. Use the full 12-character ID.
 
 | Resource | What you can read |
 | --- | --- |

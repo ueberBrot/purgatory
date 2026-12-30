@@ -1,4 +1,4 @@
-/* a link in a row of links: the line under it shows on hover, and under the chosen one */
+/* a link in a row of links: the line under it shows on hover */
 .ruled {
   display: inline-flex;
   align-items: center;
@@ -30,5 +30,4 @@
 }
 .brand .name {
   height: 1.5rem;
-  width: auto;
 }

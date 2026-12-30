@@ -85,7 +85,6 @@
 @media (width < 64rem) {
   .line {
     --size-command: min(30vw, 11rem);
-    padding: 0;
   }
   .line::before {
     display: none;
@@ -96,7 +95,6 @@
   .line li {
     display: block;
     contain: none;
-    padding: 0 var(--gutter);
   }
   .line li + li {
     margin-top: var(--gap-related);

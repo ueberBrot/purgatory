@@ -27,12 +27,9 @@ export default defineConfig({
         styleOverrides: {
           borderRadius: "0.375rem",
           borderWidth: "0",
-          codeFontFamily: "var(--face-text)",
           codeFontSize: "var(--size-code)",
-          codeLineHeight: "1.75",
           codePaddingBlock: "1.15rem",
           codePaddingInline: "1.35rem",
-          uiFontFamily: "var(--face-text)",
         },
         themes: [codeTheme],
       },
@@ -45,7 +42,7 @@ export default defineConfig({
           items: [
             "docs/review",
             "docs/coding-agents",
-            { label: "Hosts, ports, and logins", slug: "docs/network" },
+            { label: "Hosts, ports, and keys", slug: "docs/network" },
             "docs/virtual-machines",
             "docs/logs",
             "docs/programs",

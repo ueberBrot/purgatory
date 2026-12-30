@@ -2,24 +2,16 @@ export const all = <T extends Element = HTMLElement>(name: string) => [
   ...document.querySelectorAll<T>(name),
 ];
 
-const missing = (name: string) => new Error(`The page has no ${name}.`);
-
-export const need = (name: string) => {
-  const element = document.querySelector<HTMLElement>(name);
-
+const found = <T extends Element>(element: T | null, name: string) => {
   if (!element) {
-    throw missing(name);
+    throw new Error(`The page has no ${name}.`);
   }
 
   return element;
 };
 
-export const needDrawing = (name: string) => {
-  const element = document.querySelector<SVGElement>(name);
+export const need = (name: string) =>
+  found(document.querySelector<HTMLElement>(name), name);
 
-  if (!element) {
-    throw missing(name);
-  }
-
-  return element;
-};
+export const needDrawing = (name: string) =>
+  found(document.querySelector<SVGElement>(name), name);

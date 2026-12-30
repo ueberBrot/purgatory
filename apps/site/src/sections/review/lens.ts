@@ -69,8 +69,6 @@ export const lensOver = (onFile: (id: FileId) => void) => {
     start: () => {
       glass.stop();
       begin = glass.at();
-
-      return true;
     },
     tap: back,
   });

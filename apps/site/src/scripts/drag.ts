@@ -5,7 +5,7 @@ interface Drag {
   cancel: () => void;
   end: (speed: Point) => void;
   move: (by: Point) => void;
-  start: () => boolean;
+  start: () => void;
   tap: () => void;
 }
 
@@ -104,10 +104,11 @@ export const drag = (element: Element, on: Drag) => {
   };
 
   listen("pointerdown", (event) => {
-    if (event.button !== 0 || origin || !on.start()) {
+    if (event.button !== 0 || origin) {
       return;
     }
 
+    on.start();
     element.setPointerCapture(event.pointerId);
     element.classList.add("held");
     pointer = event.pointerId;
