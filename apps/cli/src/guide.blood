@@ -35,7 +35,11 @@ const HELP: str = """
                                                 sandboxes that are gone. Without an ID, all logs.
                                                 --follow goes on live, --json and --otel are for programs
 
-    Settings
+    Keys and settings
+      purgatory key set NAME                    store an API key or a token, which it asks for. A command uses it
+                                                with --key, and never sees it
+      purgatory key list                        the names of the stored keys
+      purgatory key remove NAME                 delete one
       purgatory config                          show them
       purgatory config init [--json]            make a file for them: purgatory.blood, or purgatory.json
 
@@ -49,7 +53,7 @@ const HELP: str = """
     Purgatory itself
       purgatory upgrade                         install the latest release
       purgatory uninstall [--purge]             remove it, also from the agents. --purge deletes the sandboxes,
-                                                the logs and the settings, too
+                                                the logs, the keys and the settings, too
 
     Options for run, exec and mcp
       --allow HOST             a host it may reach: example.com, *.example.com, internet for all of them,
@@ -57,6 +61,8 @@ const HELP: str = """
       --allow localhost:PORT   a local port it may reach. On macOS, localhost stands for every local port
       --listen PORT            a port it may serve on, such as a dev server's
       --env NAME[=VALUE]       a variable for it, with your own value if you give none
+      --key NAME[@HOST,...]    use your key of this name, such as OPENAI_API_KEY, without seeing it. It goes
+                               only to its own hosts, which this also allows. For other keys, name the hosts
       --auth codex             lend Codex your ChatGPT login, and allow its hosts
       --auth ssh               let git fetch from the project's SSH remotes. Your keys stay outside
       --auth ssh-push          also let it push new branches there
@@ -251,6 +257,11 @@ const GUIDE: str = """
     and push again to those that this sandbox made. Pushes to other branches, tags and deletions are refused. Do not look
     for another way: tell the user, or leave them the commits with `purgatory accept ID --branch NAME`.
 
+    With `--key OPENAI_API_KEY`, the variable of that name holds only a placeholder. Purgatory puts the real key into the
+    requests to the hosts that it belongs to, so use the variable as usual, in a header. The placeholder is worth nothing
+    elsewhere, and not in the body or the address of a request. Never ask the user to paste a key into the chat: they store
+    it with `purgatory key set NAME`.
+
     To serve something that the user can open, a command needs `--listen PORT`.
 
     On macOS, `listen` and `connect` on localhost fail without that with "Operation not permitted" (EPERM), and Purgatory
@@ -264,6 +275,7 @@ const GUIDE: str = """
     ## What is different inside
 
     - The home and temp folders are the sandbox's own and empty, so there are no logins and no global settings.
+    - With `--key` or `--auth codex`, programs need TLS 1.3 for the hosts of the key. Apple's own `python3` cannot do that.
     - Env files that git does not track, such as `.env`, are missing. Pass single values with `--env NAME=VALUE`.
     - The original project, SSH keys and cloud logins are out of reach: "Operation not permitted" on macOS, "No such file
       or directory" on Linux. There, the host's `/tmp` and `/run` are missing, too.

@@ -100,13 +100,13 @@ pub enum Attempt {
 }
 
 /// Serves a program that uses this as its HTTP proxy. It only opens tunnels for TLS connections to the `allowed` hosts, and
-/// passes on what goes through them unread. `is_own` answers whether the client is the program that this proxy is for. The key
+/// passes on what goes through them unread, except to the hosts that `keeper` has keys for. `is_own` answers whether the client is the program that this proxy is for. The key
 /// alone doesn't tell, because on macOS other programs can read it. `tell` hears how it went before the client does.
-pub fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, is_own: () -> bool, tell: Attempt -> ())
-    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+pub fn serve_proxy_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, keeper: Keeper, is_own: () -> bool, tell: Attempt -> ())
+    needs { NetworkReading, SecureLines, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks }
 {
     let refusal: Option<Refusal> = try {
-        serve_client(client, key, allowed, is_own, tell)?
+        serve_client(client, key, allowed, keeper, is_own, tell)?
         .None
     } catch {
         // A connection that broke has nobody left to tell.
@@ -146,8 +146,8 @@ pub fn note_blocked(blocked: std.sync.Mutex<Vec<Refusal>>, refusal: Refusal) -> 
 }
 
 /// Reads one request and serves its tunnel until both ends are done.
-priv fn serve_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, is_own: () -> bool, tell: Attempt -> ())
-    needs { NetworkReading, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
+priv fn serve_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, keeper: Keeper, is_own: () -> bool, tell: Attempt -> ())
+    needs { NetworkReading, SecureLines, std.os.Libc, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Refusal, std.sys.IoError }
 {
     let waiter = Waiter.new()?
     defer waiter.close()
@@ -156,10 +156,16 @@ priv fn serve_client(client: std.os.Fd, key: str, allowed: Vec<NetworkRule>, is_
     if (!key.is_empty() && !has_key(request.head, key)) || !is_own() { fail .NoKey }
     let wanted = parse_connect(request.head)?
     if !(allowed.any() { rule => rule.covers(wanted.host) }) { fail .NotAllowed(wanted.host) }
+    if wanted.port == 443 && keeper.answers_for(wanted.host) {
+        std.sys.Net.send(client, OPENED)?
+        return serve_with_keys(client, wanted, request.rest, keeper, allowed, mut waiter, tell)?
+    }
     // Who names a host knows where it is. Who allows many of them may not think of those in the network of a company.
     let server = connect_to(wanted, allowed.contains(.Host(wanted.host.clone())), mut waiter)?
     defer std.sys.Net.close_quiet(move server)
     tell(.Reached(wanted.host.clone()))
-    std.sys.Net.send(client, "HTTP/1.1 200 Connection Established\r\n\r\n")?
+    std.sys.Net.send(client, OPENED)?
     relay(client, server, check_hello(client, wanted, request.rest, allowed, mut waiter)?, mut waiter)?
 }
+
+const OPENED: str = "HTTP/1.1 200 Connection Established\r\n\r\n"

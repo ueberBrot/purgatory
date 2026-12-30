@@ -39,9 +39,8 @@ test.skipIf(!hasMachines)(
       "uname; id -u; echo changed > notes.txt; echo kept > $TMPDIR/kept; echo said >&2; exit 7"
     );
 
-    expect(ran.stdout).toBe("Linux\n1000\n");
     expect(ran.stderr).toContain("said\n");
-    expect(ran.status).toBe(7);
+    expect(ran).toMatchObject({ status: 7, stdout: "Linux\n1000\n" });
     await expect(readFile(world.notes, "utf-8")).resolves.toBe("original\n");
 
     const id = /Sandbox (?<id>\w+)/u.exec(ran.stderr)?.groups?.id ?? "";

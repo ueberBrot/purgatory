@@ -10,6 +10,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
         provide { Machine } {
             match args.get_cloned(0) ?? "" {
                 word if word == AS_MACHINE || word == IN_MACHINE => provide { std.Unsafe } { provide { microvm.Krun, microvm.Loader } { run_machine_mode(args)? } },
+                word if word == AS_REACHING => provide { std.Unsafe } { provide { gateway.Curl } { gateway.reach_host(args.get_cloned(1) ?? "", args.get_cloned(2) ?? "", args.get_cloned(3) ?? "")? } },
                 word if word == INSIDE => run_inside(args)?,
                 word if word == AS_SSH => run_as_ssh(args)?,
                 _ => answer(parse_request(args)?)?,
@@ -37,7 +38,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
         .Version => { print_line(name_and_version(ink_for(1)))?; return 0 }
         .Mcp(server) => {
             if std.sys.Stdio.is_tty(0) { return failed(.Misuse, plain_text.trouble_of("An agent starts this server by itself.", "Connect an agent: purgatory mcp add claude, codex or pi")) }
-            serve_mcp(server)?
+            serve_mcp(with_keys_taken(server))?
             return 0
         }
         .McpAdd { agents, server } => return set_up_agents(agents, server)?,
@@ -106,6 +107,22 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             let file = config_file(purgatory)?
             say(if file is .Some(path) { "Your settings, from ${plain_text.named(path)}:" } else { "These are the defaults. To change them, make a settings file: purgatory config init" })
             print_line(shown_config(config))?
+        }
+        .KeySet(name) => {
+            let typed = if std.sys.Stdio.is_tty(0) { std.sys.Tty.prompt_no_echo("The key for $name (it stays hidden): ", LONGEST_KEY)? } else { std.sys.Stdio.read_all_bytes(LONGEST_KEY)? }
+            let value = whole_key(std.text.from_utf8_lossy(typed)) ?? return failed(.Misuse, plain_text.trouble_of("That is no key. A key has no spaces and no special characters.", "Copy it again, without anything around it."))
+            store_key(home, name, value)?
+            let hosts = hosts_of_key(name)
+            say("Stored the key for $name. To use it: purgatory run --key $name${if hosts.is_empty() { "@HOST" } else { "" }} ...")
+        }
+        .KeyList => {
+            let names = stored_keys(home)?
+            for name in names { print_line(name)? }
+            if names.is_empty() { say("No keys. To store one: purgatory key set OPENAI_API_KEY") }
+        }
+        .KeyRemove(name) => {
+            if !remove_key(home, name)? { return failed(.NoLogin, plain_text.trouble_of("There is no key for $name.", "'purgatory key list' shows all names.")) }
+            say("Removed the key for $name.")
         }
         .MakeConfig { json } => say("Made ${plain_text.named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
         .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
@@ -216,6 +233,10 @@ priv fn set_up_agents(agents: Vec<McpClient>, server: ServerOptions) -> u8 needs
         add_to_agent(client, wanted)?
         let example = if server.read_only { "Review the changes in the Purgatory sandbox." } else { "Run the tests in a Purgatory sandbox." }
         say("${client.title()} can use Purgatory now. Restart it, then ask for example: $example")
+    }
+    let stored = stored_keys(std.sys.Env.var("HOME") ?? "")?
+    for wish in keys_in(server.launch) {
+        if !stored.contains(wish.name) { say_trouble(plain_text.trouble_of("There is no stored key for ${wish.name} yet.", "Store it: purgatory key set ${wish.name}")) }
     }
     if server.launch.is_empty() && !server.read_only { say("No host is allowed yet. To allow some, run this again with options such as --allow npm.") }
     0
@@ -345,6 +366,8 @@ priv fn write_note(line: str, hurry: bool) needs { std.os.Libc, std.sys.Stdio } 
         at = end
     }
 }
+
+const LONGEST_KEY: u64 = 8_192
 
 const LONGEST_NOTE_MS: i32 = 100
 

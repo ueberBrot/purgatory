@@ -31,6 +31,7 @@ export interface PurgatoryProject {
  * - `still_running`: a command is running in the sandbox.
  * - `unknown_sandbox`: it was accepted or discarded, or never existed.
  * - `ambiguous_sandbox`: several sandboxes begin with this id.
+ * - `no_login`: a login or a key that a command should use is missing or too old.
  * - `cannot_copy`: Purgatory cannot copy this project.
  * - `sandbox_unavailable`: this machine lacks something that a sandbox needs.
  * - `bad_settings`, `bad_log`, `no_log`: a file of Purgatory is missing or cannot be used.
@@ -50,6 +51,7 @@ export type PurgatoryErrorCode =
   | "git_failed"
   | "misuse"
   | "no_log"
+  | "no_login"
   | "not_for_branch"
   | "nothing_to_accept"
   | "partly_accepted"

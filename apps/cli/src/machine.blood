@@ -1,4 +1,4 @@
 namespace purgatory
 
 /// Everything outside of Purgatory that it uses. `main` and the tests provide it.
-pub layer Machine = { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, FolderReading, gateway.NetworkReading, SessionReading, pty.PtySys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.ExitCleanup }
+pub layer Machine = { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, FolderReading, gateway.NetworkReading, gateway.CurlLoading, gateway.SecureLines.InHelper, OwnMemory, SessionReading, pty.PtySys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.ExitCleanup }

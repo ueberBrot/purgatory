@@ -270,6 +270,8 @@ test "a program gets the reason for every host in one word, and the user the sam
         (.Unreachable { host: "a.example", why: .NoAddress }, "a.example", "no_address"),
         (.Unreachable { host: "a.example", why: .NoAnswer }, "a.example", "no_answer"),
         (.Unreachable { host: "a.example", why: .NoNetwork }, "a.example", "no_network"),
+        (.Unreachable { host: "a.example", why: .NotVerified }, "a.example", "not_verified"),
+        (.Distrusted("a.example"), "a.example", "certificate_refused"),
         (.PortTaken(3000), "localhost:3000", "port_taken"),
     ] {
         let refused = refusal.refused() ?? Refused { host: "", reason: .NotAllowed }
@@ -279,7 +281,7 @@ test "a program gets the reason for every host in one word, and the user the sam
     assert Refusal.OtherHost { host: "a.example", name: "b.example" }.refused().map({ move refused => refused.refusal() }) == .Some(.NotAllowed("b.example"))
     for refusal in [Refusal.Malformed, .NotATunnel, .NoKey, .More] { assert refusal.refused().is_none() }
     // Somebody could have changed the log.
-    for reason in [Reason.NotAllowed, .NotAName, .NotPublic, .OtherNetwork, .NotHttps, .PlainHttp, .NoAddress, .NoAnswer, .NoNetwork, .PortTaken] {
+    for reason in [Reason.NotAllowed, .NotAName, .NotPublic, .OtherNetwork, .NotHttps, .PlainHttp, .NoAddress, .NoAnswer, .NoNetwork, .NotVerified, .CertificateRefused, .PortTaken] {
         assert Refused { host: "a;b\u{1b}", reason }.refusal() == .NotAName("a;b\u{1b}")
     }
 }
@@ -296,6 +298,7 @@ test "every refusal has one answer for the command, and one way out for the user
         (.NotPublic("a.example"), "403 Forbidden", "Blocked a.example, because it leads to this machine or its network.", "Use a public host. For a port on this machine: --allow localhost:PORT"),
         (.Routed("a.example"), "403 Forbidden", "Blocked a.example, because its address leads into another network, such as that of a VPN.", "To allow it all the same: --allow a.example"),
         (.Unreachable { host: "a.example", why: .NoAnswer }, "502 Bad Gateway", "a.example can't be reached: it doesn't answer.", "Check your network, and that the host is up."),
+        (.Unreachable { host: "a.example", why: .NotVerified }, "502 Bad Gateway", "a.example can't be reached: it can't prove who it is.", "Its certificate is wrong, or something in your network answers in its place. Open https://a.example in your browser to see which."),
     ] {
         assert refusal.trouble() == plain_text.trouble_of(problem, fix)
         let answer = refusal.answer()

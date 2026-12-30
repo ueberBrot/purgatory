@@ -10,9 +10,15 @@ export type {
   Command,
   CommandOptions,
   HostGroup,
+  Key,
+  KnownKey,
+  KnownKeyName,
   Login,
+  OtherKey,
   SandboxOptions,
 } from "./commands.ts";
+
+export { sandboxOptions } from "./commands.ts";
 
 export { followEvents } from "./events.ts";
 

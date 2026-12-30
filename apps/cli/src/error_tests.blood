@@ -17,6 +17,8 @@ test "programs read a word that says what they can do" {
         (.NoBubblewrap("Install it."), "sandbox_unavailable"),
         (.MachineMissing, "vm_not_ready"),
         (.MachineBusy("ab12"), "still_running"),
+        (.NoKey("A"), "no_login"),
+        (.NoCurl, "sandbox_unavailable"),
     ]
     for (e, word) in cases {
         assert e.code().word() == word
