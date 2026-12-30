@@ -101,7 +101,10 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     let in_machine = box.isolation is .Vm
     let disks = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with(move disks) { move disk => std.sys.Fs.close_quiet(move disk) }
-    if in_machine { disks.push_linear(hold_disk(box)?) }
+    if in_machine {
+        disks.push_linear(hold_disk(box)?)
+        disks.push_linear(vm_parts.hold_use(vm_folder(purgatory_folder(home)?))?)
+    }
     let lent = lend_keys(box, home, launch)?
     defer delete_certificates(lent)
     let gates: Option<Gates> = if in_machine || platform.is_linux() { .Some(make_gates()?) } else { .None }

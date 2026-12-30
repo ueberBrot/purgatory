@@ -70,37 +70,43 @@ const NODE_FILE: str = "node.tar.xz"
 /// The part of the way that the downloads of the packages take, in percent.
 const DOWNLOAD_SHARE: u64 = 40
 
-/// Makes the disk for new machines, if it isn't there, and deletes what only that needs.
+/// Makes the disk for new machines.
 priv fn make_first_disk(home: str, signals: std.sys.SignalWatcher, mut shown: ShownProgress) needs { Machine } fails { Error, vm_parts.Problem, std.sys.IoError } {
     let folder = vm_folder(purgatory_folder(home)?)
-    let lock = vm_parts.hold_folder(folder, { progress => shown.goes_on(progress, signals) })?
-    defer std.sys.Fs.close_quiet(move lock)
-    let parts = [part.clone() for part in vm_parts.all_parts() if part.is_for_disk()]
-    if !platform.is_there(first_disk(purgatory_folder(home)?)) {
-        // One that was killed leaves it behind.
-        let making = "$folder/making"
-        if platform.is_there(making) { std.sys.Fs.remove_tree(making)? }
-        std.sys.Fs.create_dir_mode(making, PRIVATE)?
-        defer { let _ = try std.sys.Fs.remove_tree(making) }
-        for part in parts {
-            if part.kind is .System { clone_entry("${part.place(folder)}/${vm_parts.ROOT_FOLDER}", "$making/root")? }
-        }
-        std.sys.Fs.create_dir_mode("$making/setup", PRIVATE)?
-        for part in parts {
-            let (from, to) = if part.kind is .System { (vm_parts.ROOT_ARCHIVE, ROOT_FILE) } else { (vm_parts.NODE_ARCHIVE, NODE_FILE) }
-            clone_entry("${part.place(folder)}/$from", "$making/setup/$to")?
-        }
-        std.sys.write_text("$making/setup/certificates.pem", system_certificates())?
-        let disk = std.sys.Fs.open("$making/disk.raw", .CreateNew)?
-        defer std.sys.Fs.close_quiet(move disk)
-        std.sys.Fs.truncate(disk, DISK_LENGTH)?
-        fill_disk(home, making, signals, mut shown)?
-        // Whatever has its name later is whole, even after a power cut.
-        std.sys.Fs.sync(disk, .Stable)?
-        std.sys.Fs.rename("$making/disk.raw", first_disk(purgatory_folder(home)?))?
+    let parts = disk_parts()
+    // One that was killed leaves it behind.
+    let making = "$folder/making"
+    if platform.is_there(making) { std.sys.Fs.remove_tree(making)? }
+    std.sys.Fs.create_dir_mode(making, PRIVATE)?
+    defer { let _ = try std.sys.Fs.remove_tree(making) }
+    vm_parts.check_room(folder, vm_parts.DISK_BYTES)?
+    for part in parts {
+        if part.kind is .System { clone_entry("${part.place(folder)}/${vm_parts.ROOT_FOLDER}", "$making/root")? }
     }
-    for part in parts { if part.is_there(folder) { std.sys.Fs.remove_tree(part.place(folder))? } }
+    std.sys.Fs.create_dir_mode("$making/setup", PRIVATE)?
+    for part in parts {
+        let (from, to) = if part.kind is .System { (vm_parts.ROOT_ARCHIVE, ROOT_FILE) } else { (vm_parts.NODE_ARCHIVE, NODE_FILE) }
+        clone_entry("${part.place(folder)}/$from", "$making/setup/$to")?
+    }
+    std.sys.write_text("$making/setup/certificates.pem", system_certificates())?
+    let disk = std.sys.Fs.open("$making/disk.raw", .CreateNew)?
+    defer std.sys.Fs.close_quiet(move disk)
+    std.sys.Fs.truncate(disk, DISK_LENGTH)?
+    fill_disk(home, making, signals, mut shown)?
+    // Whatever has its name later is whole, even after a power cut.
+    std.sys.Fs.sync(disk, .Stable)?
+    std.sys.Fs.rename("$making/disk.raw", first_disk(purgatory_folder(home)?))?
 }
+
+/// Only the disk needs them.
+priv fn disk_parts() -> Vec<vm_parts.Part> { [part.clone() for part in vm_parts.all_parts() if part.is_for_disk()] }
+
+priv fn delete_disk_parts(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for part in disk_parts() { std.sys.Fs.remove_tree(part.place(folder))? }
+}
+
+/// With less than that, the disk was too full for the machine.
+const LEAST_ROOM: u64 = 50_000_000
 
 /// Runs the machine that makes the disk in this folder.
 priv fn fill_disk(home: str, making: str, signals: std.sys.SignalWatcher, mut shown: ShownProgress) needs { Machine } fails { Error, vm_parts.Problem, std.sys.IoError } {
@@ -134,6 +140,8 @@ priv fn fill_disk(home: str, making: str, signals: std.sys.SignalWatcher, mut sh
         defer std.tasks.Task.cancel(move serving)
         follow_making(command, signals, mut shown)? ?? return
     }
+    // Debian's programs have many words for a full disk.
+    vm_parts.check_room(making, LEAST_ROOM)?
     // Whatever Debian's programs say about it, the way to their server was the reason.
     let reports = [trouble.problem.clone() for trouble in gateway.block_report(blocked.with({ refusals => refusals.clone() }))]
     fail .DiskNotMade { reason: reports.get_cloned(0) ?? said }

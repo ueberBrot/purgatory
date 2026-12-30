@@ -14,14 +14,21 @@ priv fn made_part(at: str, content: str) -> Part needs { std.sys.Fs, std.sys.Pro
     }
 }
 
-test "a part arrives whole, once, and leaves nothing beside it" {
+/// Gets one part, as the setup does it.
+priv fn get_part(part: Part, folder: str, goes_on: Progress -> bool) needs { Fetching } fails { Problem, std.sys.IoError } {
+    let lock = hold_folder(folder, goes_on)?
+    defer std.sys.Fs.close_quiet(move lock)
+    fetch_parts([part.clone()], folder, goes_on)?
+}
+
+test "a part arrives whole, and leaves nothing beside it" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let at = temp.path()
         let part = made_part(at, "the library")?
         let stages: Vec<Stage> = []
-        fetch_parts([part.clone()], "$at/vm", { progress =>
+        get_part(part, "$at/vm", { progress =>
             if !stages.contains(progress.stage) { stages.push(progress.stage) }
             true
         })?
@@ -30,9 +37,6 @@ test "a part arrives whole, once, and leaves nothing beside it" {
         assert [entry.name.clone() for entry in std.sys.Fs.list("$at/vm/downloads")?] == ["lock"]
         let names = [entry.name.clone() for entry in std.sys.Fs.list("$at/vm/thing-1")?]
         assert names.len() == 2 && names.contains("LICENSE")
-        // Without its source, it could not come again.
-        std.sys.Fs.remove("$at/part.tgz")?
-        fetch_parts([part], "$at/vm", { _progress => true })?
     }
 }
 
@@ -47,7 +51,7 @@ test "a download goes on where it stopped, and only the right file counts" {
         let bytes = std.sys.Fs.read("$at/part.tgz")?
         std.sys.Fs.write(half, bytes[0..20].to_vec())?
         let least = part.bytes
-        fetch_parts([part.clone()], "$at/vm", { progress =>
+        get_part(part, "$at/vm", { progress =>
             if progress.stage == .Downloading { least = std.num.min(least, progress.done) }
             true
         })?
@@ -58,14 +62,14 @@ test "a download goes on where it stopped, and only the right file counts" {
         std.sys.write_text(half, "something else, but")?
         assert problem_of(part, "$at/vm", true)? is .Some(.WrongSum { .. })
         assert !part.is_there("$at/vm") && !platform.is_there(half) && !platform.is_there("$half.new")
-        fetch_parts([part.clone()], "$at/vm", { _progress => true })?
+        get_part(part, "$at/vm", { _progress => true })?
         assert part.is_there("$at/vm")
     }
 }
 
 /// Why the part didn't come.
-priv fn problem_of(part: Part, folder: str, goes_on: bool) -> Option<Problem> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    try { fetch_parts([part.clone()], folder, { _progress => goes_on })?; .None } catch {
+priv fn problem_of(part: Part, folder: str, goes_on: bool) -> Option<Problem> needs { Fetching } fails { std.sys.IoError } {
+    try { get_part(part, folder, { _progress => goes_on })?; .None } catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         problem => .Some(problem),
     }
@@ -81,7 +85,7 @@ test "whatever goes wrong is named, and leaves no half of a part" {
         assert problem_of(Part { sum: "0".repeat(64), ..part.clone() }, "$at/vm", true)? is .Some(.WrongSum { .. })
         assert problem_of(Part { url: "file://$at/none.tgz", bytes: part.bytes + 1, ..part.clone() }, "$at/vm", true)? is .Some(.NotDownloaded { reason, .. }) && reason.contains("curl")
         assert problem_of(Part { url: "http://127.0.0.1:1/", bytes: part.bytes + 1, ..part.clone() }, "$at/vm", true)? is .Some(.NotDownloaded { reason, .. }) && reason.contains("rotocol")
-        assert problem_of(Part { installed_bytes: 1_000_000_000_000_000_000, ..part.clone() }, "$at/vm", true)? is .Some(.NoRoom { .. })
+        assert (try check_room(at, 1000)).is_ok() && (try check_room(at, 1_000_000_000_000_000_000)) is .Err(.NoRoom { .. })
         assert problem_of(Part { unpacking: .Files([("thing/none", "none")]), ..part.clone() }, "$at/vm", true)? is .Some(.NotUnpacked { .. })
         assert !part.is_there("$at/vm")
 
@@ -103,7 +107,7 @@ test "a whole archive stays beside its files, and a server gives the key for it"
         std.sys.write_text("$at/key.json", "{\"token\": \"abc\", \"expires_in\": 300}")?
         let part = Part { unpacking: .Whole, key: .From("file://$at/key.json"), ..made_part(at, "the library")? }
         assert key_for(part) == .Some("abc") && key_for(Part { key: .From("file://$at/none"), ..part.clone() }).is_none()
-        fetch_parts([part.clone()], "$at/vm", { _progress => true })?
+        get_part(part, "$at/vm", { _progress => true })?
         assert std.sys.Fs.read_text("$at/vm/thing-1/$ROOT_FOLDER/thing/lib/a.1.dylib")? == "the library"
         assert length_of("$at/vm/thing-1/$ROOT_ARCHIVE") == part.bytes
         assert [entry.name.clone() for entry in std.sys.Fs.list("$at/vm/downloads")?] == ["lock"]
@@ -139,6 +143,7 @@ test "a plan uses what is there, prefers Homebrew, and stands for exactly what i
         // What the disk was made of isn't needed any more.
         for part in parts { if part.is_for_disk() { std.sys.Fs.remove_tree(part.place(vm))? } }
         let ready = plan_of(parts, vm, brew, false, vm)
+        assert ready.is_within(nearly) && nearly.is_within(with_brew) && !with_brew.is_within(bare) && !bare.is_within(nearly)
         assert ready.is_ready() && ready.library == .There { folder: "$brew/opt/libkrun/lib" }
         std.sys.Fs.remove_tree(brew)?
         std.sys.Fs.make_dir_all(library().place(vm))?
@@ -163,7 +168,13 @@ test "Homebrew is started without a question, and says why it failed" {
         assert refusal_of("echo Warning: old >&2; echo \"Error: no $$HOMEBREW_NO_ASK bottle\" >&2; echo Try this >&2; exit 1", true)? == .Some(.HomebrewFailed("Error: no 1 bottle"))
         // More than a pipe holds.
         assert refusal_of("head -c 300000 /dev/zero >&2", true)?.is_none()
-        assert refusal_of("sleep 60", false)? == .Some(.Cancelled)
+        // It gets the time to end by itself.
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let ended = "${temp.path()}/ended"
+        let script = "trap 'touch $ended; exit 1' TERM; touch $ended.ready; while :; do sleep 0.1; done"
+        let refused = try { install_library(["/bin/sh", "-c", script], { _progress => !platform.is_there("$ended.ready") })?; false } catch { Problem.Cancelled => true, _ => ? }
+        assert refused && platform.is_there(ended)
     }
 }
 
@@ -194,22 +205,44 @@ test "an agent for Linux comes from its maker, with a whole sum" {
     }
 }
 
+/// A Codex with the files that `made_part` left in the source.
+priv fn made_codex(at: str, version: str) -> Part needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let made = made_part(at, "codex")?
+    let sum = "$SHA512${std.enc.base64_str(std.crypto.sha512(std.sys.Fs.read("$at/part.tgz")?), .Standard)}"
+    Part { kind: .Agent(.Codex), name: "Codex", version: version.clone(), sum, unpacking: .Tree { steps: 1 }, ..made }
+}
+
 test "a new version of an agent takes the place of the one before, and machines work without any" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let at = temp.path()
-        let made = made_part(at, "codex")?
-        let sum = "$SHA512${std.enc.base64_str(std.crypto.sha512(std.sys.Fs.read("$at/part.tgz")?), .Standard)}"
-        let part = Part { kind: .Agent(.Codex), name: "Codex", version: "1.2.3", sum, unpacking: .Tree { steps: 1 }, ..made }
+        let part = made_codex(at, "1.2.3")?
+        assert problem_of(part, "$at/vm", true)? is .Some(.NotUnpacked { reason, .. }) && reason.contains("no program 'codex'")
+        assert !platform.is_there("$at/vm/agents/codex-1.2.3")
+        std.sys.Fs.make_dir_all("$at/source/thing/codex")?
+        std.sys.write_text("$at/source/thing/codex/codex", "the program")?
+        let part = made_codex(at, "1.2.3")?
         assert !Agent.Codex.is_there("$at/vm")
-        fetch_parts([part.clone()], "$at/vm", { _progress => true })?
-        assert agent_programs("$at/vm") == ["codex-1.2.3/bin"] && Agent.Codex.is_there("$at/vm") && !Agent.Pi.is_there("$at/vm")
+        get_part(part, "$at/vm", { _progress => true })?
+        // The first versions had this order.
+        assert agent_programs("$at/vm") == ["codex-1.2.3/codex", "codex-1.2.3/path"] && Agent.Codex.is_there("$at/vm") && !Agent.Pi.is_there("$at/vm")
         assert std.sys.Fs.read_text("$at/vm/agents/codex-1.2.3/lib/a.1.dylib")? == "codex"
-        let later = Part { version: "1.3.0", ..part.clone() }
-        fetch_parts([later.clone()], "$at/vm", { _progress => true })?
-        assert agent_programs("$at/vm") == ["codex-1.3.0/bin"]
-        assert problem_of(Part { version: "1.4.0", sum: "$SHA512${"A".repeat(86)}==", ..part.clone() }, "$at/vm", true)? is .Some(.WrongSum { .. })
+        std.sys.Fs.rename("$at/source/thing/codex", "$at/source/thing/bin")?
+        let later = made_codex(at, "1.3.0")?
+        // A machine that runs keeps what it began with.
+        if true {
+            let use = hold_use("$at/vm")?
+            defer std.sys.Fs.close_quiet(move use)
+            get_part(later, "$at/vm", { _progress => true })?
+        }
+        assert agent_programs("$at/vm") == ["codex-1.3.0/bin"] && platform.is_there("$at/vm/agents/codex-1.2.3") && !part.is_there("$at/vm") && later.is_there("$at/vm")
+        // A version that is still there needs no download, also when Purgatory was killed before it chose it.
+        get_part(Part { url: "file://$at/none.tgz", ..part.clone() }, "$at/vm", { _progress => true })?
+        assert part.is_there("$at/vm") && !platform.is_there("$at/vm/agents/codex-1.3.0")
+        get_part(later, "$at/vm", { _progress => true })?
+        assert agent_programs("$at/vm") == ["codex-1.3.0/bin"] && !platform.is_there("$at/vm/agents/codex-1.2.3")
+        assert problem_of(Part { version: "1.4.0", sum: "$SHA512${"A".repeat(86)}==", ..later.clone() }, "$at/vm", true)? is .Some(.WrongSum { .. })
         let plan = Plan { library: .There { folder: "/x" }, downloads: [later], makes_disk: false }
         assert plan.is_ready() && !plan.is_done()
     }

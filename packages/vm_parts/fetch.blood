@@ -41,6 +41,8 @@ pub enum Problem {
     Cancelled
     NoRoom { needed: u64, free: u64 }
     NotDownloaded { part: str, reason: str }
+    /// The agent on this computer doesn't say which version it is.
+    NoVersion { program: str }
     /// It isn't the file that Purgatory knows.
     WrongSum { part: str, url: str }
     NotUnpacked { part: str, reason: str }
@@ -54,6 +56,7 @@ pub fn Problem.trouble(problem: Problem) -> plain_text.Trouble {
         .Cancelled => plain_text.trouble_of("Stopped, so the parts for virtual machines aren't complete.", "Start the setup again. It goes on where it stopped."),
         .NoRoom { needed, free } => plain_text.trouble_of("The parts for virtual machines need ${size_text(needed)}, and the disk has ${size_text(free)} left.", "Free some space, then try again."),
         .NotDownloaded { part, reason } => plain_text.trouble_of("$part can't be downloaded: $reason", "Check your connection, then try again. It goes on where it stopped."),
+        .NoVersion(program) => plain_text.trouble_of("'$program --version' names no released version, so there is none to get for Linux.", "Make sure that $program works on this computer, then try again."),
         .WrongSum { part, url } => plain_text.trouble_of("The download of $part isn't the file that Purgatory expects, so it was deleted.", "Try again. If it happens again, something between you and this address changes it: $url"),
         .NotUnpacked { part, reason } => plain_text.trouble_of("$part can't be unpacked: $reason", "Check that the disk isn't full, then try again."),
         .HomebrewFailed(reason) => plain_text.trouble_of("Homebrew couldn't install libkrun: $reason", "Run 'brew install libkrun' to see more. Or let Purgatory download it by itself: purgatory vm setup --without-homebrew"),
@@ -69,24 +72,24 @@ pub fn size_text(bytes: u64) -> str {
 }
 
 const LOOK_AGAIN_NS: u64 = 100_000_000
+const ENDS_WITHIN_NS: u64 = 10_000_000_000
 const HASHED_AT_ONCE: u64 = 4_194_304
 /// What a program says beyond that is forgotten, the oldest first.
 const MOST_COMPLAINTS: u64 = 65_536
 
-/// Gets the parts that aren't there yet into `folder`, one after the other. `goes_on` hears how far it is,
-/// several times a second, and answers whether to go on. What was downloaded before a no stays, and the next call goes on from
-/// there.
-pub fn fetch_parts(parts: Vec<Part>, folder: str, goes_on: Progress -> bool)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
-{
-    if parts.is_empty() { return }
-    let lock = hold_folder(folder, goes_on)?
-    defer std.sys.Fs.close_quiet(move lock)
-    // The other Purgatory may have got them meanwhile.
-    let missing = [part.clone() for part in parts if !part.is_there(folder)]
-    let needed = Plan { library: .Download, downloads: missing.clone(), makes_disk: false }.room()
+/// Gets these parts into `folder`, one after the other. `goes_on` hears how far it is, several times a second, and answers
+/// whether to go on. What was downloaded before a no stays, and the next call goes on from there. The caller has called
+/// `hold_folder` before it looked for what is missing.
+pub fn fetch_parts(parts: Vec<Part>, folder: str, goes_on: Progress -> bool) needs { Fetching } fails { Problem, std.sys.IoError } {
+    for part in parts { fetch_part(part, folder, goes_on)? }
+}
+
+/// What it takes to get a part.
+pub layer Fetching = { std.sys.Clock, std.sys.Fs, std.sys.Process }
+
+/// Fails when the disk has less room than that. If nobody can tell, whatever writes there will find out.
+pub fn check_room(folder: str, needed: u64) needs { std.sys.Process } fails { Problem } {
     if free_room(folder) is .Some(free) && free < needed { fail .NoRoom { needed, free } }
-    for part in missing { fetch_part(part, folder, goes_on)? }
 }
 
 /// Waits until no other Purgatory changes something in `folder`. None does until the answer is closed.
@@ -119,9 +122,9 @@ priv fn takes_lock(lock: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys
     }
 }
 
-priv fn fetch_part(part: Part, folder: str, goes_on: Progress -> bool)
-    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
-{
+priv fn fetch_part(part: Part, folder: str, goes_on: Progress -> bool) needs { Fetching } fails { Problem, std.sys.IoError } {
+    // One that was killed can have left it without its link.
+    if part.kind is .Agent(agent) && platform.is_there(part.place(folder)) { return choose_agent(agent, part, folder)? }
     // The sum is in its name, so a half download of another version is never taken for this one.
     let file = "$folder/downloads/${part.download_name()}"
     let have = length_of(file)
@@ -136,9 +139,12 @@ priv fn fetch_part(part: Part, folder: str, goes_on: Progress -> bool)
     std.sys.Fs.make_dir_all(new)?
     errdefer { let _ = try std.sys.Fs.remove_tree(new) }
     part.unpack(file, new, goes_on)?
+    if part.kind is .Agent(agent) && agent.program_folders(new).is_empty() { fail .NotUnpacked { part: part.name.clone(), reason: "there is no program '${agent.program()}' in it." } }
+    // Whatever has its name later is whole, even after a power cut.
+    write_through(new)?
     if part.is_extra() { std.sys.Fs.make_dir_all(agents_folder(folder))? }
     std.sys.Fs.rename(new, part.place(folder))?
-    if part.kind is .Agent(agent) { remove_others(agent, part, folder)? }
+    if part.kind is .Agent(agent) { choose_agent(agent, part, folder)? }
     if platform.is_there(file) { std.sys.Fs.remove(file)? }
 }
 
@@ -147,30 +153,85 @@ priv fn Part.download_name(part: Part) -> str {
     std.text.replace(std.text.replace(part.sum, SHA512, ""), "/", "_")[0..16].clone()
 }
 
-/// Removes the versions of this agent from before. What runs right now has its files open.
-priv fn remove_others(agent: Agent, part: Part, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let all = agents_folder(folder)
+/// Gives this version to all machines that start from now on, and removes the others unless a machine runs. Then the next
+/// new version removes them.
+priv fn choose_agent(agent: Agent, part: Part, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (all, chosen) = (agents_folder(folder), "${agent.program()}-${part.version}")
+    let new = "$all/new-link"
+    std.sys.Fs.remove_tree(new)?
+    std.sys.Fs.symlink(chosen, new)?
+    std.sys.Fs.rename(new, "$all/${agent.program()}")?
+    let use = std.sys.Fs.open("$folder/$USE_FILE", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move use)
+    if !takes_lock(use)? { return }
     for entry in std.sys.Fs.list(all)? {
-        if entry.name.starts_with("${agent.program()}-") && "$all/${entry.name}" != part.place(folder) { std.sys.Fs.remove_tree("$all/${entry.name}")? }
+        if entry.name.starts_with("${agent.program()}-") && entry.name != chosen { std.sys.Fs.remove_tree("$all/${entry.name}")? }
+    }
+}
+
+/// Every machine that runs has a lock on it.
+const USE_FILE: str = "in-use"
+
+/// Keeps what a machine uses in its place, until the answer is closed.
+pub fn hold_use(folder: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let use = std.sys.Fs.open("$folder/$USE_FILE", .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move use)
+    std.sys.Fs.lock(use, .Shared)?
+    use
+}
+
+/// Has the system put all files in there on the disk.
+priv fn write_through(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_in_order(folder)?
+    // Everything before it is on the disk, too, when this is.
+    let last = std.sys.Fs.open("$folder/.written", .CreateNew)?
+    defer std.sys.Fs.close_quiet(move last)
+    std.sys.Fs.sync(last, .Stable)?
+    std.sys.Fs.remove("$folder/.written")?
+}
+
+priv fn write_in_order(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(folder)? {
+        let path = "$folder/${entry.name}"
+        if entry.kind is .Dir { write_in_order(path)? }
+        if !(entry.kind is .File) { continue }
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.sync(file, .Ordered)?
     }
 }
 
 priv fn length_of(path: str) -> u64 needs { std.sys.Fs } { match try std.sys.Fs.stat(path) { .Ok(seen) => seen.len, .Err(_) => 0 } }
 
 /// curl knows the proxies and certificates of the user, which Blood's own TLS doesn't.
-priv fn download(part: Part, file: str, goes_on: Progress -> bool)
-    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
-{
+priv fn download(part: Part, file: str, goes_on: Progress -> bool) needs { Fetching } fails { Problem, std.sys.IoError } {
+    let reason = download_on(part, file, goes_on)? ?? return
+    // Some servers and proxies only send a whole file.
+    let is_refused = reason.contains(NO_HALVES) && platform.is_there(file)
+    if is_refused { std.sys.Fs.remove(file)? }
+    let reason = if is_refused { download_on(part, file, goes_on)? ?? return } else { reason }
+    fail .NotDownloaded { part: part.name.clone(), reason }
+}
+
+/// How curl begins to say that the server can't go on in the middle: `CURLE_RANGE_ERROR`.
+const NO_HALVES: str = "curl: (33)"
+
+/// Goes on with a half file. Answers what went wrong, if something did.
+priv fn download_on(part: Part, file: str, goes_on: Progress -> bool) -> Option<str> needs { Fetching } fails { Problem, std.sys.IoError } {
+    // When Purgatory was killed, its curl can still write to the file. It doesn't write to a copy.
+    if platform.is_there(file) {
+        std.sys.Fs.copy_file(file, "$file.copy")?
+        std.sys.Fs.rename("$file.copy", file)?
+    }
     let args: Vec<str> = [
         "--proto", "=https,file", "--proto-redir", "=https", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
         "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60", "--max-filesize", "${part.bytes}", "--continue-at", "-", "--output", file.clone(),
     ]
     if key_for(part) is .Some(key) { args.append_move(["--header", "Authorization: Bearer $key"]) }
     args.push(part.url.clone())
-    let ran = run_until(std.sys.Command { args, ..std.sys.command("curl") }, {
+    run_until(std.sys.Command { args, ..std.sys.command("curl") }, {
         => goes_on(Progress { part: part.kind, stage: .Downloading, done: length_of(file), of: part.bytes })
     })?
-    if ran is .Some(reason) { fail .NotDownloaded { part: part.name.clone(), reason } }
 }
 
 /// Without one that it needs, the download fails and says why.
@@ -197,7 +258,12 @@ priv fn run_until(command: std.sys.Command, goes_on: () -> bool) -> Option<str>
     defer child.abort()
     let said = std.bytes.Bytes.new()
     loop {
-        if !goes_on() { fail .Cancelled }
+        if !goes_on() {
+            // Homebrew leaves something half done when it is killed at once.
+            let _ = std.sys.Process.run_status(std.sys.Command { args: ["-TERM", "--", "-${child.pid()}"], ..std.sys.command("/bin/kill") })?
+            let _ = child.wait_within(ENDS_WITHIN_NS)?
+            fail .Cancelled
+        }
         let ended = child.wait_within(LOOK_AGAIN_NS)?
         // A full pipe would hold the program up.
         while (child.read_stderr_within(mut said, 0) catch { std.sys.IoError { .. } => 0 }) > 0 {
@@ -230,7 +296,7 @@ priv fn sum_of(part: Part, file: str, goes_on: Progress -> bool) -> str needs { 
 }
 
 priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
-    needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
+    needs { Fetching } fails { Problem, std.sys.IoError }
 {
     let inside: Vec<str> = match part.unpacking { .Whole | .Tree(_) => [], .Files(files) => [name.clone() for (name, _) in files], .Piece { file: name, .. } => [name.clone()], .Kept(name) => return std.sys.Fs.rename(file, "$new/$name")? }
     let into = if part.unpacking is .Whole { "$new/$ROOT_FOLDER" } else { new.clone() }

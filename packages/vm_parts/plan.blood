@@ -26,7 +26,7 @@ pub struct Plan {
 
 /// About how much the packages are, and how much room the disk needs.
 pub const PACKAGES_BYTES: u64 = 110_000_000
-pub const DISK_BYTES: u64 = 900_000_000
+pub const DISK_BYTES: u64 = 1_100_000_000
 
 /// Looks for what is there. `homebrew` is where Homebrew would be, and `folder` where Purgatory puts what it downloads. With
 /// `alone`, Purgatory asks Homebrew for nothing, but still uses what that has installed. Another version that Homebrew has
@@ -72,6 +72,11 @@ pub fn Plan.is_ready(plan: Plan) -> bool { plan.library is .There && !plan.makes
 
 /// Whether nothing is left to do, also not for the agents.
 pub fn Plan.is_done(plan: Plan) -> bool { plan.is_ready() && plan.downloads.is_empty() }
+
+/// Whether it does nothing that isn't in the other plan.
+pub fn Plan.is_within(plan: Plan, other: Plan) -> bool {
+    (plan.library is .There(_) || plan.library == other.library) && (other.makes_disk || !plan.makes_disk) && (plan.downloads.all() { part => other.downloads.contains(part) })
+}
 
 /// About how much Purgatory downloads. What Homebrew does is up to Homebrew.
 pub fn Plan.bytes(plan: Plan) -> u64 {

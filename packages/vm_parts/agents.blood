@@ -14,15 +14,28 @@ pub fn Agent.title(agent: Agent) -> str { match agent { .Claude => "Claude Code"
 
 pub fn agent_named(program: str) -> Option<Agent> { all_agents().find({ agent => agent.program() == program }) }
 
-/// All agents are in this folder, which the machines can read, each version in one of its own.
+/// All agents are in this folder, which the machines can read, each version in one of its own. A link with the name of the
+/// program leads to the one that new machines use.
 pub fn agents_folder(folder: str) -> str { "$folder/agents" }
 
 /// The folders with the programs of the agents that are there, relative to that of all agents.
 pub fn agent_programs(folder: str) -> Vec<str> needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(agents_folder(folder)) catch { std.sys.IoError { .. } => return [] }
-    let names = [entry.name.clone() for entry in entries]
-    names.sort()
-    [if name.starts_with("codex-") { "$name/bin" } else { name.clone() } for name in names]
+    let programs: Vec<str> = []
+    for agent in all_agents() {
+        let .Some(chosen) = agent.chosen(folder) else { continue }
+        for inside in agent.program_folders("${agents_folder(folder)}/$chosen") { programs.push("$chosen$inside") }
+    }
+    programs
+}
+
+/// The folder with the version for new machines.
+priv fn Agent.chosen(agent: Agent, folder: str) -> Option<str> needs { std.sys.Fs } { (try std.sys.Fs.read_link("${agents_folder(folder)}/${agent.program()}")).ok() }
+
+/// Where its programs are in the folder of a version, with a `/` before each. Codex had another order in its first versions,
+/// and brings some more programs. Empty when it isn't there.
+pub fn Agent.program_folders(agent: Agent, place: str) -> Vec<str> needs { std.sys.Fs } {
+    let orders: Vec<Vec<str>> = if agent is .Codex { [["/bin"], ["/codex", "/path"]] } else { [[""]] }
+    (orders.find({ order => platform.is_there("$place${order[0]}/${agent.program()}") }) ?? []).clone()
 }
 
 /// Where one version of it belongs.
@@ -30,6 +43,11 @@ pub fn Agent.place(agent: Agent, version: str, folder: str) -> str { "${agents_f
 
 pub fn Agent.is_there(agent: Agent, folder: str) -> bool needs { std.sys.Fs } {
     agent_programs(folder).any() { name => name.starts_with("${agent.program()}-") }
+}
+
+/// Whether new machines get this version.
+pub fn Agent.has_version(agent: Agent, version: str, folder: str) -> bool needs { std.sys.Fs } {
+    agent.is_there(folder) && agent.chosen(folder) == .Some("${agent.program()}-$version")
 }
 
 /// The first number like `1.20.3` in what a program says about itself.
