@@ -22,9 +22,11 @@ priv fn with_keys(head: str, host: str, keys: Vec<Key>) -> str fails { Refusal }
     if head.contains("\u{fffd}") || (lines.any() { line => line.contains("\r") || line.contains("\n") || line.contains("\0") }) { fail .Malformed }
     let words = lines[0].split(" ")
     if words.len() != 3 || !(words[1].starts_with("/") || words[1] == "*") || !(words[2] == "HTTP/1.1" || words[2] == "HTTP/1.0") { fail .Malformed }
+    // The answer to it is the request itself, with the key.
+    if words[0].is_empty() || !is_token(words[0]) || std.text.ascii_lower_str(words[0]) == "trace" { fail .Malformed }
     let own = [key.clone() for key in keys if key.hosts.contains(host)]
     let sent: Vec<str> = [lines[0].clone()]
-    let (hosts, upgrades): (u64, bool) = (0, false)
+    let (hosts, lengths, upgrades): (u64, u64, bool) = (0, 0, false)
     for line in lines[1..lines.len()] {
         let colon = line.find(":") ?? fail .Malformed
         let (name, value) = (line[0..colon].clone(), line[colon + 1..line.len()].trim().clone())
@@ -36,12 +38,13 @@ priv fn with_keys(head: str, host: str, keys: Vec<Key>) -> str fails { Refusal }
             if asked != host { fail .OtherHost { host: host.clone(), name: asked } }
             hosts += 1
         }
+        if name == "content-length" || name == "transfer-encoding" { lengths += 1 }
         if name == "upgrade" { upgrades = true }
         if name == "connection" || name == "keep-alive" || name.starts_with("proxy-") { continue }
         let is_for_key = KEY_WORDS.any() { word => name.contains(word) }
         sent.push(if is_for_key { "${line[0..colon]}: ${with_value(value, own)}" } else { line.clone() })
     }
-    if hosts != 1 { fail .Malformed }
+    if hosts != 1 || lengths > 1 { fail .Malformed }
     sent.push(if upgrades { "Connection: Upgrade" } else { "Connection: close" })
     "${std.text.join(sent, "\r\n")}\r\n\r\n"
 }
