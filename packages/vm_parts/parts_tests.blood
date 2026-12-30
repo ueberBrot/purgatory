@@ -61,7 +61,7 @@ test "a download goes on where it stopped, and only the right file counts" {
         std.sys.Fs.remove_tree("$at/vm/thing-1")?
         std.sys.write_text(half, "something else, but")?
         assert problem_of(part, "$at/vm", true)? is .Some(.WrongSum { .. })
-        assert !part.is_there("$at/vm") && !platform.is_there(half) && !platform.is_there("$half.new")
+        assert !part.is_there("$at/vm") && !platform.is_there(half)
         get_part(part, "$at/vm", { _progress => true })?
         assert part.is_there("$at/vm")
     }
@@ -87,7 +87,7 @@ test "whatever goes wrong is named, and leaves no half of a part" {
         assert problem_of(Part { url: "http://127.0.0.1:1/", bytes: part.bytes + 1, ..part.clone() }, "$at/vm", true)? is .Some(.NotDownloaded { reason, .. }) && reason.contains("rotocol")
         assert (try check_room(at, 1000)).is_ok() && (try check_room(at, 1_000_000_000_000_000_000)) is .Err(.NoRoom { .. })
         assert problem_of(Part { unpacking: .Files([("thing/none", "none")]), ..part.clone() }, "$at/vm", true)? is .Some(.NotUnpacked { .. })
-        assert !part.is_there("$at/vm")
+        assert !part.is_there("$at/vm") && !platform.is_there("$at/vm/downloads/${part.sum[0..16]}.new")
 
         // Another Purgatory gets parts right now, and this one is told to stop.
         let lock = std.sys.Fs.open("$at/vm/downloads/lock", .ReadWriteCreateNoFollow)?
@@ -123,14 +123,19 @@ test "a plan uses what is there, prefers Homebrew, and stands for exactly what i
         let (vm, brew) = ("$at/vm", "$at/brew")
         let bare = plan_of(parts, vm, brew, false, "$vm/disk.raw")
         assert bare.library == .Download && bare.downloads == parts && !bare.is_ready()
-        assert bare.bytes() == 187_980_322 && bare.room() > 1_000_000_000
+        assert bare.bytes() == 187_980_322 && bare.room() == 1_335_799_873
 
         std.sys.Fs.make_dir_all("$brew/bin")?
         std.sys.write_text("$brew/bin/brew", "")?
         let with_brew = plan_of(parts, vm, brew, false, "$vm/disk.raw")
         assert with_brew.library == .Homebrew { command: ["$brew/bin/brew", "install", "libkrun"] } && with_brew.downloads == parts.slice(1, 4)
         assert plan_of(parts, vm, brew, true, "$vm/disk.raw") == bare
-        assert with_brew.digest() != bare.digest() && bare.digest() == plan_of(parts, vm, brew, true, "$vm/disk.raw").digest()
+        assert with_brew.digest() != bare.digest()
+        let one = Plan { library: .Download, downloads: [kernel()], makes_disk: false }
+        for other in [
+            Plan { downloads: [Part { sum: "0".repeat(64), ..kernel() }], ..one.clone() }, Plan { downloads: [Part { url: "https://a.example/", ..kernel() }], ..one.clone() },
+            Plan { makes_disk: true, ..one.clone() }, Plan { library: .Homebrew { command: ["brew"] }, ..one.clone() },
+        ] { assert other.digest() != one.digest() }
 
         // Another version has other names, so it doesn't count, and Homebrew has no better one.
         std.sys.Fs.make_dir_all("$brew/opt/libkrun/lib")?
@@ -143,7 +148,8 @@ test "a plan uses what is there, prefers Homebrew, and stands for exactly what i
         // What the disk was made of isn't needed any more.
         for part in parts { if part.is_for_disk() { std.sys.Fs.remove_tree(part.place(vm))? } }
         let ready = plan_of(parts, vm, brew, false, vm)
-        assert ready.is_within(nearly) && nearly.is_within(with_brew) && !with_brew.is_within(bare) && !bare.is_within(nearly)
+        assert ready.is_within(nearly) && nearly.is_within(with_brew) && !with_brew.is_within(bare) && !nearly.is_within(ready)
+        assert !Plan { library: .Download, downloads: [node()], makes_disk: false }.is_within(Plan { library: .Download, downloads: [kernel()], makes_disk: true })
         assert ready.is_ready() && ready.library == .There { folder: "$brew/opt/libkrun/lib" }
         std.sys.Fs.remove_tree(brew)?
         std.sys.Fs.make_dir_all(library().place(vm))?

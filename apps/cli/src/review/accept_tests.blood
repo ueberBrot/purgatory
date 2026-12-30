@@ -237,14 +237,8 @@ test "what the user changes during an accept stays" {
         let review = review_sandbox(box)?
         let (links, prepared): (Links, Map<str, u64>) = (Links.among(review.changes), Map.new())
         box.prepare(review, Merge {}, mut prepared)?
-        for name in ["file", "gone"] {
-            // Some programs give a file its old time back.
-            let then = std.sys.FileTime.At(std.sys.Fs.lstat("$work/$name")?.modified)
-            put_file("$work/$name", "my words\n")?
-            let file = std.sys.Fs.open("$work/$name", .ReadNonBlockNoFollow)?
-            defer std.sys.Fs.close_quiet(move file)
-            std.sys.Fs.set_times_fd(file, then, then)?
-        }
+        // Some programs give a file its old time back.
+        shell_in(work, "for name in file gone; do cp -p $$name ../then; echo 'my words' > $$name; touch -r ../then $$name; done")?
         set_mode("$work/mode", 0o700)?
         let refused: Vec<str> = []
         for change in review.changes {

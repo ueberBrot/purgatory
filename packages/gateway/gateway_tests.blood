@@ -61,7 +61,7 @@ test "what lies beside this computer is told apart, whatever its address is" {
 test "Purgatory knows the networks that this computer is in" {
     provide { NetworkReading, std.os.Libc, std.tasks.PoolTasks, std.sys.Host } {
         let networks = neighborhood()?.networks
-        for (text, expected) in [("127.0.0.1", true), ("127.9.9.9", true), ("128.0.0.1", false), ("1.1.1.1", false)] {
+        for (text, expected) in [("127.0.0.1", true), ("127.9.9.9", true), ("::1", true), ("128.0.0.1", false), ("1.1.1.1", false)] {
             let ip = std.sys.IpAddr.parse(text)?
             assert (networks.any() { network => network.has_address(ip) }) == expected
         }
@@ -161,6 +161,7 @@ test "a rule covers exactly the hosts that it names" {
     }
     assert !allows("localhost:3000", "localhost") && !allows("localhost", "localhost")
     assert parse_network_rules("localhost:3000") == .Some([.LocalPort(3000)]) && parse_network_rules("localhost") == .Some([.LocalPorts])
+    for group in GROUPS { assert !hosts_of(group).is_empty() }
     for group in GROUPS { for host in hosts_of(group) { assert allows(group, host) && group_of(host) == .Some(group.clone()) } }
 }
 

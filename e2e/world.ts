@@ -84,7 +84,11 @@ const withWorld = async (use: (world: World) => Promise<void>) => {
 
   const git = async (...args: string[]) => {
     const who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
-    const { stdout } = await run("git", [...who, ...args]);
+    const { status, stderr, stdout } = await run("git", [...who, ...args]);
+
+    if (status !== 0) {
+      throw new Error(stderr);
+    }
 
     return stdout;
   };

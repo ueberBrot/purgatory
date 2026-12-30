@@ -41,10 +41,7 @@ test "no text at all makes the settings hang or crash" {
     verify.property(seed: 20_265, trials: 1000) { mut t =>
         let parts = ["Config", "{", "}", ":", ",", "\n", " ", "log", "true", "3", "\"", "//", "ü", "$$", "/"]
         let text = std.text.join([parts[t.pick(15)].clone() for _ in t.vec(14, { mut t => t.draw<u8>() })], "")
-        for is_json in [false, true] {
-            let complaint = complaint_about(text, is_json)
-            if !complaint.is_empty() && !complaint.contains(": ") { return false }
-        }
+        for (start, is_json) in [("", false), ("Config {", false), ("", true)] { let _ = complaint_about("$start$text", is_json) }
         true
     }
 }

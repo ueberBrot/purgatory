@@ -336,16 +336,15 @@ const NO_PROCESS: i32 = 1_000_000
 test "a process that starts a sandbox of its own is no part of another run" {
     if platform.is_linux() { return }
     provide { Machine } {
-        let (seen, others): (u64, u64) = (0, 0)
+        let others: u64 = 0
         scope {
             // Each of them has no sandbox at first, and then one that knows nothing of runs.
             let starting = fork { (try run_program(["/bin/sh", "-c", "for i in $$(seq 400); do /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup)' /usr/bin/true & done; wait"])).is_ok() }
             for _ in 0..1500u64 {
                 others += (all_processes().filter() { process => is_of_run(process, NO_PROCESS, "nobody") }).len()
-                seen += 1
             }
             assert std.tasks.Task.join_ok(move starting)
         }
-        assert seen == 1500 && others == 0
+        assert others == 0
     }
 }

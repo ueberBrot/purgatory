@@ -15,6 +15,11 @@ priv fn tricky_name(mut rng: std.rand.Rng) -> str {
 priv fn run_under(rules: SandboxRules, command: Vec<str>) -> std.sys.Output
     needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError }
 {
+    // Files of other programs come and go meanwhile, see `BUBBLEWRAP_TRIES`.
+    for _ in 1..BUBBLEWRAP_TRIES {
+        let ran = run_program(confined(rules, command)?)?
+        if !ran.stderr.starts_with("bwrap: ") { return ran }
+    }
     run_program(confined(rules, command)?)?
 }
 

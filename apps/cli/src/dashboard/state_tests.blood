@@ -144,7 +144,7 @@ test "a machine that is on has to go off before an accept or a discard" {
     dashboard.learn(.Decided { wish, trouble: "", missing: "" })
     assert dashboard.window is .None && dashboard.note == "Turned off the virtual machine of work0" && dashboard.wish() is .Some(.List)
     learn_power(mut dashboard, false, false)
-    assert dashboard.entries[0].status() is .Unchanged | .Ready
+    assert dashboard.entries[0].status() is .Ready
     let _ = dashboard.press(.TurnOff)
     assert dashboard.window is .None && dashboard.note.contains("purgatory vm start box0")
 }
@@ -496,6 +496,8 @@ test "scrolling shows the chosen row, and no empty ones" {
     place.choose(6, 20, 5)
     assert place == Place { chosen: 6, top: 5 }
     place.choose(99, 20, 5)
+    assert place == Place { chosen: 19, top: 15 }
+    place.scroll_to(99, 20, 5)
     assert place == Place { chosen: 19, top: 15 }
     place.scroll_to(0, 20, 5)
     assert place == Place { chosen: 19, top: 0 }

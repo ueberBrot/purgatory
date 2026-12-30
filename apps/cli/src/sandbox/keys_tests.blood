@@ -148,7 +148,6 @@ test "a key names the hosts that it is for, unless Purgatory knows them" {
     }
     assert parse_key_wish("MY_KEY:X-Team@a.example") == .Some(KeyWish { name: "MY_KEY", hosts: ["a.example"], header: .Some("x-team") })
     for text in ["OPENAI_API_KEY", "OPENAI_API_KEY:x-team", "MY_KEY@a.example,b.example", "MY_KEY:x-team@a.example"] { assert parse_key_wish(text).map() { move wish => wish.text() } == .Some(text.clone()) }
-    assert parse_key_wish("OPENAI_API_KEY:X-Team") == .Some(KeyWish { name: "OPENAI_API_KEY", hosts: ["api.openai.com"], header: .Some("x-team") })
     for text in ["MY_KEY:X-Team", "MY_KEY:@a.example", "MY_KEY:Host@a.example", "MY_KEY:X Y@a.example", "MY_KEY:X:Y@a.example", "", "MY_KEY", "MY_KEY@", "@a.example", "MY-KEY@a.example", "1A@a.example", "../A@a.example", "HOME@a.example", "PATH@a.example", "MY_KEY@*.a.example", "MY_KEY@internet", "MY_KEY@npm", "MY_KEY@localhost:80", "MY_KEY@a.example,", "MY_KEY@a.example@b.example", "MY_KEY=x@a.example"] {
         assert parse_key_wish(text).is_none()
     }

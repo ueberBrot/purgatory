@@ -58,7 +58,8 @@ test "no file outside of the copy is read or written, not even through a link" {
 
         for path in ["file", "folder/secret", "original", "login"] {
             assert file_answer(box, home, path, ALL)?.contains("leads out of the project") || file_answer(box, home, path, ALL)?.contains("There is no file")
-            assert file_answer(box, home, path, .Edit { old: "secret", new: "gone" })?.contains(path)
+            let answer = file_answer(box, home, path, .Edit { old: "secret", new: "gone" })?
+            assert answer.contains("leads out of the project") || answer.contains("There is no file")
         }
         for path in ["file", "folder/secret", "folder/new", "original"] { assert file_answer(box, home, path, .Write("gone"))?.contains("couldn't write") }
         for path in ["../home/login", "/etc/hosts", "$home/own/secret", "..", ".", ""] {

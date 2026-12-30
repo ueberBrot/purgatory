@@ -110,9 +110,8 @@ test "a folder that can't be listed is shown once, whatever is hidden below it" 
         defer { let _ = try set_mode("$at/users", 0o755) }
         let call: Vec<str> = []
         show_folder(at, ["$at/users/me/.ssh", "$at/users/me/.aws", "$at/users/me/.netrc"], mut call)?
-        let own: Vec<str> = ["--dir", at.clone(), "--dir", "$at/users", "--dir", "$at/users/me", "--dir", "$at/users/me/.ssh"]
         assert [word.clone() for word in call if word == "--symlink"].len() == 1
-        assert [word.clone() for word in call if word == "$at/users/me"].len() == 1 && call.contains(own[1])
+        assert [word.clone() for word in call if word == "$at/users/me"].len() == 1 && !(call.any() { word => word.contains("$at/users/me/.") })
     }
 }
 

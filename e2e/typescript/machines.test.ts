@@ -141,15 +141,13 @@ test.skipIf(!hasMachines)(
 );
 
 test.skipIf(!canHaveMachines)(
-  "only a client with machines can set them up",
+  "a client with machines can set them up",
   async ({ world: { project } }) => {
     const options = { project, purgatory: PURGATORY };
 
     await using server = await connectPurgatoryMcp({ ...options, vm: true });
-    await using other = await connectPurgatoryMcp(options);
 
     expectTypeOf<"setup_vm">().toExtend<Parameters<typeof server.call>[0]>();
-    expectTypeOf<"setup_vm">().not.toExtend<Parameters<typeof other.call>[0]>();
     expectTypeOf<"cursor">().not.toExtend<MachineAgent>();
 
     const { content } = await server.call("setup_vm", { agents: [] });

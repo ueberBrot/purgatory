@@ -181,7 +181,7 @@ test "a merge says whose changes stay" {
     let _ = dashboard.press(.Accept)
     for (cols, rows) in [(120u16, 36u16), (40, 12)] {
         let app = draw_at(mut dashboard, cols, rows)
-        assert app.contains("Merge both sides?") && app.contains("mine changed there") && app.contains("y/enter merge")
+        assert app.contains("Merge both sides?") && app.contains("mine changed there") && app.contains("Your changes stay.") && app.contains("y/enter merge")
     }
 }
 

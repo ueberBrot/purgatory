@@ -31,7 +31,7 @@ test "the commits of a sandbox arrive as a branch, with one more for the rest, a
         assert shell_in("$at/work", "git log --format=%s feat/login; git log -1 --format='%an %ae' feat/login~1; git branch --format='%(refname:short)'; git tag")?
             == "Changes in Purgatory sandbox ${box.id} that were not committed\nthree\ntwo\none\na a\nfeat/login\nmain\nold\nv1\n"
         assert shell_in("$at/work", "git -c core.quotePath=false ls-tree -r --name-only feat/login; git show feat/login:a; git show feat/login:moved")? == ".gitignore\na\nlink\nmoved\nnew/deep/file\nü b\n1\nrest\n3\n"
-        assert shell_in("$at/work", "git fsck --no-dangling 2>&1; git merge -q --no-edit feat/login; git stash list; ls -A | tr '\\n' ' '")?.contains("mine")
+        assert shell_in("$at/work", "git restore a && git fsck --no-dangling && git merge -q --no-edit feat/login && cat mine moved && echo fine")? == "mine\n3\nfine\n"
     }
 }
 

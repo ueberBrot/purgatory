@@ -161,9 +161,9 @@ test("TanStack AI runs commands in the sandbox", async ({ world }) => {
     .poll(async () => {
       const found = await run("/usr/bin/pgrep", ["-f", `exec ${sandbox.id}`]);
 
-      return found.stdout;
+      return found.status;
     })
-    .toBe("");
+    .toBe(1);
 
   await setImmediate();
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
@@ -318,9 +318,9 @@ test("a command can't fill the memory of the app, or keep it waiting", async ({
     .poll(async () => {
       const found = await run("/usr/bin/pgrep", ["-f", `exec ${id}`]);
 
-      return found.stdout;
+      return found.status;
     })
-    .toBe("");
+    .toBe(1);
 
   await process.exec(
     `mkfifo pipe; dd if=/dev/zero of=long bs=1 count=0 seek=140000000

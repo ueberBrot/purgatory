@@ -186,7 +186,7 @@ test "a machine that stays on gets its options at the start" {
 }
 
 test "lending a login allows its hosts" {
-    let launch = Launch { command: ["codex"], codex_login: true, allow: gateway.parse_network_rules("codex") ?? [] }
+    let launch = Launch { command: ["codex"], codex_login: true, allow: [.Host("api.openai.com"), .Host("chatgpt.com"), .Host("auth.openai.com")] }
     assert parse_request(["run", "--auth", "codex", "--", "codex"])? == .Run { launch, accept: false, log: LogWish {} }
 }
 

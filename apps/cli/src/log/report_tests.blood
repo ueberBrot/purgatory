@@ -105,13 +105,13 @@ test "a story tells commands apart that run at once" {
 }
 
 test "an escape sequence that goes on over a line break stays out of the story" {
-    assert !told([entry(.Output { stream: .Stdout, text: "\u{1b}]0;ti\ntle" })]).contains("tle")
+    for end in ["", "\n"] { assert !told([entry(.Output { stream: .Stdout, text: "\u{1b}]0;ti\ntle$end" })]).contains("tle") }
 }
 
 test "the story has every line, however many came at once" {
     let lines = std.text.join(["$i\n" for i in 0..30_000], "")
     let text = told([entry(.Output { stream: .Stdout, text: lines })])
-    assert text.contains("│ 0\n") && text.contains("│ 29999")
+    assert [line.clone() for line in text.split("\n") if line.contains("│")] == ["         │ $i" for i in 0..30_000]
 }
 
 test "however the output was cut, the story is the same" {
@@ -145,9 +145,9 @@ test "writes in a sandbox keep one relative path in the story and in OpenTelemet
     for (edited, verb) in [(false, "wrote"), (true, "edited")] {
         let saved = entry(.FileChanged { path: "file\nname", edited }, "")
         let line = saved.otel_line()
-        assert line.contains("purgatory.file_changed") && line.contains("file.path") && line.contains(verb)
+        assert line.contains("purgatory.file_changed") && line.contains("{\"key\":\"file.path\",\"value\":{\"stringValue\":\"file\\nname\"}}") && line.contains("{\"stringValue\":\"$verb file\\nname\"}")
         assert !line.contains("purgatory.run.id")
         let shown = told([saved])
-        assert shown.contains("MCP $verb") && !shown.contains("file\nname")
+        assert shown.contains("MCP $verb \"file\\012name\"") && !shown.contains("file\nname")
     }
 }
