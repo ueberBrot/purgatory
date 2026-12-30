@@ -9,6 +9,8 @@ You can use an agent in two ways. Run it in a sandbox, and all its work stays in
 
 The agent never sees your key or token. It gets a placeholder, and Purgatory puts the real one into its requests. See [Keys and tokens](../network/#keys-and-tokens).
 
+On a Mac with Apple silicon, Claude Code, Codex, and pi can also run in a [Linux virtual machine](../virtual-machines/#coding-agents).
+
 ### Claude Code
 
 1. Create a token with `claude setup-token`.

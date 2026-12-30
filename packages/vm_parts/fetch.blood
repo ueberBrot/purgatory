@@ -23,7 +23,7 @@ pub enum Stage {
 
 /// Such as "Downloading Debian: 12 of 30 MB".
 pub fn Progress.text(progress: Progress) -> str {
-    let name = match progress.part { .Library => "libkrun", .Kernel => "the kernel", .System => "Debian", .Node => "Node.js" }
+    let name = match progress.part { .Library => "libkrun", .Kernel => "the kernel", .System => "Debian", .Node => "Node.js", .Agent(agent) => agent.title() }
     let whole = std.num.max(progress.of, 1)
     match progress.stage {
         .Waiting => "Waiting for another Purgatory that sets up virtual machines",
@@ -123,7 +123,7 @@ priv fn fetch_part(part: Part, folder: str, goes_on: Progress -> bool)
     needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
 {
     // The sum is in its name, so a half download of another version is never taken for this one.
-    let file = "$folder/downloads/${part.sum[0..16]}"
+    let file = "$folder/downloads/${part.download_name()}"
     let have = length_of(file)
     if have > part.bytes { std.sys.Fs.remove(file)? }
     if have != part.bytes { download(part, file, goes_on)? }
@@ -136,8 +136,23 @@ priv fn fetch_part(part: Part, folder: str, goes_on: Progress -> bool)
     std.sys.Fs.make_dir_all(new)?
     errdefer { let _ = try std.sys.Fs.remove_tree(new) }
     part.unpack(file, new, goes_on)?
+    if part.is_extra() { std.sys.Fs.make_dir_all(agents_folder(folder))? }
     std.sys.Fs.rename(new, part.place(folder))?
+    if part.kind is .Agent(agent) { remove_others(agent, part, folder)? }
     if platform.is_there(file) { std.sys.Fs.remove(file)? }
+}
+
+priv fn Part.download_name(part: Part) -> str {
+    // The other way to write a sum can have a `/`.
+    std.text.replace(std.text.replace(part.sum, SHA512, ""), "/", "_")[0..16].clone()
+}
+
+/// Removes the versions of this agent from before. What runs right now has its files open.
+priv fn remove_others(agent: Agent, part: Part, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = agents_folder(folder)
+    for entry in std.sys.Fs.list(all)? {
+        if entry.name.starts_with("${agent.program()}-") && "$all/${entry.name}" != part.place(folder) { std.sys.Fs.remove_tree("$all/${entry.name}")? }
+    }
 }
 
 priv fn length_of(path: str) -> u64 needs { std.sys.Fs } { match try std.sys.Fs.stat(path) { .Ok(seen) => seen.len, .Err(_) => 0 } }
@@ -200,27 +215,29 @@ priv fn run_until(command: std.sys.Command, goes_on: () -> bool) -> Option<str>
 priv fn sum_of(part: Part, file: str, goes_on: Progress -> bool) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let opened = std.sys.Fs.open(file, .Read)?
     defer std.sys.Fs.close_quiet(move opened)
-    let hash = std.crypto.Sha256.new()
+    let (short, long) = (std.crypto.Sha256.new(), std.crypto.Sha512.new())
+    let is_long = part.sum.starts_with(SHA512)
     let at: u64 = 0
     loop {
         if !goes_on(Progress { part: part.kind, stage: .Checking, done: at, of: part.bytes }) { fail .Cancelled }
         let piece = std.bytes.Bytes.new()
         let length = std.sys.Fs.read_at(opened, at, HASHED_AT_ONCE, mut piece)?
         if length == 0 { break }
-        hash.update(piece.view_of())
+        if is_long { long.update(piece.view_of()) } else { short.update(piece.view_of()) }
         at += length
     }
-    std.enc.hex_str(hash.finish())
+    if is_long { "$SHA512${std.enc.base64_str(long.finish(), .Standard)}" } else { std.enc.hex_str(short.finish()) }
 }
 
 priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
     needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError }
 {
-    let inside: Vec<str> = match part.unpacking { .Whole => [], .Files(files) => [name.clone() for (name, _) in files], .Piece { file: name, .. } => [name.clone()], .Kept(name) => return std.sys.Fs.rename(file, "$new/$name")? }
+    let inside: Vec<str> = match part.unpacking { .Whole | .Tree(_) => [], .Files(files) => [name.clone() for (name, _) in files], .Piece { file: name, .. } => [name.clone()], .Kept(name) => return std.sys.Fs.rename(file, "$new/$name")? }
     let into = if part.unpacking is .Whole { "$new/$ROOT_FOLDER" } else { new.clone() }
     std.sys.Fs.make_dir_all(into)?
     let longest = if inside.is_empty() { "" } else { "$new/${inside[0]}" }
     let args: Vec<str> = ["-x", "-f", file.clone(), "-C", into]
+    if part.unpacking is .Tree { steps } { args.append_move(["--strip-components", "$steps"]) }
     args.append_cloned(inside)
     let ran = run_until(std.sys.Command { args, ..std.sys.command("/usr/bin/tar") }, {
         => goes_on(Progress { part: part.kind, stage: .Unpacking, done: length_of(longest), of: part.unpacked_length })
@@ -228,7 +245,7 @@ priv fn Part.unpack(part: Part, file: str, new: str, goes_on: Progress -> bool)
     if ran is .Some(reason) { fail .NotUnpacked { part: part.name.clone(), reason } }
     match part.unpacking {
         .Whole => std.sys.Fs.rename(file, "$new/$ROOT_ARCHIVE")?,
-        .Kept => {}
+        .Kept | .Tree(_) => {}
         .Files(files) => {
             for (name, wanted) in files { if name != wanted { std.sys.Fs.rename("$new/$name", "$new/$wanted")? } }
             for (name, wanted) in files { if name.contains("/") && platform.is_there("$new/${first_step(name)}") { std.sys.Fs.remove_tree("$new/${first_step(name)}")? } }

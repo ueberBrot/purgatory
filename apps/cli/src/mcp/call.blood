@@ -110,7 +110,7 @@ priv fn fulfil(
     if !same_project(options.project ?? ".", folder) {
         fail Unfulfilled { reason: "The project is gone or the folder changed. Reconnect this server to the project." }
     }
-    if wish.tool is .SetUp { without_homebrew, .. } { return Answered { result: set_up_for_client(wish.tool, without_homebrew, id, folder, options, state, report)? } }
+    if wish.tool is .SetUp { without_homebrew, agents, .. } { return Answered { result: set_up_for_client(wish.tool, without_homebrew, agents, id, folder, options, state, report)? } }
     if wish.tool is .Create { return Answered { result: result(ready(make_sandbox(id, folder, options, state, report)?), false) } }
 
     let is_new = false
@@ -278,15 +278,15 @@ priv fn make_sandbox(id: jsonrpc.Id, folder: str, options: ServerOptions, state:
 }
 
 /// Shows the client's model what virtual machines need, or gets it when the user agreed to that.
-priv fn set_up_for_client(tool: Tool, without_homebrew: bool, id: jsonrpc.Id, folder: str, options: ServerOptions, state: std.sync.Mutex<CallState>, report: str -> ()) -> ToolResult
+priv fn set_up_for_client(tool: Tool, without_homebrew: bool, agents: Vec<vm_parts.Agent>, id: jsonrpc.Id, folder: str, options: ServerOptions, state: std.sync.Mutex<CallState>, report: str -> ()) -> ToolResult
     needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Unfulfilled, std.sys.IoError }
 {
     let home = std.sys.Fs.resolve(state.with({ now => now.home.clone() }))?
-    let plan = machine_plan(home, without_homebrew) catch {
+    let plan = try { machine_plan(home, without_homebrew, missing_agents(home, .These(agents.clone()), { _reason => () })?)? } catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         e => fail Unfulfilled { reason: e.text() },
     }
-    if plan.is_ready() { return result(VMS_ARE_READY, false) }
+    if plan.is_done() { return result(VMS_ARE_READY, false) }
     let .Some(call) = tool.call("", options) else {
         return result("${plan_text(plan)}\n\n[Ask the user. Only if they agree, call setup_vm again with agreed_digest ${plan.digest()}]", false)
     }

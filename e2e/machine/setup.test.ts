@@ -1,31 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { expect } from "vite-plus/test";
 
-import { callFor, connect } from "./mcp/client.ts";
-import { test } from "./world.ts";
-
-const { PURGATORY_TESTED_VM = path.join(homedir(), ".purgatory/vm") } =
-  process.env;
-
-const hasMachines =
-  process.platform === "darwin" &&
-  existsSync(path.join(PURGATORY_TESTED_VM, "debian-13-1.raw"));
-
-const cloneParts = async (purgatory: string) => {
-  await mkdir(purgatory, { mode: 0o700, recursive: true });
-
-  execFileSync("/bin/cp", [
-    "-c",
-    "-R",
-    PURGATORY_TESTED_VM,
-    path.join(purgatory, "vm"),
-  ]);
-};
+import { callFor, connect } from "../mcp/client.ts";
+import { test } from "../world.ts";
+import { cloneParts, hasMachines } from "./parts.ts";
 
 test.skipIf(!hasMachines)(
   "a command runs in a Linux of its own, on the copy of the project",
@@ -89,18 +70,37 @@ test.skipIf(!hasMachines)(
   }
 );
 
+test.skipIf(!hasMachines)(
+  "a coding agent that a machine lacks is easy to get",
+  async ({ world }) => {
+    await cloneParts(path.dirname(world.logs));
+    await rm(path.join(path.dirname(world.logs), "vm/agents"), {
+      force: true,
+      recursive: true,
+    });
+
+    const ran = await world.purgatory("run", "--vm", "codex", "--version");
+
+    expect(ran.status).toBe(127);
+    expect(ran.stderr).toContain("fix: purgatory vm setup --agents codex");
+  }
+);
+
 const canHaveMachines =
   process.platform === "darwin" && process.arch === "arm64";
 
 test.skipIf(!canHaveMachines)(
   "nothing is downloaded for machines before the user agrees",
   async ({ world, onTestFinished }) => {
+    const setup = async (...args: string[]) =>
+      await world.purgatory("vm", "setup", "--agents=none", ...args);
+
     const refused = await world.purgatory("run", "--vm", "true");
 
     expect(refused.status).toBe(125);
     expect(refused.stderr).toContain("code: vm_not_ready");
 
-    const planned = await world.purgatory("vm", "setup", "--plan", "--json");
+    const planned = await setup("--plan", "--json");
 
     expect(planned.stdout).toContain('"is_ready":false');
     expect(planned.stdout).toContain("https://nodejs.org/");
@@ -110,18 +110,12 @@ test.skipIf(!canHaveMachines)(
 
     expect(digest).toBeDefined();
 
-    const unasked = await world.purgatory("vm", "setup");
+    const unasked = await setup();
 
     expect(unasked.status).toBe(125);
     expect(unasked.stderr).toContain("code: not_agreed");
 
-    const other = await world.purgatory(
-      "vm",
-      "setup",
-      "--yes",
-      "--digest",
-      "0123456789abcdef"
-    );
+    const other = await setup("--yes", "--digest", "0123456789abcdef");
 
     expect(other.stderr).toContain("the plan is another one by now");
 
