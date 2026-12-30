@@ -147,6 +147,7 @@ All options are optional. They apply to each command of the sandbox:
 | `env` | Environment variables |
 | `listen` | Local ports on which commands can serve |
 | `log`, `logOutput` | What Purgatory [logs](../logs/) |
+| `vm` | `true` runs the commands in a [virtual machine](#virtual-machines) |
 | `purgatory` | The path to another `purgatory` program |
 
 To use the same options in several places, write them with `sandboxOptions`. You need no type of your own:
@@ -186,6 +187,28 @@ const sandbox = await createSandbox({
 TypeScript suggests the [names that Purgatory knows](../network/#keys-and-tokens). For any other name, it asks for `hosts`.
 
 To run Codex with your ChatGPT login instead of an API key, pass `auth: ["codex"]`.
+
+### Virtual machines
+
+With `vm: true`, a sandbox gets a [Linux virtual machine](../virtual-machines/). It needs some parts once for each Mac. Read what is missing, ask the user, and then get it:
+
+```ts
+import { createSandbox, planMachines, setUpMachines } from "@ueberbrot/purgatory";
+
+const plan = await planMachines({ agents: ["codex"] });
+
+if (!plan.isDone && (await askUser(plan.downloads, plan.downloadBytes))) {
+  await setUpMachines(plan, {
+    onProgress: ({ part, stage, done, of }) => console.log(part, stage, done, of),
+  });
+}
+
+const sandbox = await createSandbox({ vm: true });
+```
+
+`planMachines` downloads nothing. `setUpMachines` gets only what the plan names. If something else is missing by then, it throws an error with the code `not_agreed`. To stop it, pass a `signal`. The next setup continues where it stopped.
+
+One command at a time runs in a machine. The adapters for TanStack AI and Pi Durable do not have this option yet.
 
 ### Events
 
@@ -234,7 +257,9 @@ Subscribe before starting work to see the first event. You can choose `"poll"`, 
 
 `server.state(id)`, `server.preview(id)` and `server.logs(id)` read the [sandbox resources](../coding-agents/#live-updates). Use `server.client` for SDK features such as `listen`. To watch copies made by another program, pass `readOnly: true`.
 
-`server.call` takes the tool's typed arguments and returns an MCP result. Check `isError` before relying on it. To accept changes, call `server.call("diff", { sandbox: id })`, review the patches, then call `server.call("accept", { sandbox: id })` on that connection. A preview alone cannot authorize an accept.
+`server.call` takes the tool's typed arguments and returns an MCP result. Check `isError` before relying on it. With `vm: true`, the server also has the tool `setup_vm`.
+
+To accept changes, call `server.call("diff", { sandbox: id })`, review the patches, then call `server.call("accept", { sandbox: id })` on that connection. A preview alone cannot authorize an accept.
 
 ### TanStack AI
 

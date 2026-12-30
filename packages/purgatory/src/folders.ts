@@ -74,7 +74,8 @@ export const requirePlace = async (options: PurgatoryProject, id: string) => {
   return place;
 };
 
-export const logArguments = ({ log, logOutput }: SandboxOptions) => [
+export const newSandboxArguments = ({ log, logOutput, vm }: SandboxOptions) => [
+  ...(vm === true ? ["--vm"] : []),
   ...(log === undefined ? [] : [log ? "--log" : "--no-log"]),
   ...(logOutput === undefined
     ? []
@@ -83,7 +84,7 @@ export const logArguments = ({ log, logOutput }: SandboxOptions) => [
 
 export const makePlace = async (options: SandboxOptions) => {
   const [place] = placesIn(
-    await call(options, ["create", "--json", ...logArguments(options)])
+    await call(options, ["create", "--json", ...newSandboxArguments(options)])
   );
 
   if (place === undefined) {

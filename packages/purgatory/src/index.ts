@@ -35,6 +35,19 @@ export { listSandboxes } from "./folders.ts";
 
 export type { SandboxPlace } from "./folders.ts";
 
+export { planMachines, setUpMachines } from "./machines.ts";
+
+export type {
+  MachineAgent,
+  MachineBase,
+  MachineDownload,
+  MachinePlan,
+  MachineSetupOptions,
+  MachineStage,
+  MachineStep,
+  MachineWish,
+} from "./machines.ts";
+
 export { createSandbox, openSandbox } from "./sandbox.ts";
 
 export type {

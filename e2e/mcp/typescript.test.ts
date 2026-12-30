@@ -49,7 +49,7 @@ test("the optional MCP client receives push and poll, reads resources and review
     "diff" | "logs" | "read"
   >();
   expectTypeOf<Parameters<typeof writer.call>[0]>().toEqualTypeOf<
-    keyof McpTools
+    Exclude<keyof McpTools, "setup_vm">
   >();
 
   const push = await reader.subscribe("sandbox.created", { delivery: "push" });

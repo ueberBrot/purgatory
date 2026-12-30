@@ -1,8 +1,7 @@
 namespace vm_parts
 
-/// What a virtual machine consists of. Programs read these words.
-@derive(Eq, Copy, std.Json)
-@std.Json(rename_all: "snake_case")
+/// What a virtual machine consists of.
+@derive(Eq, Copy)
 pub enum Kind {
     /// libkrun, which runs the machine.
     Library
@@ -13,6 +12,11 @@ pub enum Kind {
     /// Node.js, which most coding agents need. That of Debian is older, and its `fetch` can't use the proxy.
     Node
     Agent(Agent)
+}
+
+/// What programs read.
+pub fn Kind.word(kind: Kind) -> str {
+    match kind { .Library => "library", .Kernel => "kernel", .System => "system", .Node => "node", .Agent(agent) => agent.program() }
 }
 
 /// Something to download. Its version is fixed, so everybody gets the same bytes, whenever they ask.

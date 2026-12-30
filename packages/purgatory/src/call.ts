@@ -34,7 +34,7 @@ export interface PurgatoryProject {
  * - `no_login`: a login or a key that a command should use is missing or too old.
  * - `cannot_copy`: Purgatory cannot copy this project.
  * - `sandbox_unavailable`: this machine lacks something that a sandbox needs.
- * - `vm_not_ready`: the parts for virtual machines are missing. The user gets them with `purgatory vm setup`.
+ * - `vm_not_ready`: the parts for virtual machines are missing. `planMachines` tells which ones.
  * - `not_agreed`: nobody agreed to the downloads for virtual machines, or only to other ones.
  * - `setup_failed`: a part for virtual machines could not be downloaded or installed.
  * - `bad_settings`, `bad_log`, `no_log`: a file of Purgatory is missing or cannot be used.
