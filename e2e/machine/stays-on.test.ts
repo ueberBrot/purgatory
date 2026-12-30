@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, vi } from "vite-plus/test";
@@ -130,7 +130,7 @@ test.skipIf(!hasMachines)(
     expect(refused.status).toBe(125);
     expect(refused.stderr).toContain("code: still_running");
     expect(refused.stderr).toContain(
-      `purgatory vm stop ${id} && purgatory vm start ${id} --listen 38417 --allow example.com`
+      `purgatory vm stop ${id} && purgatory vm start ${id} --allow example.com --listen 38417`
     );
 
     const blocked = await world.purgatory(
@@ -169,6 +169,121 @@ test.skipIf(!hasMachines)(
 
     expect(accepted.status).toBe(0);
     await expect(readFile(world.notes, "utf-8")).resolves.toBe("changed\n");
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a stopped command takes the processes of root along",
+  async ({ machine: { id, world } }) => {
+    const running = spawn(
+      PURGATORY,
+      ["exec", id, "sh", "-c", "sudo sleep 4242 & echo up; wait"],
+      {
+        cwd: world.project,
+        env: world.env,
+        stdio: ["ignore", "pipe", "ignore"],
+      }
+    );
+
+    await once(running.stdout, "data");
+
+    const isThere = async () => {
+      const { stdout } = await world.purgatory(
+        "exec",
+        id,
+        "sh",
+        "-c",
+        "cat /proc/[0-9]*/cmdline | tr '\\0' ' '"
+      );
+
+      return / sleep 4242|^sleep 4242/u.test(stdout);
+    };
+
+    await expect.poll(isThere, { timeout: 10_000 }).toBeTruthy();
+
+    running.kill("SIGINT");
+    await once(running, "exit");
+
+    await expect.poll(isThere, { timeout: 10_000 }).toBeFalsy();
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "commands run in a machine that has the Codex login, and accept can follow its end",
+  async ({ world }) => {
+    const payload = Buffer.from(
+      JSON.stringify({ exp: Math.ceil(Date.now() / 1000) + 3600 })
+    ).toString("base64url");
+
+    await mkdir(path.join(world.env.HOME ?? "", ".codex"));
+    await writeFile(
+      path.join(world.env.HOME ?? "", ".codex/auth.json"),
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        tokens: {
+          access_token: `head.${payload}.real`,
+          account_id: "account",
+          id_token: "a.b.real",
+          refresh_token: "renewal",
+        },
+      })
+    );
+
+    const id = await start(world, "--auth", "codex");
+
+    const ran = await world.purgatory(
+      "exec",
+      id,
+      "sh",
+      "-c",
+      "grep -c real $HOME/.codex/auth.json; echo changed > notes.txt"
+    );
+
+    expect(ran).toMatchObject({ status: 0, stdout: "0\n" });
+
+    await world.purgatory("vm", "stop", id);
+    const accepted = await world.purgatory("accept", id);
+
+    expect(accepted.status).toBe(0);
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a machine goes off with the program that it is for",
+  async ({ world }) => {
+    const app = spawn("sleep", ["60"]);
+
+    try {
+      await start(world, "--with", String(app.pid));
+    } finally {
+      app.kill();
+    }
+
+    await vi.waitFor(
+      async () => {
+        const { stdout } = await world.purgatory("list", "--json");
+
+        expect(stdout).toContain('"vm":"off"');
+      },
+      { interval: 200, timeout: 15_000 }
+    );
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a machine with a broken disk says so",
+  async ({ world }) => {
+    await cloneParts(path.dirname(world.logs));
+    const made = await world.purgatory("create", "--vm", "--json");
+    const id = /"id":"(?<id>\w+)"/u.exec(made.stdout)?.groups?.id ?? "";
+    await writeFile(
+      path.join(path.dirname(world.logs), id, "disk.raw"),
+      "broken"
+    );
+    const refused = await world.purgatory("vm", "start", id);
+
+    expect(refused.status).toBe(125);
+    expect(refused.stderr).toContain("code: sandbox_unavailable");
   }
 );
 

@@ -108,9 +108,22 @@ const START: str = """
     select(undef, undef, undef, 0.005) until -e "/run/purgatory-ready";
     chdir $$folder or die "$$folder: $$!\n";
     sub become { exec { $$program[0] } @program or do { print STDERR "$$program[0]: $$!\n"; exit($$!{ENOENT} ? 127 : 126) } }
-    sub session_of {
-        open(my $$file, "<", "/proc/$$_[0]/stat") or return 0;
-        (split " ", (<$$file> // "") =~ s/.*[)] //sr)[3] // 0;
+    # State, parent, group, session.
+    sub about {
+        open(my $$file, "<", "/proc/$$_[0]/stat") or return ("Z", 0, 0, 0);
+        split " ", (<$$file> // "Z 0 0 0") =~ s/.*[)] //sr;
+    }
+    # The processes of a session, and those that they started in another one, as sudo does in a terminal.
+    sub left_in {
+        my ($$session, %all, %found) = @_;
+        for (glob "/proc/[0-9]*") { m{([0-9]+)$$} and $$all{$$1} = [about($$1)] }
+        delete @all{grep { $$all{$$_}[0] eq "Z" } keys %all};
+        my @next = grep { $$all{$$_}[3] == $$session } keys %all;
+        while (@next) {
+            $$found{$$_} = 1 for @next;
+            @next = grep { !$$found{$$_} && $$found{$$all{$$_}[1]} } keys %all;
+        }
+        keys %found;
     }
     sub line_out {
         my $$line;
@@ -126,15 +139,18 @@ const START: str = """
         POSIX::setsid();
         close $$_ for @others, *STDIN, *STDOUT, *STDERR;
         exit if sysread($$host, my $$word, 1);
-        while (my @left = grep { session_of($$_) == $$session } map { m{([0-9]+)$$} } glob "/proc/[0-9]*") {
-            kill "KILL", @left;
-            select(undef, undef, undef, 0.01);
+        open(STDIN, "<", "/dev/null") && open(STDOUT, ">", "/dev/null") && open(STDERR, ">", "/dev/null");
+        for (1 .. 100) {
+            my @left = left_in($$session) or last;
+            # Those of root need root.
+            system("sudo", "-n", "perl", "-e", 'kill "KILL", @ARGV', @left) unless kill("KILL", @left) == @left;
+            select(undef, undef, undef, 0.02);
         }
         exit;
     }
     my $$presence = line_out();
     if ($$way eq "terminal") {
-        end_with_host($$presence, session_of($$$$));
+        end_with_host($$presence, (about($$$$))[3]);
         close $$presence;
         become();
     }

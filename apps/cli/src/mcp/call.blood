@@ -161,8 +161,9 @@ priv fn fulfil(
         accepted = if paths.is_empty() { seen } else { reviewed_part(box, paths, seen)? }
         digest = .Some(hash_text(lines_of(accepted)))
     }
-    let was_on = wish.tool is .Start && has_machine_on(box)
     let outcome = if wish.tool.call(box.id, options, digest) is .Some(call) {
+        // The machine goes off with the connection, however that ends.
+        if wish.tool is .Start { call.args.push("--with=${SessionReading.own_number()}") }
         run_purgatory(call, folder, { => is_unwanted(state, id) }, message, report, options.environment)?
     } else {
         // One after the other, because two edits of a file at once would lose one of them.
@@ -171,12 +172,6 @@ priv fn fulfil(
             if is_unwanted(state, id) { fail Unfulfilled { reason: "Nobody waits for it any more." } }
             report(message)
             file_outcome(box, wish.tool, state)?
-        }
-    }
-    if outcome.status == 0 && (wish.tool is .Stop || (wish.tool is .Start && !was_on)) {
-        state.with { mut now =>
-            now.machines.retain() { other => other != box.id }
-            if wish.tool is .Start { now.machines.push(box.id.clone()) }
         }
     }
     if wish.tool is .Accept | .Discard && outcome.status == 0 {

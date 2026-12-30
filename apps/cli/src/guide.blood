@@ -39,7 +39,8 @@ const HELP: str = """
       purgatory run --vm COMMAND                run it in a Linux of its own instead of in the sandbox of macOS
       purgatory vm start [ID] [OPTION...]       let the machine of a sandbox stay on, for several commands at once
                                                 and for servers. Without an ID, it makes a new sandbox. The options
-                                                are those of run, and count for everything in the machine
+                                                are those of run, and count for everything in the machine.
+                                                --with PID turns it off when this program ends
       purgatory vm stop [ID]                    turn it off, with what runs in it. Its files stay
       purgatory vm setup [--yes]                get what they need, once. It shows the parts and asks first.
                                                 --plan only shows them, and --json is for programs.
@@ -307,8 +308,8 @@ const GUIDE: str = """
         purgatory vm stop ID
 
     `exec` then takes a tenth of a second, up to 32 commands run at once, and what they leave in the background goes on. Send
-    its output to a file as above, because `exec` waits until nobody writes to its output any more. A command that is stopped takes its
-    background processes along. The options of `vm start` count for everything in the machine, and `exec` needs none of them.
+    its output to a file as above, because it ends when it writes to the output of a command that is gone. A command that is
+    stopped takes its background processes along. The options of `vm start` count for everything in the machine, and `exec` needs none of them.
     If a command asks for more, it is refused with `still_running`, and the fix names the commands that start the machine
     again with more. That ends what runs in it, so give all options at once. While the machine is on, you can see the changes,
     but not accept or discard them. It uses memory until `vm stop`, so turn it off at the end.

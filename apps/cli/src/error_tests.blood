@@ -25,6 +25,7 @@ test "programs read a word that says what they can do" {
         (.OtherMachine { id: "ab12", missing: ["--allow npm"], options: [] }, "still_running"),
         (.KeeperFailed { code: .NoLogin, problem: "No.", fix: "Yes." }, "no_login"),
         (.NoMachine("ab12"), "misuse"),
+        (.MachineGone("ab12"), "sandbox_unavailable"),
         (.NoKey("A"), "no_login"),
         (.NoCurl, "sandbox_unavailable"),
     ]
@@ -35,9 +36,9 @@ test "programs read a word that says what they can do" {
 }
 
 test "a machine that lacks something can be started again with everything" {
-    let e = Error.OtherMachine { id: "ab12", missing: ["--allow npm"], options: ["--auth codex", "--listen 3000"] }
+    let e = Error.OtherMachine { id: "ab12", missing: ["--allow npm"], options: ["--auth codex", "--listen 3000", "--allow *.a.b"] }
     assert e.trouble().problem.contains("without --allow npm")
-    assert e.trouble().fix.ends_with("purgatory vm stop ab12 && purgatory vm start ab12 --auth codex --listen 3000 --allow npm")
+    assert e.trouble().fix.ends_with("purgatory vm stop ab12 && purgatory vm start ab12 --auth codex --listen 3000 --allow '*.a.b'")
 }
 
 test "a message shows a hostile name in quotes" {

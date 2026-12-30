@@ -58,19 +58,33 @@ pub fn Standing.lacks(standing: Standing, launch: Launch) -> Vec<str> {
     let codex_hosts = gateway.parse_network_rules("codex") ?? []
     let missing: Vec<str> = []
     if launch.codex_login && !standing.codex_login { missing.push("--auth codex") }
-    for wish in launch.keys { if !standing.keys.contains(wish) { missing.push("--key ${wish.text()}") } }
+    for wish in launch.keys {
+        let has_it = standing.keys.any() { known => known.name == wish.name && known.header == wish.header && !(wish.hosts.any() { host => !known.hosts.contains(host) }) }
+        if !has_it { missing.push("--key ${wish.text()}") }
+    }
     for rule in launch.allow {
-        let is_covered = match rule {
-            .Host(name) => allowed.any() { known => known.covers(name) },
-            .HostsBelow(_) => allowed.contains(.Internet) || allowed.contains(rule),
-            _ => allowed.contains(rule),
-        }
         // The hosts of a key and of a login come with their own option.
         let is_named = rule is .Host(name) && (launch.keys.any({ wish => wish.hosts.contains(name) }) || (launch.codex_login && codex_hosts.contains(rule)))
-        if !is_covered && !is_named { missing.push("--allow ${rule.text()}") }
+        if !gateway.have_rule(allowed, rule) && !is_named { missing.push("--allow ${rule.text()}") }
     }
     for port in launch.listen { if !standing.listen.contains(port) { missing.push("--listen $port") } }
     missing
+}
+
+/// The options for a machine that has all of this machine, and what this command asks for.
+pub fn Standing.options_with(standing: Standing, launch: Launch) -> Vec<str> {
+    let keys = standing.keys.clone()
+    for wish in launch.keys {
+        let hosts = [host.clone() for host in wish.hosts]
+        for known in keys { if known.name == wish.name { for host in known.hosts { if !hosts.contains(host) { hosts.push(host.clone()) } } } }
+        keys.retain() { known => known.name != wish.name }
+        keys.push(KeyWish { hosts, ..wish.clone() })
+    }
+    let allow = standing.allow.clone()
+    for rule in launch.allow { if !allow.contains(rule.text()) { allow.push(rule.text()) } }
+    let listen = standing.listen.clone()
+    for port in launch.listen { if !listen.contains(port) { listen.push(port) } }
+    Standing { keys, allow, listen, codex_login: standing.codex_login || launch.codex_login, ..standing.clone() }.options()
 }
 
 /// The options with which it was started, without the hosts that come with a key or a login anyway.
@@ -92,7 +106,7 @@ priv fn run_in_standing(box: Sandbox, home: str, launch: Launch, standing: Stand
 {
     check_for_machine(launch)?
     let missing = standing.lacks(launch)
-    if !missing.is_empty() { fail .OtherMachine { id: box.id.clone(), missing, options: standing.options() } }
+    if !missing.is_empty() { fail .OtherMachine { id: box.id.clone(), missing, options: standing.options_with(launch) } }
     let cwd = place_in(box, launch.cwd)?
     let known = platform.text_at(box.refusals_file()).len()
     let recorder = Recorder.new(box, launch)?
@@ -105,9 +119,10 @@ priv fn run_in_standing(box: Sandbox, home: str, launch: Launch, standing: Stand
     let env = command_environment(box, launch.env, gateway.ProxyAddress { port: standing.proxy }, allow, .None, lent)
     let job = microvm.Job { program: launch.command.clone(), env, cwd, user: MACHINE_USER }
     let status = run_sandboxed(joining_call(box, home, standing, job, run, launch.terminal.is_some())?, launch.terminal, held, mut recorder)?
+    if status != 0 && !platform.is_there("${standing.folder}/$MACHINE_FILE") { fail .MachineGone(box.id.clone()) }
     if status == NOT_FOUND { mention_missing_agent(home, launch.command)? }
     let refusals = platform.text_at(box.refusals_file())
-    for line in refusals[std.num.min(known, refusals.len())..refusals.len()].clone().lines() {
+    for line in refusals[if known > refusals.len() { 0 } else { known }..refusals.len()].clone().lines() {
         let seen: Seen = std.json.decode(line) ?? continue
         if seen.reached is .Some(host) { gateway.note_reached(blocked, host) }
         if seen.refused is .Some(refused) { let _ = gateway.note_blocked(blocked, refused.refusal()) }
@@ -119,7 +134,7 @@ priv fn run_in_standing(box: Sandbox, home: str, launch: Launch, standing: Stand
 @derive(std.Json)
 priv struct Seen { reached: Option<str> = .None, refused: Option<gateway.Refused> = .None }
 
-/// The file ends there, because a command can ask for hosts all the time.
+/// The file begins again then, because a command can ask for hosts all the time.
 const LONGEST_REFUSALS: u64 = 1_000_000
 
 priv fn note_for_commands(box: Sandbox, attempt: gateway.Attempt, blocked: std.sync.Mutex<Vec<gateway.Refusal>>) needs { std.sys.Fs } {
@@ -130,16 +145,24 @@ priv fn note_for_commands(box: Sandbox, attempt: gateway.Attempt, blocked: std.s
         }
         .Refused(reason) => Seen { refused: .Some(reason.refused() ?? return) },
     }
+    if (std.sys.Fs.lstat(box.refusals_file()) ?? return).len > LONGEST_REFUSALS { std.sys.write_text(box.refusals_file(), "") ?? () }
     let .Ok(file) = try std.sys.Fs.open(box.refusals_file(), .Append) else { return }
     defer std.sys.Fs.close_quiet(move file)
-    if (std.sys.Fs.stat_fd(file) ?? return).len > LONGEST_REFUSALS { return }
     std.sys.Fs.write_all(file, "${std.json.encode(seen)}\n") ?? ()
 }
 
+/// The machine takes its job within that time.
+const UNREAD_NS: i64 = 60_000_000_000
+
 /// The call of Purgatory that runs this in the machine. It is in a sandbox that knows nothing but the way there.
 priv fn joining_call(box: Sandbox, home: str, standing: Standing, job: microvm.Job, run: str, own_terminal: bool) -> std.sys.Command
-    needs { std.os.Libc, std.sys.Fs, std.sys.Random } fails { std.sys.IoError }
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { std.sys.IoError }
 {
+    // They hold environments, and a killed Purgatory can have left one behind.
+    for entry in std.sys.Fs.list(standing.folder)? {
+        let old = "${standing.folder}/${entry.name}"
+        if entry.name.starts_with("job-") && std.sys.Clock.wall().ns - (std.sys.Fs.lstat(old) ?? continue).modified.ns > UNREAD_NS { std.sys.Fs.remove(old) ?? () }
+    }
     let file = "job-${random_id()?}.json"
     std.sys.write_text("${standing.folder}/$file", std.json.encode(job))?
     calling_machine(box, home, standing.folder, [JOIN_MACHINE, standing.folder.clone(), file], run, own_terminal)?
@@ -169,7 +192,7 @@ priv fn turn_on(box: Sandbox, home: str, launch: Launch, options: Vec<str>) -> S
     if box.standing() is .Some(standing) {
         let missing = standing.lacks(launch)
         if missing.is_empty() { return standing }
-        fail .OtherMachine { id: box.id.clone(), missing, options: standing.options() }
+        fail .OtherMachine { id: box.id.clone(), missing, options: standing.options_with(launch) }
     }
     if files_for_machines(purgatory_folder(home)?).is_none() { fail .MachineMissing }
     if is_locked(box.disk_lock()) { fail .MachineBusy(box.id.clone()) }
@@ -179,6 +202,7 @@ priv fn turn_on(box: Sandbox, home: str, launch: Launch, options: Vec<str>) -> S
     let args: Vec<str> = [AS_KEEPER, box.id.clone()]
     args.append_cloned(options)
     let said = std.sys.Stream.File { path: box.keeper_file() }
+    keep_files_to_itself()?
     let keeper = std.sys.spawn_io(std.sys.Command { args, cwd: "/", env: .Some(env), ..std.sys.command(own_program()?) },
         std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: said, own_group: true, detached: true, reset_sigpipe: true })?
     let is_on = false
@@ -192,7 +216,14 @@ priv fn turn_on(box: Sandbox, home: str, launch: Launch, options: Vec<str>) -> S
                     child.abort()
                 }
             }
-        } else { keeper.abort() }
+        } else {
+            // It has to clean up after itself.
+            if (try keeper.try_wait()) is .Ok(.None) {
+                let _ = std.sys.ProcSys.kill(keeper.pid().to_i32(), 15)
+                let _ = try keeper.wait_within(LONGEST_TURNING_OFF_NS)
+            }
+            keeper.abort()
+        }
     }
     let signals = watch_stops()?
     defer signals.close()?
@@ -201,12 +232,25 @@ priv fn turn_on(box: Sandbox, home: str, launch: Launch, options: Vec<str>) -> S
         if keeper.wait_within(SIGNAL_CHECK_NS)?.is_some() { fail keeper_error(box, "") }
         if std.sys.Signals.try_recv(signals)? is .Some(signal) { fail .MachineStopped(stopped_by(signal)) }
     }
+    // Somebody else can have started it just now.
+    let is_own = standing.keeper == keeper.pid().to_i32()
+    let missing = standing.lacks(launch)
+    if !missing.is_empty() { fail .OtherMachine { id: box.id.clone(), missing, options: standing.options_with(launch) } }
     // The first command waits until the machine is up.
     let first = microvm.Job { program: ["true"], env: ["PATH=$MACHINE_PATH"], cwd: "/", user: MACHINE_USER }
-    let answer = std.sys.Process.run_status(joining_call(box, home, standing, first, random_id()?, false)?)?
-    if std.sys.Signals.try_recv(signals)? is .Some(signal) { fail .MachineStopped(stopped_by(signal)) }
-    if answer.status != .Code(0) { fail keeper_error(box, answer.stderr) }
-    is_on = true
+    let command = std.sys.spawn_io(joining_call(box, home, standing, first, random_id()?, false)?, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    defer command.abort()
+    let exit = loop {
+        if command.wait_within(SIGNAL_CHECK_NS)? is .Some(exit) { break exit }
+        if is_own && keeper.wait_within(0)?.is_some() { fail keeper_error(box, "") }
+        if std.sys.Signals.try_recv(signals)? is .Some(signal) { fail .MachineStopped(stopped_by(signal)) }
+    }
+    if exit != .Code(0) {
+        let complaint = std.bytes.Bytes.new()
+        let _ = command.read_stderr_within(mut complaint, SIGNAL_CHECK_NS) catch { std.sys.IoError { .. } => 0 }
+        fail keeper_error(box, std.text.from_utf8_lossy(complaint))
+    }
+    is_on = is_own
     standing
 }
 
@@ -217,7 +261,9 @@ priv struct LastWords { code: Code, problem: str, fix: str }
 /// Why the machine isn't on. `otherwise` counts when the Purgatory in the background said nothing.
 priv fn keeper_error(box: Sandbox, otherwise: str) -> Error needs { std.sys.Fs } {
     let said = platform.text_at(box.keeper_file()).trim().clone()
-    let .Ok(words) = try std.json.decode<LastWords>(said) else { return .MachineFailed(if said.is_empty() { otherwise.trim().clone() } else { said }) }
+    if said.is_empty() { said = otherwise.trim().clone() }
+    if said.is_empty() { return .MachineFailed("It ended at once, and its disk may be damaged.") }
+    let .Ok(words) = try std.json.decode<LastWords>(said) else { return .MachineFailed(said) }
     .KeeperFailed { code: words.code, problem: words.problem.clone(), fix: words.fix.clone() }
 }
 
@@ -247,12 +293,47 @@ const LONGEST_TURNING_OFF_NS: u64 = 10_000_000_000
 /// Turns off the machine of a sandbox, with everything that runs in it. False when it wasn't on.
 priv fn turn_off(box: Sandbox, home: str) -> bool needs { Machine } fails { Error, std.sys.IoError } {
     if !(box.isolation is .Vm) { fail .NoMachine(box.id.clone()) }
-    let .Some(standing) = box.standing() else { return false }
+    let .Some(standing) = box.standing() else {
+        // It can also be about to end, or belong to one command.
+        if !is_off_within(box, LONGEST_LAST_WORK_NS) { fail .MachineBusy(box.id.clone()) }
+        clean_up_after_killed(box)
+        return false
+    }
     let _ = std.sys.Process.run_status(calling_machine(box, home, standing.folder, [END_MACHINE, standing.folder.clone()], random_id()?, false)?)?
-    if is_off_within(box, LONGEST_TURNING_OFF_NS) { return true }
-    let _ = std.sys.ProcSys.kill(standing.keeper, 15)
-    if !is_off_within(box, LONGEST_TURNING_OFF_NS) { fail .MachineBusy(box.id.clone()) }
+    if !is_off_within(box, LONGEST_TURNING_OFF_NS) {
+        let _ = std.sys.ProcSys.kill(standing.keeper, 15)
+        if !is_off_within(box, LONGEST_TURNING_OFF_NS) { fail .MachineBusy(box.id.clone()) }
+    }
+    // An accept can come next, so nobody may hold the sandbox any more: neither the Purgatory in the background, which takes
+    // a login back at the end, nor those whose commands just ended.
+    let deadline = std.sys.Clock.now() + LONGEST_LAST_WORK_NS
+    while (is_alive(standing.keeper) || is_running(box)) && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.nanos(SIGNAL_CHECK_NS / 5)) }
     true
+}
+
+/// How long what comes after a machine may take.
+const LONGEST_LAST_WORK_NS: u64 = 5_000_000_000
+
+/// Whether this process of the user is there.
+priv fn is_alive(process: i32) -> bool needs { std.sys.ProcSys } { std.sys.ProcSys.kill(process, 0) == 0 }
+
+/// Turns off a machine when the program that wanted it is gone. Its task is cancelled when the machine ends before that.
+priv fn turn_off_without(program: i32, box: Sandbox, home: str, folder: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    while !gateway.is_cancelled() {
+        std.sys.Clock.sleep(std.time.nanos(SIGNAL_CHECK_NS))
+        if is_alive(program) { continue }
+        // This waits for a machine that is still starting, and a second call would wait for one that is gone.
+        let answer = try { std.sys.Process.run_status(calling_machine(box, home, folder, [END_MACHINE, folder.clone()], random_id()?, false)?)? }
+        if answer is .Ok(ended) && ended.status == .Code(0) { return }
+    }
+}
+
+/// Deletes the folder of a machine whose Purgatory was killed. Nobody may use the disk of the sandbox meanwhile.
+priv fn clean_up_after_killed(box: Sandbox) needs { std.sys.Fs } {
+    let .Ok(standing) = try std.json.decode<Standing>(platform.text_at(box.standing_file())) else { return }
+    let name = standing.folder.strip_prefix("${std.sys.Fs.resolve("/tmp") ?? "/tmp"}/purgatory-") ?? return
+    if is_id(name) { std.sys.Fs.remove_tree(standing.folder) ?? () }
+    forget_standing(box)
 }
 
 priv fn is_off_within(box: Sandbox, longest: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {

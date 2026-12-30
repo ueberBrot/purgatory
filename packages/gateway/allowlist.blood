@@ -77,6 +77,17 @@ pub fn NetworkRule.covers(rule: NetworkRule, host: str) -> bool {
     }
 }
 
+/// Whether whoever has these rules can already do what `wanted` allows. A host may need a rule with its own name, because
+/// wider ones don't lead into other networks. Those of the groups are public.
+pub fn have_rule(rules: Vec<NetworkRule>, wanted: NetworkRule) -> bool {
+    if rules.contains(wanted) { return true }
+    match wanted {
+        .Host(name) => group_of(name).is_some() && rules.any() { rule => rule.covers(name) },
+        .HostsBelow(name) => rules.any() { rule => rule.covers(name) && !(rule is .Host) },
+        _ => false,
+    }
+}
+
 pub fn parse_port(text: str) -> Option<u16> {
     let port = (try std.num.parse_u64(text)).ok()?
     if port == 0 || port > 65_535 { .None } else { .Some(port.to_u16()) }

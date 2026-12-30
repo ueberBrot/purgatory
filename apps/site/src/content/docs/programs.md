@@ -220,7 +220,7 @@ const [tests, types] = await Promise.all([
 await sandbox.stopMachine();
 ```
 
-Everything in the machine shares the options of the sandbox and of `startMachine`. Before you accept the changes, call `stopMachine` and read the changes again. The adapters for TanStack AI and Pi Durable do not have this option yet.
+Everything in the machine shares the options of the sandbox and of `startMachine`. The machine turns off when your app ends. Before you accept the changes, call `stopMachine` and read the changes again. The adapters for TanStack AI and Pi Durable do not have this option yet.
 
 ### Events
 

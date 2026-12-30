@@ -65,9 +65,9 @@ Without an ID, `purgatory vm start` makes a new sandbox. Up to 32 commands can r
 
 Everything in the machine shares the options of `vm start`: the hosts, the ports, the keys, and the Codex login. You do not repeat them for `exec`. If a command asks for something that the machine does not have, Purgatory refuses the command and shows how to start the machine again with it.
 
-If a command starts a server in the background, send the output of the server to a file, as in the example. Otherwise `exec` waits for the server to end. If you stop a command with Ctrl-C, its background processes stop too.
+If a command starts a server in the background, send the output of the server to a file, as in the example. Otherwise the server ends when it writes something after the command is gone. If you stop a command with Ctrl-C, its background processes stop too.
 
-While the machine is on, you can look at the changes. To accept or discard them, turn the machine off first. `purgatory vm stop` ends everything that runs in the machine, and the files stay. A machine also turns off when you restart your Mac. `purgatory list` shows which machines are on.
+While the machine is on, you can look at the changes. To accept or discard them, turn the machine off first. `purgatory vm stop` ends everything that runs in the machine, and the files stay. A machine also turns off when you restart your Mac. If a script starts the machine, add `--with PID` with the number of its process. The machine then turns off when that process ends. `purgatory list` shows which machines are on.
 
 ## Coding agents
 
@@ -95,7 +95,7 @@ purgatory mcp add claude --vm
 
 If the parts are missing, the agent sees what they are. It can show you the list and do the setup after you agree. If you want coding agents in the machines, tell it which ones.
 
-The agent can also let the machine stay on with the tool `start_vm`, for example to test against a server in the background. The machine then has what you allowed in `purgatory mcp add`. It turns off when the agent calls `stop_vm`, or when the agent ends.
+The agent can also let the machine stay on with the tool `start_vm`, for example to test against a server in the background. The machine then has what you allowed in `purgatory mcp add`. It turns off when the agent calls `stop_vm`, or when its connection to Purgatory ends.
 
 ## For scripts
 

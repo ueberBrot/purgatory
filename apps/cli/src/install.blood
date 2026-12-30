@@ -80,7 +80,7 @@ priv fn run_in_view(command: Vec<str>) needs { std.sys.Process } fails { Error, 
 /// Deletes all sandboxes, logs and settings. Before anything is gone, it fails when a command still runs.
 priv fn delete_everything(home: str) needs { Machine } fails { Error, std.sys.IoError } {
     let purgatory = purgatory_folder(home)?
-    for box in list_sandboxes(home)? { if is_running(box) { fail .StillRunning(box.id.clone()) } }
+    for box in list_sandboxes(home)? { if is_running(box) { fail if box.standing().is_some() { Error.MachineOn(box.id.clone()) } else { Error.StillRunning(box.id.clone()) } } }
     let paths = ["$purgatory/${entry.name}" for entry in std.sys.Fs.list(purgatory)?]
     // It waits for what still deletes the sandboxes that were discarded before.
     let call = deleting(paths, purgatory, "$purgatory/deleted")?

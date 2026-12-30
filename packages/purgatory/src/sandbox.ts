@@ -84,9 +84,9 @@ export interface Sandbox extends AsyncDisposable, SandboxPlace {
     options?: CommandOptions
   ) => Promise<RunningCommand>;
   /**
-   * Lets the virtual machine of a sandbox with `vm` stay on, also after your app ends. Then up to 32 commands can run at once,
-   * and what they leave in the background goes on. Everything in the machine shares what it gets here, and a command that asks
-   * for more ends with the exit code 125. `accept` rejects with the code `still_running` until you call `stopMachine`.
+   * Lets the virtual machine of a sandbox with `vm` stay on until you call `stopMachine`, or until your app ends. Then up to 32
+   * commands can run at once, and what they leave in the background goes on. Everything in the machine shares what it gets here, and a command that asks
+   * for more ends with the exit code 125. `accept` rejects with the code `still_running` while the machine is on.
    */
   startMachine: (more?: MachineAccess) => Promise<void>;
   /** Turns off the virtual machine with everything that runs in it. The files stay. Read the changes again before `accept`. */
@@ -151,7 +151,11 @@ const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
     },
     startMachine: async (more) => {
       const { args, env } = accessFor({ ...options, env: {} }, more);
-      await call(options, ["vm", "start", id, ...args], env);
+      await call(
+        options,
+        ["vm", "start", id, `--with=${process.pid}`, ...args],
+        env
+      );
       isOn = true;
     },
     stopMachine,

@@ -30,6 +30,8 @@ pub struct Launch {
     pub terminal: Option<UserTerminal> = .None
     /// Whether this is no command, but a virtual machine that stays on for others.
     pub stays: bool = false
+    /// The process that this machine is for. It goes off without it.
+    pub owner: Option<i32> = .None
 }
 
 /// How a command ended.
@@ -108,7 +110,7 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
         disks.push_linear(hold_disk(box)?)
         disks.push_linear(vm_parts.hold_use(vm_folder(purgatory_folder(home)?))?)
         // One that was killed can have left it.
-        forget_standing(box)
+        clean_up_after_killed(box)
     }
     defer { if launch.stays { forget_standing(box) } }
     let lent = lend_keys(box, home, launch)?
@@ -133,7 +135,8 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
     announce(box, .Started)
     let run = recorder.run.clone()
     defer { begun = .Some(move recorder) }
-    if launch.stays && gates is .Some(own) { note_standing(box, launch, std.sys.Fs.resolve(own.folder)?, inner_port, lent)? }
+    let folder = if launch.stays && gates is .Some(own) { std.sys.Fs.resolve(own.folder)? } else { "" }
+    if launch.stays { note_standing(box, launch, folder, inner_port, lent)? }
     scope {
         let serving = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         serving.push_linear(fork { serve_proxy(proxy, address.key, launch.allow, lent.keeper, blocked, box, run) })
@@ -141,6 +144,7 @@ priv fn run_with_way_out(box: Sandbox, home: str, launch: Launch, held: Vec<std.
         for i in 0..connect.len() { serving.push_linear(fork { gateway.forward(listeners[1 + i], .Port(connect[i])) }) }
         for i in 0..listen.len() { serving.push_linear(fork { gateway.call_in(listen[i], listeners[1 + connect.len() + listen.len() + i], listeners[1 + connect.len() + i], blocked) }) }
         if launch.ssh.is_some() { serving.push_linear(fork { serve_ssh(listeners[listeners.len() - 1], box, access, run) }) }
+        if launch.owner is .Some(owner) { serving.push_linear(fork { turn_off_without(owner, box, home, folder) }) }
         defer Vec.drain_with(move serving) { move task => std.tasks.Task.cancel(move task) }
         run_until_it_starts(box, home, launch, lent, held, gates, address, door, listeners, mut recorder)?
     }

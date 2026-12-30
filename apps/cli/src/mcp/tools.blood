@@ -446,8 +446,6 @@ priv fn create_call(options: ServerOptions) -> PurgatoryCall {
     PurgatoryCall { args }
 }
 
-priv fn stop_call(id: str) -> PurgatoryCall { PurgatoryCall { args: ["vm", "stop", id.clone()] } }
-
 /// How Purgatory's command line does this in the sandbox `id`, with the options that the user gave the server. `digest` stands
 /// for the changes this client saw. File and diff work happens inside the server. An accept always needs a digest.
 pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str> = .None) -> Option<PurgatoryCall> {
@@ -489,7 +487,7 @@ pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str
             args.append_move(machine_options(options.launch))
             PurgatoryCall { args }
         }
-        .Stop => stop_call(id),
+        .Stop => PurgatoryCall { args: ["vm", "stop", id.clone()] },
         .Discard => PurgatoryCall { args: ["discard", id.clone()], starts_with_summary: true },
     }
     .Some(call)
