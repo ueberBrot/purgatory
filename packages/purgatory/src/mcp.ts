@@ -51,6 +51,10 @@ export interface McpTools {
     agreed_digest?: string;
     without_homebrew?: boolean;
   };
+  /** Only with the option `vm`. It lets the virtual machine stay on until `stop_vm`, or until the connection ends. */
+  start_vm: Selected;
+  /** Only with the option `vm`. */
+  stop_vm: Selected;
   run: Selected & { command: string; cwd?: string; timeout_seconds?: number };
   write: Selected & { content: string; path: string };
 }
@@ -219,11 +223,13 @@ const connection = (client: Client, events: EventsClientExtension) => {
   return server;
 };
 
+type MachineTool = "setup_vm" | "start_vm" | "stop_vm";
+
 interface Connect {
   (options: WritableOptions & { vm: true }): Promise<PurgatoryMcp>;
   (
     options?: WritableOptions
-  ): Promise<PurgatoryMcp<Exclude<keyof McpTools, "setup_vm">>>;
+  ): Promise<PurgatoryMcp<Exclude<keyof McpTools, MachineTool>>>;
   (options: McpOptions): Promise<PurgatoryMcp<"diff" | "logs" | "read">>;
 }
 

@@ -161,6 +161,7 @@ priv fn fulfil(
         accepted = if paths.is_empty() { seen } else { reviewed_part(box, paths, seen)? }
         digest = .Some(hash_text(lines_of(accepted)))
     }
+    let was_on = wish.tool is .Start && has_machine_on(box)
     let outcome = if wish.tool.call(box.id, options, digest) is .Some(call) {
         run_purgatory(call, folder, { => is_unwanted(state, id) }, message, report, options.environment)?
     } else {
@@ -170,6 +171,12 @@ priv fn fulfil(
             if is_unwanted(state, id) { fail Unfulfilled { reason: "Nobody waits for it any more." } }
             report(message)
             file_outcome(box, wish.tool, state)?
+        }
+    }
+    if outcome.status == 0 && (wish.tool is .Stop || (wish.tool is .Start && !was_on)) {
+        state.with { mut now =>
+            now.machines.retain() { other => other != box.id }
+            if wish.tool is .Start { now.machines.push(box.id.clone()) }
         }
     }
     if wish.tool is .Accept | .Discard && outcome.status == 0 {
@@ -187,10 +194,15 @@ priv fn fulfil(
         outcome.output.clone()
     } else if outcome.output.trim().is_empty() { "[No output.]" } else { outcome.output.clone() }
     if outcome.status != 0 { text.push("\n[Exit status ${outcome.status}]") }
+    if outcome.output.contains("code: ${Code.StillRunning.word()}") && has_machine_on(box) {
+        text.push(if wish.tool is .Run | .Start { "\n[Here, that is stop_vm, and then start_vm.]" } else { "\n[Here, that is stop_vm. Then call diff again, because something can have changed until the end.]" })
+    }
     if wish.tool is .Run && ((try read_record(std.path.parent(box.project) ?? "")).ok() is .Some(known) && known.ends_leftovers()?) { text.push("\n[$ABOUT_LEFTOVERS]") }
     if is_new { text.push("\n[${ready(box)}${mention(earlier)}]") }
     Answered { result: result(text, outcome.status != 0) }
 }
+
+priv fn has_machine_on(box: Description) -> bool needs { std.sys.Fs } { (try read_record(std.path.parent(box.project) ?? "")).ok() is .Some(known) && known.standing().is_some() }
 
 priv fn known_copy(box: Description) -> Sandbox needs { std.sys.Fs } fails { Unfulfilled } {
     let root = std.path.parent(box.project) ?? ""
@@ -232,7 +244,7 @@ priv fn show_diff(box: Description, paths: Vec<str>, only_list: bool, state: std
     let (text, complete) = diff_text(known, review, only_list)?
     if known.ends_leftovers()? { text.push("\n[$ABOUT_LEFTOVERS]") }
     if running || is_running(known) {
-        text.push("\n[A command is running in this sandbox. Call diff again when it ends.]")
+        text.push(if known.standing().is_some() { "\n[The virtual machine is on, so this can still change. Before accept, call stop_vm, and then diff again.]" } else { "\n[A command is running in this sandbox. Call diff again when it ends.]" })
         state.with { mut now => let _ = now.read.remove(box.id) }
     } else if complete && !only_list && !read_only {
         let seen = Viewed { sandbox: box.id.clone(), marks: review.marks(), partial: !paths.is_empty() }
@@ -338,7 +350,7 @@ priv fn chosen(made: Vec<Description>, earlier: Vec<Description>, wish: ToolWish
         fail Unfulfilled { reason: "This server has no sandbox $id. It may be accepted or discarded already. $others" }
     }
     if made.len() > 1 { fail Unfulfilled { reason: "There are several sandboxes, so say which one: $ids" } }
-    if made.is_empty() && !(wish.tool is .Run | .File) { fail Unfulfilled { reason: "There is no sandbox yet. Call run first${mention(earlier)}." } }
+    if made.is_empty() && !(wish.tool is .Run | .File | .Start) { fail Unfulfilled { reason: "There is no sandbox yet. Call run first${mention(earlier)}." } }
     made.get_cloned(0)
 }
 

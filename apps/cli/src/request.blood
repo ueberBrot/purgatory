@@ -299,6 +299,18 @@ priv fn parse_machine_options(options: Vec<str>) -> Launch fails { Misuse } {
     launch
 }
 
+/// Those of the options that a machine takes at its start. The variables belong to each command.
+priv fn machine_options(options: Vec<str>) -> Vec<str> {
+    let (launch, at) = (Launch { command: [] }, 0u64)
+    let kept: Vec<str> = []
+    while at < options.len() {
+        let next = parse_option(mut launch, options, at) ?? options.len()
+        if plain_text.split_value(options[at]).0 != "--env" { kept.append_move(options.slice(at, next)) }
+        at = next
+    }
+    kept
+}
+
 /// `[--plan] [--json] [--yes] [--digest DIGEST] [--agents AGENTS] [--without-homebrew]`
 priv fn parse_setup(args: Vec<str>) -> Request fails { Misuse } {
     let rest = args.clone()

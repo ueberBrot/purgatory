@@ -95,6 +95,8 @@ purgatory mcp add claude --vm
 
 If the parts are missing, the agent sees what they are. It can show you the list and do the setup after you agree. If you want coding agents in the machines, tell it which ones.
 
+The agent can also let the machine stay on with the tool `start_vm`, for example to test against a server in the background. The machine then has what you allowed in `purgatory mcp add`. It turns off when the agent calls `stop_vm`, or when the agent ends.
+
 ## For scripts
 
 ```sh

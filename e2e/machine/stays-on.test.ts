@@ -7,6 +7,7 @@ import path from "node:path";
 import { expect, vi } from "vite-plus/test";
 
 import { PURGATORY } from "../build-purgatory.ts";
+import { callFor, connect, sandboxId } from "../mcp/client.ts";
 import { test as base } from "../world.ts";
 import type { World } from "../world.ts";
 import { cloneParts, hasMachines } from "./parts.ts";
@@ -18,6 +19,10 @@ const start = async (world: World, ...options: string[]) => {
 
   return /"id":"(?<id>\w+)"/u.exec(stdout)?.groups?.id ?? "";
 };
+
+const waitFor = (own: string, other: string) => ({
+  command: `echo $WHO > ${own}; until [ -e ${other} ]; do sleep 0.1; done; cat ${other}`,
+});
 
 const test = base.extend<{ machine: { id: string; world: World } }>({
   machine: async ({ world }, use) => {
@@ -164,6 +169,59 @@ test.skipIf(!hasMachines)(
 
     expect(accepted.status).toBe(0);
     await expect(readFile(world.notes, "utf-8")).resolves.toBe("changed\n");
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a machine that an agent started goes off with the connection",
+  async ({ world }) => {
+    await cloneParts(path.dirname(world.logs));
+    const agent = await connect(world, "auto", "--vm", "--env", "WHO=me");
+    const started = await callFor(agent, "start_vm");
+    const id = sandboxId(started);
+
+    expect(id).not.toBe("");
+
+    const both = await Promise.all([
+      callFor(agent, "run", waitFor("one", "two")),
+      callFor(agent, "run", waitFor("two", "one")),
+    ]);
+
+    expect(both.join(" ")).toMatch(/me\\n.*me\\n/u);
+
+    const read = await callFor(agent, "read", { path: "one" });
+
+    expect(read).toContain("me");
+
+    const early = await callFor(agent, "diff");
+
+    expect(early).toContain("call stop_vm, and then diff again");
+
+    const refused = await callFor(agent, "discard");
+
+    expect(refused).toContain("Here, that is stop_vm");
+
+    const stopped = await callFor(agent, "stop_vm");
+
+    expect(stopped).toContain("is off");
+
+    await callFor(agent, "diff");
+    await callFor(agent, "start_vm");
+
+    const listed = await world.purgatory("list", "--json");
+
+    expect(listed.stdout).toContain('"vm":"on"');
+
+    await agent.close();
+
+    await vi.waitFor(
+      async () => {
+        const { stdout } = await world.purgatory("list", "--json");
+
+        expect(stdout).toContain('"vm":"off"');
+      },
+      { interval: 200, timeout: 15_000 }
+    );
   }
 );
 

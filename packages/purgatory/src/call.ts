@@ -28,7 +28,7 @@ export interface PurgatoryProject {
  * - `unreviewed_commits`: a branch would include commits that the changes do not show.
  * - `not_for_branch`: this project or these commits cannot go into a branch. Accept them as files.
  * - `bad_branch`: Git does not take this name, or the branch is in use.
- * - `still_running`: a command is running in the sandbox.
+ * - `still_running`: a command is running in the sandbox, or its virtual machine is on.
  * - `unknown_sandbox`: it was accepted or discarded, or never existed.
  * - `ambiguous_sandbox`: several sandboxes begin with this id.
  * - `no_login`: a login or a key that a command should use is missing or too old.
@@ -168,10 +168,12 @@ export const outputOf = async (
 
 export const call = async (
   options: PurgatoryProject,
-  args: readonly string[]
+  args: readonly string[],
+  env: Record<string, string> = {}
 ) => {
   const child = spawn(programOf(options), args, {
     cwd: folderOf(options),
+    env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
 

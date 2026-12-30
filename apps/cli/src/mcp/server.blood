@@ -20,6 +20,8 @@ priv struct CallState {
     made: Vec<Description> = []
     /// Only complete patches shown by this connection authorize an accept. A resource read cannot change them.
     read: Map<str, Map<str, str>> = Map.new()
+    /// Those of them whose virtual machine this server let stay on. It goes off with the connection.
+    machines: Vec<str> = []
     /// The calls that have no answer yet, and those of them that nobody waits for any more.
     running: Vec<jsonrpc.Id> = []
     cancelled: Vec<jsonrpc.Id> = []
@@ -332,6 +334,9 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
         std.tasks.Task.join_ok(move reader)
         std.sync.Channel.close(reports)
         Vec.drain_with(move calls) { move task => std.tasks.Task.join_ok(move task) }
+    }
+    for id in state.with({ now => now.machines.clone() }) {
+        let _ = std.sys.Process.run_status(std.sys.Command { args: stop_call(id).args, ..std.sys.command(platform.own_path()?) }) catch { std.sys.IoError { .. } => continue }
     }
 }
 

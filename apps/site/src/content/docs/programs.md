@@ -208,7 +208,19 @@ const sandbox = await createSandbox({ vm: true });
 
 `planMachines` downloads nothing. `setUpMachines` gets only what the plan names. If something else is missing by then, it throws an error with the code `not_agreed`. To stop it, pass a `signal`. The next setup continues where it stopped.
 
-One command at a time runs in a machine, unless you [keep it on](../virtual-machines/#keep-the-machine-on). The adapters for TanStack AI and Pi Durable do not have this option yet.
+One command at a time runs in a machine. To run several at once, or a server in the background, let the machine stay on:
+
+```ts
+await sandbox.startMachine({ listen: [3000] });
+await sandbox.run("nohup npm run dev > dev.log 2>&1 &");
+const [tests, types] = await Promise.all([
+  sandbox.run("npm test"),
+  sandbox.run("npm run typecheck"),
+]);
+await sandbox.stopMachine();
+```
+
+Everything in the machine shares the options of the sandbox and of `startMachine`. Before you accept the changes, call `stopMachine` and read the changes again. The adapters for TanStack AI and Pi Durable do not have this option yet.
 
 ### Events
 
@@ -257,7 +269,7 @@ Subscribe before starting work to see the first event. You can choose `"poll"`, 
 
 `server.state(id)`, `server.preview(id)` and `server.logs(id)` read the [sandbox resources](../coding-agents/#live-updates). Use `server.client` for SDK features such as `listen`. To watch copies made by another program, pass `readOnly: true`.
 
-`server.call` takes the tool's typed arguments and returns an MCP result. Check `isError` before relying on it. With `vm: true`, the server also has the tool `setup_vm`.
+`server.call` takes the tool's typed arguments and returns an MCP result. Check `isError` before relying on it. With `vm: true`, the server also has the tools `setup_vm`, `start_vm`, and `stop_vm`.
 
 To accept changes, call `server.call("diff", { sandbox: id })`, review the patches, then call `server.call("accept", { sandbox: id })` on that connection. A preview alone cannot authorize an accept.
 

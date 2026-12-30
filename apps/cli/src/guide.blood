@@ -312,6 +312,8 @@ const GUIDE: str = """
     If a command asks for more, it is refused with `still_running`, and the fix names the commands that start the machine
     again with more. That ends what runs in it, so give all options at once. While the machine is on, you can see the changes,
     but not accept or discard them. It uses memory until `vm stop`, so turn it off at the end.
+    With MCP, the tools `start_vm` and `stop_vm` do the same. There, the machine gets what the user allowed the server, and it
+    goes off when the connection ends.
 
     The code `vm_not_ready` means that the parts for machines are missing. `purgatory vm setup --plan --json` lists them with
     their sources and sizes, and downloads nothing. Show that to the user. Only if they agree, run
