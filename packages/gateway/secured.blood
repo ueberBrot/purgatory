@@ -106,22 +106,37 @@ priv fn Talk.tell(mut talk: Talk, mut session: tls.Session, plain: [u8]) fails {
     if session.seal(plain, mut talk.said) is .Err(_) { fail std.sys.io(.Invalid, "client") }
 }
 
-/// Moves bytes both ways until the host has said everything, first those that `early` came from the command.
-priv fn Talk.relay(mut talk: Talk, mut session: tls.Session, client: std.os.Fd, line: std.os.Fd, early: std.bytes.Bytes, mut waiter: Waiter)
+/// Moves bytes both ways until the host has said everything or the command is gone. `asked` is what already came from the
+/// command, with its keys.
+priv fn Talk.relay(mut talk: Talk, mut session: tls.Session, client: std.os.Fd, line: std.os.Fd, asked: std.bytes.Bytes, mut waiter: Waiter, may_switch: bool)
     needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError }
 {
-    let up = Flow { bytes: early.clone() }
+    let up = Flow { bytes: asked.clone() }
+    // A host can answer before it has read everything, and then takes no more.
+    let (is_refused, is_gone, is_open) = (false, false, !may_switch)
     let answer = std.bytes.Bytes.new()
     while !is_cancelled() {
         let moved = talk.say(client)?
         if up.sent < up.bytes.len() {
-            moved = up.send(line)? || moved
-        } else if !up.ended {
+            if is_refused {
+                up.sent = up.bytes.len()
+                moved = true
+            } else {
+                let has_sent = up.send(line) catch { std.sys.IoError { .. } => { is_refused = true; true } }
+                moved = has_sent || moved
+            }
+        } else if up.ended {
+            // Nothing more counts, but this is how a command shows that it still waits for the answer.
+            talk.heard.clear()
+            match talk.hear(client)? {
+                .Some(came) => moved = moved || came,
+                .None => return,
+            }
+        } else {
             up.bytes.clear()
             up.sent = 0
             match talk.understand(mut session, mut up.bytes)? {
                 .Data | .Handled => moved = true,
-                // It still wants the answer.
                 .PeerClosed => { up.ended = true; moved = true }
                 .NeedMore => match talk.hear(client)? {
                     .Some(came) => moved = moved || came,
@@ -130,16 +145,44 @@ priv fn Talk.relay(mut talk: Talk, mut session: tls.Session, client: std.os.Fd, 
             }
         }
         if talk.said.is_empty() {
-            answer.clear()
-            let read = std.sys.Net.recv_upto(line, mut answer, MOVED_AT_ONCE) catch {
-                std.sys.IoError { kind, .. } if kind is .WouldBlock => { if !moved && !waiter.wait(.None) { return }; continue }
+            if is_open { answer.clear() }
+            let has_ended = false
+            let has_come = try { has_ended = std.sys.Net.recv_upto(line, mut answer, MOVED_AT_ONCE)? == 0; true } catch {
+                std.sys.IoError { kind, .. } if kind is .WouldBlock => false,
                 _ => ?,
             }
-            if read == 0 { return }
-            talk.tell(mut session, answer.view_of())?
-        } else if !moved && !waiter.wait(.None) { return }
+            if is_open || has_ended {
+                if !answer.is_empty() { talk.tell(mut session, answer.view_of())? }
+            } else if settled(answer) is .Some(given) {
+                is_open = true
+                talk.tell(mut session, given.view_of())?
+            }
+            if has_ended { return }
+            moved = moved || has_come
+        }
+        if moved { continue }
+        if !waiter.wait(if is_gone { .Some(HEAD_SECONDS) } else { .None }) { return }
+        is_gone = is_gone || waiter.has_left(.Client)
     }
 }
+
+/// Ends the connection to the command. A program that still sends gets to read the answer first, because the system throws
+/// it away when a connection closes with something unread.
+priv fn Talk.part(mut talk: Talk, client: std.os.Fd, mut waiter: Waiter) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    talk.say_all(client, mut waiter)?
+    std.sys.Net.shutdown_write(client)?
+    for _ in 0..READS_AT_THE_END {
+        talk.heard.clear()
+        match talk.hear(client)? {
+            .Some(true) => {},
+            .Some(false) => if !waiter.wait(.Some(PARTING_SECONDS)) { return },
+            .None => return,
+        }
+    }
+}
+
+const READS_AT_THE_END: u64 = 4096
+const PARTING_SECONDS: u64 = 2
 
 /// Serves one request of a command to a host that its keys are for.
 priv fn serve_with_keys(client: std.os.Fd, wanted: Destination, early: std.bytes.Bytes, keeper: Keeper, allowed: Vec<NetworkRule>, mut waiter: Waiter, tell: Attempt -> ())
@@ -161,7 +204,7 @@ priv fn serve_with_keys(client: std.os.Fd, wanted: Destination, early: std.bytes
         let sent = std.bytes.Bytes.new()
         sent.push_str(head)
         sent.push_bytes(request.rest.view_of())
-        talk.relay(mut session, client, line.socket, sent, mut waiter)?
+        talk.relay(mut session, client, line.socket, sent, mut waiter, is_upgrading(head))?
         is_whole = line.finish()
         .None
     } catch { std.sys.IoError { kind, path } => fail std.sys.io(kind, path), reason => .Some(reason) }
@@ -171,7 +214,7 @@ priv fn serve_with_keys(client: std.os.Fd, wanted: Destination, early: std.bytes
     }
     // The command would take half an answer for a whole one.
     if is_whole { session.close_notify_in_place(mut talk.said) }
-    talk.say_all(client, mut waiter)?
+    talk.part(client, mut waiter)?
 }
 
 priv fn open_line(wanted: Destination, allowed: Vec<NetworkRule>) -> SecureLine from {}

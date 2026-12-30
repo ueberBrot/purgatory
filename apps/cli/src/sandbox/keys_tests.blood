@@ -12,7 +12,8 @@ priv fn line_to_local(port: u16) -> gateway.SecureLine from {} needs { std.sys.N
     gateway.new_line(move socket, .None)
 }
 
-/// Answers every request with its head, the length of its body, and many lines.
+/// Answers every request with its head, the length of its body, and many lines. Two paths are for a host that says nothing, and
+/// for one that answers before it reads the body. The next request has to wait until the one before it has ended.
 priv fn serve_echo(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
     let waiter = gateway.Waiter.new() catch { std.sys.IoError { .. } => return }
     defer waiter.close()
@@ -32,6 +33,14 @@ priv fn echo(client: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } 
         end = std.bytes.find(request, 0, request.len(), "\r\n\r\n")
     }
     let head = std.text.from_utf8_lossy(request.view_of()[0..end])
+    if head.contains(" /too-big ") {
+        std.sys.Net.send(client, "HTTP/1.1 413 Too big\r\nConnection: close\r\nContent-Length: 4\r\n\r\nless")?
+        std.sys.Net.shutdown_write(client)?
+    }
+    if head.contains(" /too-big ") || head.contains(" /silent ") {
+        while std.sys.Net.recv_upto(client, mut request, 65_536)? > 0 { request.clear() }
+        return
+    }
     let length: u64 = 0
     for line in head.split("\r\n") {
         if std.text.ascii_lower_str(line).starts_with("content-length: ") { length = std.num.parse_u64(line[16..line.len()]) ?? 0 }
@@ -46,15 +55,29 @@ priv fn echo(client: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } 
     std.sys.Net.send(client, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n$head\r\nbody: $got\r\n${"line\n".repeat(BODY_LINES)}")?
 }
 
+/// Runs a command for which web.example is the server that echoes. Answers what was blocked.
+priv fn blocked_with_echo(box: Sandbox, home: str, launch: Launch) -> Option<Vec<gateway.Refusal>> needs { Machine } fails { std.sys.IoError } {
+    let web = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move web)
+    let port = std.sys.Net.local_port(web)?
+    let outcome = scope {
+        let serving = fork { serve_echo(web) }
+        let ran: Option<Outcome> = provide { gateway.SecureLines.ToLocal(port), std.sys.Dns.Memory } {
+            std.sys.DnsTable.set("web.example", ["93.184.215.14"])
+            try exec_in_sandbox(box, home, launch)
+        }
+        std.tasks.Task.cancel(move serving)
+        ran
+    }
+    outcome.map({ move ended => ended.blocked })
+}
+
 test "a command uses a key that it never sees" {
     provide { Machine } {
         let (temp, at) = temp_folder()?
         defer temp.close_quiet()
         let box = put_victim_sandbox(at)?
         store_key("$at/home", "MY_KEY", "sk-proj-real")?
-        let web = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-        defer std.sys.Net.close_quiet(move web)
-        let port = std.sys.Net.local_port(web)?
         let script = """
             exec > "$$HOME/output" 2>&1
             echo "$$MY_KEY" | sed 's/[0-9a-f]\\{32\\}$$/ID/'
@@ -70,17 +93,7 @@ test "a command uses a key that it never sees" {
         let roots = if platform.is_linux() { "/etc/ssl/certs/ca-certificates.crt" } else { "/etc/ssl/cert.pem" }
         let command: Vec<str> = ["/bin/sh", "-c", script, "sh", roots, "$at/home/.purgatory/keys/MY_KEY"]
         let launch = Launch { command, allow: [.Host("web.example")], keys: [KeyWish { name: "MY_KEY", hosts: ["web.example"] }] }
-        let outcome = scope {
-            let serving = fork { serve_echo(web) }
-            let ran: Option<Outcome> = provide { gateway.SecureLines.ToLocal(port), std.sys.Dns.Memory } {
-                std.sys.DnsTable.set("web.example", ["93.184.215.14"])
-                try exec_in_sandbox(box, "$at/home", launch)
-            }
-            std.tasks.Task.cancel(move serving)
-            ran
-        }
-        let blocked = outcome.map({ move ended => ended.blocked })
-        assert blocked == .Some([.OtherHost { host: "web.example", name: "other.example" }, .Distrusted("web.example")])
+        assert blocked_with_echo(box, "$at/home", launch)? == .Some([.OtherHost { host: "web.example", name: "other.example" }, .Distrusted("web.example")])
         let lines = std.sys.Fs.read_text("${box.home()}/output")?.lines()
         let certificates = lines[lines.len() - 1].clone()
         assert lines.slice(0, lines.len() - 1) == [
@@ -88,6 +101,26 @@ test "a command uses a key that it never sees" {
             "purgatory: Blocked other.example, which a connection to web.example asked for. To allow it: --allow other.example", "distrusted", "hidden",
         ]
         assert certificates.starts_with(box.temp()) && !std.sys.Fs.exists(certificates)?
+    }
+}
+
+test "an early answer arrives, and a command that gives up frees its connection" {
+    provide { Machine } {
+        let (temp, at) = temp_folder()?
+        defer temp.close_quiet()
+        let box = put_victim_sandbox(at)?
+        store_key("$at/home", "MY_KEY", "real")?
+        let script = """
+            exec > "$$HOME/output" 2>&1
+            head -c 20000000 /dev/zero > "$$HOME/big"
+            curl -sS -m 30 -H 'Expect:' -T "$$HOME/big" -w ' %{http_code}\n' https://web.example/too-big
+            curl -s -m 1 https://web.example/silent || echo gave up
+            curl -sS -m 10 -H "X-Team: $$MY_KEY" -H "X-Api-Key: $$MY_KEY" https://web.example/ | grep -c ': real'
+            """
+        let keys: Vec<KeyWish> = [KeyWish { name: "MY_KEY", hosts: ["web.example"], header: .Some("x-team") }]
+        let launch = Launch { command: ["/bin/sh", "-c", script], allow: [.Host("web.example")], keys }
+        assert blocked_with_echo(box, "$at/home", launch)? == .Some([])
+        assert std.sys.Fs.read_text("${box.home()}/output")? == "less 413\ngave up\n1\n"
     }
 }
 
@@ -113,7 +146,9 @@ test "a key names the hosts that it is for, unless Purgatory knows them" {
     ] {
         assert parse_key_wish(text) == .Some(KeyWish { name: name.clone(), hosts: [host.clone() for host in hosts.split(",")] })
     }
-    for text in ["", "MY_KEY", "MY_KEY@", "@a.example", "MY-KEY@a.example", "1A@a.example", "../A@a.example", "HOME@a.example", "PATH@a.example", "MY_KEY@*.a.example", "MY_KEY@internet", "MY_KEY@npm", "MY_KEY@localhost:80", "MY_KEY@a.example,", "MY_KEY@a.example@b.example", "MY_KEY=x@a.example"] {
+    assert parse_key_wish("MY_KEY:X-Team@a.example") == .Some(KeyWish { name: "MY_KEY", hosts: ["a.example"], header: .Some("x-team") })
+    assert parse_key_wish("OPENAI_API_KEY:X-Team") == .Some(KeyWish { name: "OPENAI_API_KEY", hosts: ["api.openai.com"], header: .Some("x-team") })
+    for text in ["MY_KEY:X-Team", "MY_KEY:@a.example", "MY_KEY:Host@a.example", "MY_KEY:X Y@a.example", "MY_KEY:X:Y@a.example", "", "MY_KEY", "MY_KEY@", "@a.example", "MY-KEY@a.example", "1A@a.example", "../A@a.example", "HOME@a.example", "PATH@a.example", "MY_KEY@*.a.example", "MY_KEY@internet", "MY_KEY@npm", "MY_KEY@localhost:80", "MY_KEY@a.example,", "MY_KEY@a.example@b.example", "MY_KEY=x@a.example"] {
         assert parse_key_wish(text).is_none()
     }
 }

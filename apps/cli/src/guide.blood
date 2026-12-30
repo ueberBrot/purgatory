@@ -72,6 +72,7 @@ const HELP: str = """
       --env NAME[=VALUE]       a variable for it, with your own value if you give none
       --key NAME[@HOST,...]    use your key of this name, such as OPENAI_API_KEY, without seeing it. It goes
                                only to its own hosts, which this also allows. For other keys, name the hosts
+      --key NAME:HEADER@HOST   the same for a key that belongs in an unusual header, such as X-Team-Key
       --auth codex             lend Codex your ChatGPT login, and allow its hosts
       --auth ssh               let git fetch from the project's SSH remotes. Your keys stay outside
       --auth ssh-push          also let it push new branches there
@@ -272,7 +273,8 @@ const GUIDE: str = """
 
     With `--key OPENAI_API_KEY`, the variable of that name holds only a placeholder. Purgatory puts the real key into the
     requests to the hosts that it belongs to, so use the variable as usual, in a header. The placeholder is worth nothing
-    elsewhere, and not in the body or the address of a request. Never ask the user to paste a key into the chat: they store
+    elsewhere, and not in the body or the address of a request. Purgatory knows the usual headers, such as `Authorization`
+    and `X-Api-Key`. For another one, the user names it: `--key MY_TOKEN:X-Team-Key@api.example.com`. Never ask the user to paste a key into the chat: they store
     it with `purgatory key set NAME`.
 
     To serve something that the user can open, a command needs `--listen PORT`.

@@ -86,7 +86,12 @@ test("a command gets a placeholder instead of a key", async ({
 
   const sandbox = await createSandbox({
     keys: [
-      { hosts: ["a.example", "b.example"], name: "MY_KEY", value: "secret" },
+      {
+        header: "X-Team-Key",
+        hosts: ["a.example", "b.example"],
+        name: "MY_KEY",
+        value: "secret",
+      },
       "OPENAI_API_KEY",
     ],
     purgatory: PURGATORY,

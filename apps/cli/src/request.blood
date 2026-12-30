@@ -212,8 +212,8 @@ priv fn parse_option(mut launch: Launch, args: Vec<str>, at: u64) -> u64 fails {
         "--cwd" => launch.cwd = value,
         "--env" => launch.env.push(value),
         "--key" => {
-            let wish = parse_key_wish(value) ?? fail misuse("--key can't take '$value'.", "Name the variable and the hosts that get the key, such as --key OPENAI_API_KEY or --key MY_TOKEN@api.example.com. The key itself never belongs here.")
-            if (launch.keys.any() { known => known.name == wish.name }) { fail misuse("--key ${wish.name} is there twice.", "Give all its hosts at once: --key ${wish.name}@${std.text.join(wish.hosts, ",")}") }
+            let wish = parse_key_wish(value) ?? fail misuse("--key can't take '$value'.", "Name the variable and the hosts that get the key, such as --key OPENAI_API_KEY or --key MY_TOKEN@api.example.com. An unusual header comes after the name: --key MY_TOKEN:X-Team-Key@api.example.com. The key itself never belongs here.")
+            if (launch.keys.any() { known => known.name == wish.name }) { fail misuse("--key ${wish.name} is there twice.", "Give all its hosts at once, such as --key ${wish.name}@api.example.com,files.example.com.") }
             launch.allow.append_move([.Host(host.clone()) for host in wish.hosts])
             launch.keys.push(wish)
         }
