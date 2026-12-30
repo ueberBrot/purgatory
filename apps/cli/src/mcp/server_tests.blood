@@ -334,10 +334,10 @@ test "a batch is taken apart only in the revision that has them, and initialize 
         assert asked.len() == 1 && asked[0] is .Answer(refusal) && refusal.outcome is .Error(error) && error.code == -32600 && error.message.contains("2025-03-26")
     }
     let quiet = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
-    let parts = understand("[$ping,$quiet,1,${request_text("resources/list", "{}")},${request_text("initialize", "{}")}]", options, tools, true, "2025-03-26")
+    let parts = understand("[$ping,$quiet,1,${request_text("resources/list", "{}")},${request_text("initialize", "{}").replace("\"id\":1", "\"id\":7")}]", options, tools, true, "2025-03-26")
     assert parts.len() == 5 && parts[0] is .Answer(pong) && pong.outcome is .Result && parts[1] is .Ready && parts[3] is .Call
     assert parts[2] is .Answer(wrong) && wrong.id.is_null() && wrong.outcome is .Error
-    assert parts[4] is .Answer(refusal) && refusal.id == jsonrpc.Id.int(1) && refusal.outcome is .Error(error) && error.code == -32600
+    assert parts[4] is .Answer(refusal) && refusal.id == jsonrpc.Id.int(7) && refusal.outcome is .Error(error) && error.code == -32600
 }
 
 test "a disconnected client or full output stops both notifications and replies" {

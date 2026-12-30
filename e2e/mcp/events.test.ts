@@ -245,7 +245,7 @@ test("a client of 2025-03-26 sends a batch and gets each answer when it is done,
       name: "run",
     }),
     legacyRequest(4, "tools/call", {
-      arguments: { command: "sleep 60" },
+      arguments: { command: "sleep 1" },
       name: "run",
     }),
     legacyRequest(5, "ping"),
@@ -256,7 +256,12 @@ test("a client of 2025-03-26 sends a batch and gets each answer when it is done,
     },
   ]);
   await until(() => lines[3]);
-  send(legacyRequest(6, "ping"));
+  send(
+    legacyRequest(6, "tools/call", {
+      arguments: { command: "sleep 4" },
+      name: "run",
+    })
+  );
   await until(() => lines[4]);
 
   const answers: unknown = JSON.parse(`[${lines.join(",")}]`);
@@ -266,7 +271,7 @@ test("a client of 2025-03-26 sends a batch and gets each answer when it is done,
     { id: 2, result: { protocolVersion: "2025-03-26" } },
     { id: 5, result: {} },
     { id: 3 },
-    { id: 6, result: {} },
+    { id: 6 },
   ]);
   expect(lines[3]).toContain("from-a-batch");
 });
