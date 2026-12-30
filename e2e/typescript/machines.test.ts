@@ -82,7 +82,17 @@ test.skipIf(!hasMachines)(
       vm: true,
     });
 
+    const found = { id: sandbox.id, path: sandbox.path, project };
+
+    await expect(
+      listSandboxes({ purgatory: PURGATORY })
+    ).resolves.toStrictEqual([{ ...found, machine: "off" }]);
+
     await sandbox.startMachine({ listen: [38_418] });
+
+    await expect(
+      listSandboxes({ purgatory: PURGATORY })
+    ).resolves.toStrictEqual([{ ...found, machine: "on" }]);
 
     const wait =
       'echo $GREETING > "$0"; until [ -e "$1" ]; do sleep 0.1; done; cat "$1"';

@@ -14,11 +14,17 @@ export interface SandboxPlace {
   project: string;
 }
 
+/** A sandbox, as `listSandboxes` finds it. */
+export interface ListedSandbox extends SandboxPlace {
+  /** Whether its virtual machine is on now. Missing when it has none. */
+  machine?: "off" | "on";
+}
+
 interface Printed {
   id: string;
   original: string;
   project: string;
-  vm?: string | null;
+  vm?: "off" | "on" | null;
 }
 
 const isPrinted = (value: unknown): value is Printed =>
@@ -32,8 +38,12 @@ const printedIn = (output: string) =>
   });
 
 const placesIn = (output: string) =>
-  printedIn(output).map(({ id, original, project }) => {
-    const place: SandboxPlace = { id, path: project, project: original };
+  printedIn(output).map(({ id, original, project, vm }) => {
+    const place: ListedSandbox = { id, path: project, project: original };
+
+    if (vm === "on" || vm === "off") {
+      place.machine = vm;
+    }
 
     return place;
   });
@@ -41,13 +51,6 @@ const placesIn = (output: string) =>
 /** Tells where all sandboxes are, those of other projects too. */
 export const listSandboxes = async (options: PurgatoryProject = {}) =>
   placesIn(await call(options, ["list", "--json"]));
-
-/** `on` or `off` for a sandbox with a virtual machine, and nothing for another one. */
-export const powerOf = async (options: PurgatoryProject, id: string) => {
-  const all = printedIn(await call(options, ["list", "--json"]));
-
-  return all.find((printed) => printed.id === id)?.vm ?? undefined;
-};
 
 export const findPlace = async (options: PurgatoryProject, id: string) => {
   const all = await listSandboxes(options);

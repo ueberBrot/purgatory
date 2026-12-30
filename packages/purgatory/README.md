@@ -45,6 +45,6 @@ for await (const { data } of exits) {
 
 A writable connection can run commands and change files. Before `call("accept", { sandbox })`, use `call("diff", { sandbox })` to review the current changes on the same connection. Closing a connection leaves its sandboxes available for review.
 
-There are also adapters for TanStack AI (`@ueberbrot/purgatory/tanstack-ai`) and Pi Durable (`@ueberbrot/purgatory/pi-durable`). Read [Scripts and TypeScript](https://ueberbrot.github.io/purgatory/docs/programs/#typescript).
+There are also adapters for TanStack AI (`@ueberbrot/purgatory/tanstack-ai`) and Pi Durable (`@ueberbrot/purgatory/pi-durable`), and [a package for Effect](https://www.npmjs.com/package/@ueberbrot/purgatory-effect). Read [Scripts and TypeScript](https://ueberbrot.github.io/purgatory/docs/programs/#typescript).
 
 Purgatory is licensed under the ISC License, without warranty. The file `NOTICE` lists third-party code.

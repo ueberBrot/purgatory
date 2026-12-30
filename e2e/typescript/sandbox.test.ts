@@ -139,6 +139,15 @@ test("an app talks to a command while it runs", async ({
   await expect(
     sandbox.run("sleep 60", { signal: AbortSignal.timeout(300) })
   ).rejects.toThrow("aborted");
+  await expect(sandbox.changes()).resolves.toMatchObject({ changes: [] });
+
+  const stubborn = sandbox.run("trap '' TERM; echo made > made; sleep 60", {
+    signal: AbortSignal.timeout(1000),
+  });
+
+  await expect(stubborn).rejects.toThrow("aborted");
+
+  await sandbox.accept(await sandbox.changes(), { paths: ["made"] });
 
   const last = await sandbox.spawn("sleep 60");
   await sandbox.discard();

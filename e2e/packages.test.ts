@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { arch, platform } from "node:process";
 
@@ -60,6 +60,23 @@ const sandbox = await openSandbox(id);
 const read = await sandbox.changes();
 console.log(read.changes.map((change: Change) => change.path).join());
 await sandbox.accept(read);
+`;
+
+const EFFECT_APP = `import { Sandbox } from "@ueberbrot/purgatory-effect";
+import { SandboxToolkit, SandboxToolkitLayer } from "@ueberbrot/purgatory-effect/ai";
+import { Effect, Layer, Stream } from "effect";
+
+const program = Effect.gen(function* () {
+  const sandbox = yield* Sandbox;
+  const { handle } = yield* SandboxToolkit;
+  yield* Stream.runDrain(yield* handle("writeFile", { content: "new", path: "new.txt" }));
+  yield* sandbox.accept(yield* sandbox.changes);
+  return yield* Effect.flip(sandbox.changes);
+});
+
+const layer = SandboxToolkitLayer.pipe(Layer.provideMerge(Sandbox.layer()));
+const { reason } = await Effect.runPromise(program.pipe(Effect.provide(layer)));
+console.log(reason._tag);
 `;
 
 const install = async (
@@ -185,6 +202,35 @@ test.for([
   }
 );
 
+test("the package for Effect works with the program of the other one", async ({
+  registry,
+  world,
+}) => {
+  const { project, run } = world;
+  await install(world, registry, "npm");
+  await writeFile(path.join(project, "effect.ts"), EFFECT_APP);
+
+  const added = await run("npm", [
+    "install",
+    "--legacy-peer-deps",
+    "@ueberbrot/purgatory-effect",
+  ]);
+
+  expect(added.status).toBe(0);
+
+  await symlink(
+    path.join(root, "node_modules/effect"),
+    path.join(project, "node_modules/effect")
+  );
+
+  await expect(run("node", ["effect.ts"])).resolves.toStrictEqual({
+    status: 0,
+    stderr: "",
+    stdout: "unknown_sandbox\n",
+  });
+  expect(readFileSync(path.join(project, "new.txt"), "utf-8")).toBe("new");
+});
+
 test("the package of a project is left to the project", async ({
   registry,
   world,
@@ -221,7 +267,7 @@ test("everything has the same version", async ({ world: { purgatory } }) => {
     readFileSync(path.join(root, "apps/cli/package.blood"), "utf-8")
   ).toContain(`    version: "${version}"\n`);
 
-  for (const folder of ARCHIVES.keys()) {
+  for (const folder of [...ARCHIVES.keys(), "purgatory-effect"]) {
     expect(manifestOf(folder).version).toBe(version);
   }
 });

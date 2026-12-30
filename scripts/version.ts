@@ -25,5 +25,5 @@ put("apps/cli/package.blood", String.raw`\n    version: `);
 put("apps/cli/src/main.blood", "const VERSION: str = ");
 
 for (const file of globSync("packages/*/package.json", { cwd: root })) {
-  put(file, String.raw`"(?:version|@ueberbrot/purgatory-[\w-]+)": `);
+  put(file, String.raw`"(?:version|@ueberbrot/purgatory(?:-[\w-]+)?)": `);
 }
