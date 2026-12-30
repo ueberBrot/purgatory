@@ -342,7 +342,7 @@ const Tools = SandboxToolkitLayer.pipe(
 );
 ```
 
-Provide `Tools` and the model of your choice to `fix`. The model cannot accept changes by itself. Read them in your program or with `purgatory diff`, and then accept them.
+Provide `Tools` and the model of your choice to `fix`. The model cannot accept changes by itself. Read them in your program or with `purgatory diff`, and then accept them. `effect/ai` is not stable yet, so a new version of Effect can break the toolkit.
 
 With `vm: true`, the first tool turns on the [virtual machine](#virtual-machines). Before you accept changes in the same scope, use `sandbox.stopMachine`, and read `sandbox.changes` again.
 

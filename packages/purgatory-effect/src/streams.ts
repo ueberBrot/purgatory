@@ -1,7 +1,9 @@
 import type { Writable } from "node:stream";
 
 import type { OutputText } from "@ueberbrot/purgatory";
-import { Effect, Sink, Stream } from "effect";
+import * as Effect from "effect/Effect";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 
 import { errorOf } from "./error.ts";
 

@@ -1,13 +1,12 @@
-import {
-  Duration,
-  Effect,
-  Fiber,
-  Option,
-  Schema,
-  Semaphore,
-  Stream,
-} from "effect";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import { edit, read, write } from "./files.ts";
 import { Sandbox } from "./sandbox.ts";
@@ -205,13 +204,17 @@ export const SandboxToolkitLayer = SandboxToolkit.toLayer(
       : Effect.void;
 
     return SandboxToolkit.of({
-      editFile: (wish) => alone(Effect.andThen(ready, edit(sandbox, wish))),
-      readFile: (wish) => beside(Effect.andThen(ready, read(sandbox, wish))),
+      editFile: (wish) =>
+        ready.pipe(Effect.andThen(edit(sandbox, wish)), alone),
+      readFile: (wish) =>
+        ready.pipe(Effect.andThen(read(sandbox, wish)), beside),
       runCommand: (wish) =>
-        Semaphore.withPermit(commands)(
-          Effect.andThen(ready, run(sandbox, wish))
+        ready.pipe(
+          Effect.andThen(run(sandbox, wish)),
+          Semaphore.withPermit(commands)
         ),
-      writeFile: (wish) => alone(Effect.andThen(ready, write(sandbox, wish))),
+      writeFile: (wish) =>
+        ready.pipe(Effect.andThen(write(sandbox, wish)), alone),
     });
   })
 );

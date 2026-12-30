@@ -32,7 +32,7 @@ await update.pipe(Effect.provide(Sandbox.layer({ allow: ["npm"] })), Effect.runP
 
 At the end of its scope, the sandbox stops what still runs and is deleted, unless you set `keep: true`.
 
-`@ueberbrot/purgatory-effect/ai` has a toolkit for the language models of `effect/ai`. With it, a model runs commands and reads, writes, and edits files in the sandbox.
+`@ueberbrot/purgatory-effect/ai` has a toolkit for the language models of `effect/ai`. With it, a model runs commands and reads, writes, and edits files in the sandbox. `effect/ai` is not stable yet, so a new version of Effect can break this part.
 
 Read [the docs](https://ueberbrot.github.io/purgatory/docs/programs/#effect) for more.
 

@@ -1,6 +1,7 @@
 import { PurgatoryError as Refusal } from "@ueberbrot/purgatory";
 import type { PurgatoryErrorCode } from "@ueberbrot/purgatory";
-import { Data, Effect } from "effect";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
 
 type FixedWord<Code> = Code extends string
   ? string extends Code

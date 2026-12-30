@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import type { Command, SandboxPlace } from "@ueberbrot/purgatory";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 import type { Sandbox } from "./sandbox.ts";
 
@@ -102,20 +102,15 @@ const textIn = Effect.fnUntraced(function* textIn(
   return text;
 });
 
-const writeIn = Effect.fnUntraced(function* writeIn(
-  sandbox: Opened,
-  place: string,
-  content: string
-) {
-  // WARNING: An interruption would leave half of the file.
-  const problem = yield* Effect.uninterruptible(
-    script(sandbox, WRITE, place, content)
+// WARNING: An interruption would leave half of the file.
+const writeIn = (sandbox: Opened, place: string, content: string) =>
+  script(sandbox, WRITE, place, content).pipe(
+    Effect.uninterruptible,
+    Effect.filterOrFail(
+      (problem) => problem === "",
+      (problem) => `${place} could not be written. ${problem.trim()}`
+    )
   );
-
-  if (problem !== "") {
-    yield* Effect.fail(`${place} could not be written. ${problem.trim()}`);
-  }
-});
 
 interface Portion {
   fromLine?: number;
@@ -198,8 +193,9 @@ export const read = Effect.fnUntraced(function* read(
   { path: file, ...portion }: Portion & { path: string }
 ) {
   const place = yield* placeIn(sandbox, file);
+  const text = yield* textIn(sandbox, place);
 
-  return portionOf(yield* textIn(sandbox, place), portion);
+  return portionOf(text, portion);
 });
 
 export const write = Effect.fnUntraced(function* write(
@@ -218,7 +214,8 @@ export const edit = Effect.fnUntraced(function* edit(
 ) {
   const place = yield* placeIn(sandbox, wish.path);
   const text = yield* textIn(sandbox, place);
-  yield* writeIn(sandbox, place, yield* edited(place, text, wish));
+  const changed = yield* edited(place, text, wish);
+  yield* writeIn(sandbox, place, changed);
 
   return `Edited ${place} in the sandbox.`;
 });
