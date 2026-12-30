@@ -17,7 +17,7 @@ import {
   listSandboxes,
   openSandbox,
   sandboxOptions,
-} from "../packages/purgatory/src/index.ts";
+} from "../../packages/purgatory/src/index.ts";
 import type {
   AcceptOptions,
   Allowed,
@@ -26,10 +26,10 @@ import type {
   PurgatoryEvent,
   RunResult,
   SandboxOptions,
-} from "../packages/purgatory/src/index.ts";
-import { purgatorySandbox } from "../packages/purgatory/src/tanstack-ai.ts";
-import { PURGATORY } from "./build-purgatory.ts";
-import { test } from "./world.ts";
+} from "../../packages/purgatory/src/index.ts";
+import { purgatorySandbox } from "../../packages/purgatory/src/tanstack-ai.ts";
+import { PURGATORY } from "../build-purgatory.ts";
+import { test } from "../world.ts";
 
 test("an app runs commands in a copy, and the project stays as it is", async ({
   world: { env, purgatory, notes, project },

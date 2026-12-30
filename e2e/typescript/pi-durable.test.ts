@@ -7,10 +7,10 @@ import { registerEnvConformance } from "@earendil-works/pi-durable/testing";
 import { localDaemon } from "@earendil-works/pi-env";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { createSandbox } from "../packages/purgatory/src/index.ts";
-import { purgatoryEnv } from "../packages/purgatory/src/pi-durable.ts";
-import { PURGATORY } from "./build-purgatory.ts";
-import { makeTemp, removeTemp, test } from "./world.ts";
+import { createSandbox } from "../../packages/purgatory/src/index.ts";
+import { purgatoryEnv } from "../../packages/purgatory/src/pi-durable.ts";
+import { PURGATORY } from "../build-purgatory.ts";
+import { makeTemp, removeTemp, test } from "../world.ts";
 
 vi.mock(import("@earendil-works/pi-env"), { spy: true });
 
