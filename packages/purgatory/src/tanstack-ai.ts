@@ -31,17 +31,50 @@ import type {
 } from "./commands.ts";
 import { discardPlace, findPlace, isOutside, makePlace } from "./folders.ts";
 import type { SandboxPlace } from "./folders.ts";
-import { takeApart } from "./take-apart.ts";
-import { watchTree } from "./watch.ts";
+import { turnOff, turnOn } from "./power.ts";
+import { startRelay } from "./tanstack-ai/relay.ts";
+import type { Relay } from "./tanstack-ai/relay.ts";
+import { takeApart } from "./tanstack-ai/take-apart.ts";
+import { watchTree } from "./tanstack-ai/watch.ts";
 
 const PROVIDER = "purgatory";
 
+type Complete = (
+  command: Command,
+  only?: CommandOptions,
+  input?: string | Uint8Array
+) => ReturnType<typeof finish>;
+
 interface Opened {
   commands: Commands;
+  takeTurn: ReturnType<typeof takeTurns>;
   watchers: Set<() => void>;
 }
 
-const bridgePorts = new WeakMap<SandboxHandle, Set<number>>();
+interface Bridges {
+  close: (port: number) => void;
+  open: (port: number) => void;
+  urlOf: (bridge: URL) => string;
+}
+
+const bridgesOf = new WeakMap<SandboxHandle, Bridges>();
+
+// WARNING: A machine that is on keeps its ports, so every provider in this app has to use the same relay.
+const relays = new Map<string, Promise<Relay>>();
+
+const relayFor = async (id: string) => {
+  const relay = relays.get(id) ?? startRelay();
+  relays.set(id, relay);
+
+  return await relay;
+};
+
+const endRelay = async (id: string) => {
+  const relay = relays.get(id);
+  relays.delete(id);
+  const { end } = (await relay) ?? {};
+  end?.();
+};
 
 // WARNING: Purgatory can't stop its command when it is killed itself, so only these signals reach it.
 const isGentle = (signal: NodeJS.Signals | number | undefined) =>
@@ -86,6 +119,40 @@ const unlessAborted = async <Result>(
   } finally {
     signal.removeEventListener("abort", stop);
   }
+};
+
+// WARNING: A machine takes up to 32 commands at once and refuses more. The rest is for processes, such as the agent.
+const MOST_IN_MACHINE = 16;
+
+const takeTurns = (most: number) => {
+  const waiting: (() => void)[] = [];
+  let busy = 0;
+
+  return async <Result>(work: () => Promise<Result>) => {
+    if (busy >= most) {
+      const { promise, resolve } = Promise.withResolvers<null>();
+
+      waiting.push(() => {
+        resolve(null);
+      });
+
+      await promise;
+    } else {
+      busy += 1;
+    }
+
+    try {
+      return await work();
+    } finally {
+      const handOver = waiting.shift();
+
+      if (handOver) {
+        handOver();
+      } else {
+        busy -= 1;
+      }
+    }
+  };
 };
 
 interface Asked<Question, Answer> {
@@ -177,7 +244,7 @@ const LONGEST_FILE_WORK_MS = 120_000;
 const EVENTS_TOGETHER_MS = 100;
 
 const filesOf = (
-  run: Run,
+  complete: Complete,
   locate: (at: string) => string,
   watchers: Set<() => void>
 ) => {
@@ -188,7 +255,7 @@ const filesOf = (
   ) => {
     const limit = AbortSignal.timeout(LONGEST_FILE_WORK_MS);
     const signal = AbortSignal.any([limit, options?.signal ?? limit]);
-    const ran = await finish(run(command, { signal }), input);
+    const ran = await complete(command, { signal }, input);
 
     if (ran.exitCode !== 0) {
       throw new PurgatoryError(`${PROVIDER}: ${ran.stderr}`);
@@ -293,9 +360,10 @@ const filesOf = (
 /**
  * Runs the agents of TanStack AI in Purgatory. A sandbox starts with a copy of the project, so give the workspace the
  * source `{ type: "none" }`. The changes stay in the sandbox: review them with `purgatory diff` and `purgatory accept` before
- * it is destroyed.
+ * it is destroyed. With `vm`, each sandbox has a Linux virtual machine that stays on until the sandbox is destroyed or your
+ * app ends. Turn it off with `purgatory vm stop` before you accept.
  */
-export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
+export const purgatorySandbox = (options: SandboxOptions) => {
   const { allow = [], listen = [] } = options;
   const opened = new Map<string, Opened>();
 
@@ -322,22 +390,48 @@ export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
     }
 
     await known?.commands.stop();
+
+    if (options.vm === true) {
+      await endRelay(id);
+
+      if ((await findPlace(options, id)) !== undefined) {
+        await turnOff(options, id);
+      }
+    }
+
     await discardPlace(options, id);
   };
 
-  const open = (
+  const open = async (
     { id, path: project }: SandboxPlace,
     given: Record<string, string> = {}
   ) => {
     const variables = new Map(Object.entries(given));
     const ports = new Set<number>();
 
-    const { commands, watchers } = opened.get(id) ?? {
+    let bridges: Bridges = {
+      close: (port) => {
+        ports.delete(port);
+      },
+      open: (port) => {
+        ports.add(port);
+      },
+      urlOf: ({ href }) => href,
+    };
+
+    if (options.vm === true) {
+      const relay = await relayFor(id);
+      await turnOn(options, id, { allow: [`localhost:${relay.port}`] });
+      bridges = relay;
+    }
+
+    const { commands, takeTurn, watchers } = opened.get(id) ?? {
       commands: commandsIn(options, id),
+      takeTurn: takeTurns(options.vm === true ? MOST_IN_MACHINE : Infinity),
       watchers: new Set(),
     };
 
-    opened.set(id, { commands, watchers });
+    opened.set(id, { commands, takeTurn, watchers });
 
     const locate = (at: string) => {
       const inside = path.posix.relative(DEFAULT_WORKSPACE_ROOT, at);
@@ -355,8 +449,11 @@ export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
         env: { ...Object.fromEntries(variables), ...env },
       });
 
+    const complete: Complete = async (command, only, input) =>
+      await takeTurn(async () => await finish(run(command, only), input));
+
     const exec: SandboxProcess["exec"] = async (command, only) => {
-      const ran = await finish(run(command, only));
+      const ran = await complete(command, only);
 
       return { ...ran, stdout: ran.stdout.toString() };
     };
@@ -366,7 +463,7 @@ export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
       async (lines: string[]) => {
         const signal = AbortSignal.timeout(LONGEST_FILE_WORK_MS);
         const command: Command = ["/bin/sh", "-c", EACH, "sh", ...lines];
-        const ran = await finish(run(command, { signal })).catch(() => null);
+        const ran = await complete(command, { signal }).catch(() => null);
         signal.throwIfAborted();
         const ended = takeApart(ran?.stdout ?? Buffer.alloc(0));
 
@@ -435,7 +532,7 @@ export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
           await Promise.resolve();
         },
       },
-      fs: filesOf(run, locate, watchers),
+      fs: filesOf(complete, locate, watchers),
       git: createExecBackedGit(process, project),
       ports: {
         connect: async (port) => {
@@ -452,7 +549,7 @@ export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
       workspaceRoot: project,
     };
 
-    bridgePorts.set(handle, ports);
+    bridgesOf.set(handle, bridges);
 
     return handle;
   };
@@ -480,7 +577,12 @@ export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
         signal.throwIfAborted();
       }
 
-      return open(sandbox, env);
+      try {
+        return await open(sandbox, env);
+      } catch (error) {
+        await destroy(sandbox.id);
+        throw error;
+      }
     },
     destroy: async ({ id }) => {
       await destroy(id);
@@ -490,7 +592,7 @@ export const purgatorySandbox = (options: Omit<SandboxOptions, "vm">) => {
       signal?.throwIfAborted();
       const sandbox = await findPlace(options, id);
 
-      return sandbox === undefined ? null : open(sandbox);
+      return sandbox === undefined ? null : await open(sandbox);
     },
   };
 
@@ -513,16 +615,18 @@ export const withPurgatoryBridge = defineChatMiddleware({
           options
         );
 
-        const ports = bridgePorts.get(getSandbox(run));
-        const port = Number(new URL(bridge.url).port);
-        ports?.add(port);
+        const bridges = bridgesOf.get(getSandbox(run));
+        const at = new URL(bridge.url);
+        const port = Number(at.port);
+        bridges?.open(port);
 
         return {
           ...bridge,
           close: async () => {
-            ports?.delete(port);
+            bridges?.close(port);
             await bridge.close();
           },
+          url: bridges?.urlOf(at) ?? bridge.url,
         };
       },
     });

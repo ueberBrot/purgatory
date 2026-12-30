@@ -220,7 +220,7 @@ const [tests, types] = await Promise.all([
 await sandbox.stopMachine();
 ```
 
-Everything in the machine shares the options of the sandbox and of `startMachine`. The machine turns off when your app ends. Before you accept the changes, call `stopMachine` and read the changes again. The adapters for TanStack AI and Pi Durable do not have this option yet.
+Everything in the machine shares the options of the sandbox and of `startMachine`. The machine turns off when your app ends. Before you accept the changes, call `stopMachine` and read the changes again.
 
 ### Events
 
@@ -310,6 +310,8 @@ await sandbox.accept(read, { paths, merge: read.needsMerge.length > 0 });
 
 `withPurgatoryBridge` lets the agent call the tools of your app. Accept the changes before TanStack AI destroys the sandbox. For a project with many folders, set `fileEvents: false` in `defineSandbox`.
 
+With `vm: true`, the agent and its commands run in a [virtual machine](#virtual-machines) that stays on until TanStack AI destroys the sandbox or your app ends. Give the machine its agent with `planMachines({ agents: ["claude"] })`. To accept changes earlier, call `sandbox.stopMachine()` before `sandbox.changes()`. The next run turns the machine on again.
+
 File events can arrive late or combine several edits. On macOS, Purgatory also checks file metadata while watching up to 2,048 entries and once more when the watcher stops. Larger trees use native notifications alone. Read the final diff before accepting changes.
 
 ### Pi Durable
@@ -325,4 +327,4 @@ await close();
 await sandbox.accept(await sandbox.changes());
 ```
 
-To continue in a sandbox, pass its ID as `sandbox`.
+To continue in a sandbox, pass its ID as `sandbox`. With `vm: true`, Pi's tools work in a [virtual machine](#virtual-machines), which is on until you call `close`.

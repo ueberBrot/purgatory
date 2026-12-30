@@ -14,6 +14,8 @@ const MACHINE_FILE: str = "machine.json"
 const JOB_FILE: str = "job.json"
 
 priv fn run_machine_mode(args: Vec<str>) -> u8 needs { Machine, microvm.Krun, microvm.Loader } fails { std.sys.IoError } {
+    // While the machine starts, libkrun writes to connections that are closed already, and that would end this process.
+    let _ = std.sys.ProcSys.signal(std.sys.SIGPIPE, IGNORE_SIGNAL)
     let folder = args.get_cloned(1) ?? ""
     let machine: microvm.Machine = std.json.decode(platform.text_at("$folder/$MACHINE_FILE")) catch { _ => fail std.sys.io(.Invalid, "$folder/$MACHINE_FILE") }
     try {

@@ -1,4 +1,7 @@
+import { once } from "node:events";
 import { readFile, readdir } from "node:fs/promises";
+import { createServer } from "node:http";
+import nodePath from "node:path";
 import { env as own, getActiveResourcesInfo, platform } from "node:process";
 import { text } from "node:stream/consumers";
 import { setImmediate } from "node:timers/promises";
@@ -13,13 +16,19 @@ import {
 import { expect, vi } from "vite-plus/test";
 
 import { execCall } from "../../packages/purgatory/src/commands.ts";
-import { openSandbox } from "../../packages/purgatory/src/index.ts";
-import { takeApart } from "../../packages/purgatory/src/take-apart.ts";
+import {
+  createSandbox,
+  listSandboxes,
+  openSandbox,
+} from "../../packages/purgatory/src/index.ts";
 import {
   purgatorySandbox,
   withPurgatoryBridge,
 } from "../../packages/purgatory/src/tanstack-ai.ts";
+import { startRelay } from "../../packages/purgatory/src/tanstack-ai/relay.ts";
+import { takeApart } from "../../packages/purgatory/src/tanstack-ai/take-apart.ts";
 import { PURGATORY } from "../build-purgatory.ts";
+import { cloneParts, hasMachines, isInMachines } from "../machine/parts.ts";
 import { claudeEnv, isInstalled, PROMPT } from "../model.ts";
 import { test } from "../world.ts";
 
@@ -526,10 +535,132 @@ test("a policy can't promise what Purgatory doesn't do", async ({ world }) => {
   ).resolves.toMatchObject({ provider: "purgatory" });
 });
 
-test.skipIf(!isInstalled("claude"))(
-  "Claude Code of TanStack AI works in the sandbox and calls a tool of the app",
-  async ({ world }) => {
-    const { model, notes, project } = world;
+test.skipIf(!hasMachines)(
+  "TanStack AI works in a virtual machine that stays on",
+  async ({ world: { logs, project } }) => {
+    await cloneParts(nodePath.dirname(logs));
+    const options = { project, listen: [38_921], purgatory: PURGATORY };
+    const provider = purgatorySandbox({ ...options, vm: true });
+    const { destroy, fs, id, ports, process } = await provider.create({});
+    const heard: string[] = [];
+
+    const watching = await fs.watch?.("/workspace", ({ path }) => {
+      heard.push(path);
+    });
+
+    await process.spawn(
+      "nohup python3 -m http.server 38921 --bind 127.0.0.1 > server.log 2>&1 &"
+    );
+    await fs.write("/workspace/a/b.txt", "made\n");
+
+    const many = await Promise.all(
+      Array.from({ length: 80 }, async () => await fs.read("a/b.txt"))
+    );
+
+    expect(new Set(many)).toStrictEqual(new Set(["made\n"]));
+    await expect.poll(() => heard).toContain("/workspace/a/b.txt");
+    await expect(process.exec("uname")).resolves.toMatchObject({
+      stdout: "Linux\n",
+    });
+
+    await watching?.stop();
+    const { url } = await ports.connect(38_921);
+
+    await expect
+      .poll(async () => {
+        const response = await fetch(`${url}/a/b.txt`).catch(() => null);
+
+        return await response?.text();
+      })
+      .toBe("made\n");
+
+    const again = purgatorySandbox({ ...options, vm: true });
+    const resumed = await again.resume({ id });
+
+    await expect(resumed?.fs.list("/workspace/a")).resolves.toStrictEqual([
+      { name: "b.txt", path: "/workspace/a/b.txt", type: "file" },
+    ]);
+
+    await destroy();
+
+    await expect(listSandboxes(options)).resolves.toStrictEqual([]);
+
+    const plain = await createSandbox(options);
+
+    await expect(again.resume({ id: plain.id })).rejects.toThrow("machine");
+  }
+);
+
+const serve = async (name: string) => {
+  const server = createServer((asked, answer) => {
+    answer.write(`${name} ${asked.method} ${asked.url} `);
+    asked.pipe(answer);
+  });
+
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+
+  return {
+    server,
+    url: new URL(
+      `http://127.0.0.1:${address instanceof Object ? address.port : 0}/mcp`
+    ),
+  };
+};
+
+test("one port leads to the tools of several runs, and to nothing else", async () => {
+  const relay = await startRelay();
+  const [one, two] = [await serve("one"), await serve("two")];
+
+  const ask = async ({ url }: typeof one) => {
+    const answer = await fetch(relay.urlOf(url), {
+      body: "hi",
+      method: "POST",
+    });
+
+    return await answer.text();
+  };
+
+  relay.open(Number(one.url.port));
+
+  await expect(ask(one)).resolves.toBe("one POST /mcp hi");
+  await expect(ask(two)).resolves.toBe("");
+
+  relay.open(Number(two.url.port));
+
+  await expect(Promise.all([ask(one), ask(two)])).resolves.toStrictEqual([
+    "one POST /mcp hi",
+    "two POST /mcp hi",
+  ]);
+
+  relay.close(Number(one.url.port));
+
+  await expect(ask(one)).resolves.toBe("");
+
+  two.server.close();
+  two.server.closeAllConnections();
+
+  await expect(ask(two)).rejects.toThrow("fetch failed");
+
+  relay.end();
+  one.server.close();
+});
+
+const places = [
+  { name: "the sandbox", skips: !isInstalled("claude"), vm: false },
+  { name: "a virtual machine", skips: !isInMachines("claude"), vm: true },
+];
+
+test.for(places)(
+  "Claude Code of TanStack AI works in $name and calls a tool of the app",
+  async ({ skips, vm }, { skip, world }) => {
+    skip(skips);
+    const { logs, model, notes, project } = world;
+
+    if (vm) {
+      await cloneParts(nodePath.dirname(logs));
+    }
 
     const steps = [
       {
@@ -556,7 +687,15 @@ test.skipIf(!isInstalled("claude"))(
     const changed: string[] = [];
     let id = "";
 
+    const provider = purgatorySandbox({
+      allow: [`localhost:${Number(new URL(model.url).port)}`],
+      purgatory: PURGATORY,
+      project,
+      vm,
+    });
+
     const sandbox = defineSandbox({
+      provider,
       hooks: {
         onFile: (event) => {
           changed.push(event.path);
@@ -566,11 +705,6 @@ test.skipIf(!isInstalled("claude"))(
         },
       },
       id: "test",
-      provider: purgatorySandbox({
-        allow: [`localhost:${Number(new URL(model.url).port)}`],
-        purgatory: PURGATORY,
-        project,
-      }),
       workspace: { source: { type: "none" } },
     });
 
@@ -598,6 +732,8 @@ test.skipIf(!isInstalled("claude"))(
     const changedNotes = changes.find((change) => change.path === "notes.txt");
 
     expect(changedNotes?.patch).toContain("-original\n+changed\n");
+
+    await provider.destroy({ id });
   }
 );
 

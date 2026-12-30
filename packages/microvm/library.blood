@@ -63,6 +63,10 @@ pub fn Library.at(library: Library, name: str) -> u64 needs { Loader } fails { B
 
 /// Fails when the call before left an error.
 pub fn Library.check(library: Library, what: str, error: [u64; 1]) needs { Krun, Loader } fails { Broken } {
-    if error[0] == 0 { return }
-    fail Broken { what: "$what failed with code ${Krun.code_of(library.at("krun_error_code") ?? library.at("krun_init_error_code")?, error[0])}" }
+    if error[0] != 0 { fail Broken { what: "$what failed with code ${library.code_of(error)?}" } }
+}
+
+/// The number of an error in `libkrun.h` or `libkrun_init.h`. The error itself can also be the place where its text is.
+pub fn Library.code_of(library: Library, error: [u64; 1]) -> u32 needs { Krun, Loader } fails { Broken } {
+    Krun.code_of(library.at("krun_error_code") ?? library.at("krun_init_error_code")?, error[0])
 }

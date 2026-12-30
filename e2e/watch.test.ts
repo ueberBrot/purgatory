@@ -12,7 +12,7 @@ import { platform } from "node:process";
 
 import { expect } from "vite-plus/test";
 
-import { watchTree } from "../packages/purgatory/src/watch.ts";
+import { watchTree } from "../packages/purgatory/src/tanstack-ai/watch.ts";
 import { test } from "./world.ts";
 
 test("a single file can be watched, but nothing that isn't there", async ({
