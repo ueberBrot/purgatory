@@ -17,13 +17,13 @@ pub fn remove_parts(folder: str) -> Removal needs { std.sys.Fs, std.sys.Process 
     let held = Vec.new_linear<std.os.Fd>()
     defer Vec.drain_with(move held) { move lock => std.sys.Fs.close_quiet(move lock) }
     if !hold_parts(folder, mut held)? { return .Busy }
-    if part_paths(folder)?.is_empty() { return .Nothing }
+    let paths = part_paths(folder)?
+    if paths.is_empty() { return .Nothing }
     let bytes = used_room(folder)
     // An earlier attempt can have left some.
     let old = "$folder/$OLD_FOLDER"
     std.sys.Fs.remove_tree(old)?
     std.sys.Fs.make_dir_all(old)?
-    let paths = part_paths(folder)?
     for at in 0..paths.len() { if paths[at] != old { std.sys.Fs.rename(paths[at], "$old/$at")? } }
     if (try std.sys.Fs.remove_tree(old)) is .Err(_) {
         // An archive can have folders that nobody may write to.

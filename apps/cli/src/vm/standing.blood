@@ -10,8 +10,8 @@ pub struct Standing {
     pub keeper: i32
     /// The port of the proxy in the machine.
     pub proxy: u16
-    /// The rules as after `--allow`.
-    pub allow: Vec<str>
+    /// What its commands may reach.
+    pub allow: Vec<gateway.NetworkRule>
     pub listen: Vec<u16>
     pub keys: Vec<KeyWish>
     pub codex_login: bool
@@ -36,25 +36,21 @@ pub fn Sandbox.standing(box: Sandbox) -> Option<Standing> needs { std.sys.Fs } {
 
 /// Tells other commands of the machine, once everything outside of it is ready.
 priv fn note_standing(box: Sandbox, launch: Launch, folder: str, proxy: u16, lent: LentKeys) needs { SessionReading, std.sys.Fs } fails { std.sys.IoError } {
-    let variables: Map<str, str> = Map.new()
-    for (name, placeholder) in lent.variables { variables.insert(name.clone(), placeholder.clone()) }
     let standing = Standing {
         folder: folder.clone(), keeper: SessionReading.own_number(), proxy,
-        allow: [rule.text() for rule in launch.allow], listen: launch.listen.clone(), keys: launch.keys.clone(), codex_login: launch.codex_login,
-        variables, certificates: lent.certificates.clone(),
+        allow: launch.allow.clone(), listen: launch.listen.clone(), keys: launch.keys.clone(), codex_login: launch.codex_login,
+        variables: lent.variables.clone(), certificates: lent.certificates.clone(),
     }
     std.sys.write_text(box.refusals_file(), "")?
     std.sys.Fs.write_atomic(box.standing_file(), std.bytes.of_str(std.json.encode(standing)))?
 }
 
 priv fn forget_standing(box: Sandbox) needs { std.sys.Fs } {
-    for file in [box.standing_file(), box.refusals_file()] { if platform.is_there(file) { std.sys.Fs.remove(file) ?? () } }
+    for file in [box.standing_file(), box.refusals_file()] { std.sys.Fs.remove(file) ?? () }
 }
 
 /// The options of this command that the machine doesn't have.
 pub fn Standing.lacks(standing: Standing, launch: Launch) -> Vec<str> {
-    let allowed: Vec<gateway.NetworkRule> = []
-    for rule in standing.allow { allowed.append_move(gateway.parse_network_rules(rule) ?? []) }
     let codex_hosts = gateway.parse_network_rules("codex") ?? []
     let missing: Vec<str> = []
     if launch.codex_login && !standing.codex_login { missing.push("--auth codex") }
@@ -65,7 +61,7 @@ pub fn Standing.lacks(standing: Standing, launch: Launch) -> Vec<str> {
     for rule in launch.allow {
         // The hosts of a key and of a login come with their own option.
         let is_named = rule is .Host(name) && (launch.keys.any({ wish => wish.hosts.contains(name) }) || (launch.codex_login && codex_hosts.contains(rule)))
-        if !gateway.have_rule(allowed, rule) && !is_named { missing.push("--allow ${rule.text()}") }
+        if !gateway.have_rule(standing.allow, rule) && !is_named { missing.push("--allow ${rule.text()}") }
     }
     for port in launch.listen { if !standing.listen.contains(port) { missing.push("--listen $port") } }
     missing
@@ -81,7 +77,7 @@ pub fn Standing.options_with(standing: Standing, launch: Launch) -> Vec<str> {
         keys.push(KeyWish { hosts, ..wish.clone() })
     }
     let allow = standing.allow.clone()
-    for rule in launch.allow { if !allow.contains(rule.text()) { allow.push(rule.text()) } }
+    for rule in launch.allow { if !allow.contains(rule) { allow.push(rule.clone()) } }
     let listen = standing.listen.clone()
     for port in launch.listen { if !listen.contains(port) { listen.push(port) } }
     Standing { keys, allow, listen, codex_login: standing.codex_login || launch.codex_login, ..standing.clone() }.options()
@@ -92,7 +88,7 @@ pub fn Standing.options(standing: Standing) -> Vec<str> {
     let options: Vec<str> = if standing.codex_login { ["--auth codex"] } else { [] }
     for wish in standing.keys { options.push("--key ${wish.text()}") }
     let codex_hosts = [rule.text() for rule in gateway.parse_network_rules("codex") ?? [] if standing.codex_login]
-    for rule in standing.allow {
+    for rule in [rule.text() for rule in standing.allow] {
         if !codex_hosts.contains(rule) && !(standing.keys.any() { wish => wish.hosts.contains(rule) }) { options.push("--allow $rule") }
     }
     for port in standing.listen { options.push("--listen $port") }
@@ -113,10 +109,8 @@ priv fn run_in_standing(box: Sandbox, home: str, launch: Launch, standing: Stand
     announce(box, .Started)
     let run = recorder.run.clone()
     defer { begun = .Some(move recorder) }
-    let allow: Vec<gateway.NetworkRule> = []
-    for rule in standing.allow { allow.append_move(gateway.parse_network_rules(rule) ?? []) }
-    let lent = LentKeys { variables: [(name.clone(), standing.variables.get_cloned(name) ?? "") for name in standing.variables.keys_view()], certificates: standing.certificates.clone() }
-    let env = command_environment(box, launch.env, gateway.ProxyAddress { port: standing.proxy }, allow, .None, lent)
+    let lent = LentKeys { variables: standing.variables.clone(), certificates: standing.certificates.clone() }
+    let env = command_environment(box, launch.env, gateway.ProxyAddress { port: standing.proxy }, standing.allow, .None, lent)
     let job = microvm.Job { program: launch.command.clone(), env, cwd, user: MACHINE_USER }
     let status = run_sandboxed(joining_call(box, home, standing, job, run, launch.terminal.is_some())?, launch.terminal, held, mut recorder)?
     if status != 0 && !platform.is_there("${standing.folder}/$MACHINE_FILE") { fail .MachineGone(box.id.clone()) }
@@ -146,9 +140,7 @@ priv fn note_for_commands(box: Sandbox, attempt: gateway.Attempt, blocked: std.s
         .Refused(reason) => Seen { refused: .Some(reason.refused() ?? return) },
     }
     if (std.sys.Fs.lstat(box.refusals_file()) ?? return).len > LONGEST_REFUSALS { std.sys.write_text(box.refusals_file(), "") ?? () }
-    let .Ok(file) = try std.sys.Fs.open(box.refusals_file(), .Append) else { return }
-    defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, "${std.json.encode(seen)}\n") ?? ()
+    append_line(box.refusals_file(), std.json.encode(seen)) ?? ()
 }
 
 /// The machine takes its job within that time.

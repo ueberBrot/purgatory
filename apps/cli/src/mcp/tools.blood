@@ -29,9 +29,6 @@ priv struct Hints {
 priv struct Catalog {
     tools: Vec<KnownTool>
     inputs: Map<str, InputSchema>
-    /// Only the request id changes between listings.
-    tool_list: jsonrpc.Outcome
-    event_list: jsonrpc.Outcome
 }
 
 priv fn tools_for(server: ServerOptions) -> Catalog {
@@ -65,7 +62,7 @@ priv fn tools_for(server: ServerOptions) -> Catalog {
         KnownTool {
             name: "discard", title: "Discard the sandbox",
             description: "Deletes a sandbox with everything that changed in it. Only do that when nobody needs the changes any more.",
-            input_schema: arguments_schema<DiscardArguments>(), annotations: Hints { destructive_hint: .Some(true) },
+            input_schema: arguments_schema<SandboxArguments>(), annotations: Hints { destructive_hint: .Some(true) },
         },
     ] }
     if server.isolation is .Vm && !server.read_only {
@@ -77,12 +74,12 @@ priv fn tools_for(server: ServerOptions) -> Catalog {
         tools.push(KnownTool {
             name: "start_vm", title: "Keep the virtual machine on",
             description: "Lets the virtual machine of the sandbox stay on. Then several runs can go on in it at once, each starts faster, and servers go on in the background when you start them like `nohup npm run dev > dev.log 2>&1 &`. While it is on, you can't accept or discard. It goes off with stop_vm, or when this connection ends.",
-            input_schema: arguments_schema<StartArguments>(), annotations: Hints { open_world_hint: true, ..changing },
+            input_schema: arguments_schema<SandboxArguments>(), annotations: Hints { open_world_hint: true, ..changing },
         })
         tools.push(KnownTool {
             name: "stop_vm", title: "Turn off the virtual machine",
             description: "Turns off the virtual machine of the sandbox, and ends everything that runs in it. The files stay. Then call diff again before accept.",
-            input_schema: arguments_schema<StopArguments>(), annotations: changing,
+            input_schema: arguments_schema<SandboxArguments>(), annotations: changing,
         })
     }
     tools.append_move([
@@ -107,9 +104,7 @@ priv fn tools_for(server: ServerOptions) -> Catalog {
         let schema = std.json.decode<InputSchema>(std.json.encode(tool.input_schema)) ?? InputSchema {}
         inputs.insert(tool.name.clone(), schema)
     }
-    let tool_list = jsonrpc.Outcome.Result(std.json.encode(ToolList { tools: tools.clone() }))
-    let event_list = jsonrpc.Outcome.Result(std.json.encode(event_list()))
-    Catalog { tools, inputs, tool_list, event_list }
+    Catalog { tools, inputs }
 }
 
 priv fn tool_names(catalog: Catalog) -> Vec<str> { [tool.name.clone() for tool in catalog.tools] }
@@ -216,7 +211,7 @@ priv struct AcceptArguments {
 
 @derive(std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
-priv struct DiscardArguments {
+priv struct SandboxArguments {
     /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
     sandbox: Option<str>
 }
@@ -230,20 +225,6 @@ priv struct SetupArguments {
     without_homebrew: bool = false
     /// The coding agents that the user wants to run in the machines, too. Give them for the plan and for the setup.
     agents: Vec<vm_parts.Agent> = []
-}
-
-@derive(std.Json, std.JsonSchema)
-@std.Json(deny_unknown_fields)
-priv struct StartArguments {
-    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
-    sandbox: Option<str>
-}
-
-@derive(std.Json, std.JsonSchema)
-@std.Json(deny_unknown_fields)
-priv struct StopArguments {
-    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
-    sandbox: Option<str>
 }
 
 /// What the client's model wants.
@@ -301,14 +282,8 @@ priv fn wish_of(call: ToolCall, tools: Catalog) -> ToolWish fails { jsonrpc.RpcE
             let setup: SetupArguments = call.decoded(given)?
             ToolWish { tool: .SetUp { agreed: setup.agreed_digest, without_homebrew: setup.without_homebrew, agents: setup.agents.clone() }, sandbox: .None }
         }
-        "start_vm" => {
-            let start: StartArguments = call.decoded(given)?
-            ToolWish { tool: .Start, sandbox: start.sandbox }
-        }
-        "stop_vm" => {
-            let stop: StopArguments = call.decoded(given)?
-            ToolWish { tool: .Stop, sandbox: stop.sandbox }
-        }
+        "start_vm" => ToolWish { tool: .Start, sandbox: call.decoded<SandboxArguments>(given)?.sandbox }
+        "stop_vm" => ToolWish { tool: .Stop, sandbox: call.decoded<SandboxArguments>(given)?.sandbox }
         "run" => {
             let run: RunArguments = call.decoded(given)?
             ToolWish { tool: .Run { command: run.command, cwd: run.cwd, seconds: std.num.min(run.timeout_seconds, LONGEST_SECONDS) }, sandbox: run.sandbox }
@@ -337,10 +312,7 @@ priv fn wish_of(call: ToolCall, tools: Catalog) -> ToolWish fails { jsonrpc.RpcE
             let accept: AcceptArguments = call.decoded(given)?
             ToolWish { tool: .Accept { paths: accept.paths ?? [], merge: accept.merge, branch: accept.branch }, sandbox: accept.sandbox }
         }
-        _ => {
-            let discard: DiscardArguments = call.decoded(given)?
-            ToolWish { tool: .Discard, sandbox: discard.sandbox }
-        }
+        _ => ToolWish { tool: .Discard, sandbox: call.decoded<SandboxArguments>(given)?.sandbox }
     }
 }
 
@@ -447,11 +419,10 @@ priv fn create_call(options: ServerOptions) -> PurgatoryCall {
 }
 
 /// How Purgatory's command line does this in the sandbox `id`, with the options that the user gave the server. `digest` stands
-/// for the changes this client saw. File and diff work happens inside the server. An accept always needs a digest.
+/// for the changes this client saw. File and diff work happens inside the server, and a create call goes through `create_call`. An accept always needs a digest.
 pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str> = .None) -> Option<PurgatoryCall> {
     let call = match tool {
-        .File | .Diff => return .None,
-        .Create => create_call(options),
+        .File | .Diff | .Create => return .None,
         .Run { command, cwd, seconds } => {
             let args: Vec<str> = ["exec", id.clone()]
             args.append_cloned(options.launch)

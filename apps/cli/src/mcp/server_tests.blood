@@ -30,7 +30,6 @@ test "a message that asks for nothing known gets an error, and a notification ge
     // The model has to read what is wrong with its arguments.
     for (arguments, reason) in [
         ("{}", "It needs command."),
-        ("[]", "Its arguments have to be an object."),
         ("{\"command\":\"ls\",\"sandbox\":1}", "sandbox has to be a string."),
         ("{\"command\":\"ls\",\"timeout_seconds\":\"5\"}", "timeout_seconds has to be a whole number."),
         ("{\"command\":\"ls\",\"timeout_seconds\":0}", "timeout_seconds has to be at least 1."),
@@ -42,7 +41,6 @@ test "a message that asks for nothing known gets an error, and a notification ge
     for (paths, reason) in [("\"a\"", "paths has to be a list of strings."), ("[\"a\",1]", "paths has to be a list of strings."), ("[]", "Leave it out for everything.")] {
         assert answer_to(request_text("tools/call", "{\"name\":\"accept\",\"arguments\":{\"paths\":$paths}}")).contains(reason)
     }
-    assert answer_to(request_text("tools/call", "{\"name\":\"create\",\"arguments\":{\"project\":\"x\"}}")).contains("It takes none.")
     assert answer_to("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == ""
 }
 
@@ -98,8 +96,7 @@ test "a client that only reads gets no other tool" {
     assert tool_names(tools_for(ServerOptions {})) == all && tool_names(tools_for(reading)) == few
     assert !answer_to(request_text("tools/list", "{}"), reading).contains("\"run\"")
     for name in ["run", "write", "edit", "accept", "create", "discard"] {
-        let arguments = if name == "run" { "{\"command\":\"ls\"}" } else { "{}" }
-        let answer = answer_to(request_text("tools/call", "{\"name\":\"$name\",\"arguments\":$arguments}"), reading)
+        let answer = answer_to(request_text("tools/call", "{\"name\":\"$name\",\"arguments\":{}}"), reading)
         assert answer.contains("There is no tool $name. There are read, diff, logs.")
     }
 }

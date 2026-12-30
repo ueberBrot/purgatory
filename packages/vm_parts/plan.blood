@@ -6,8 +6,8 @@ pub const HOMEBREW: str = "/opt/homebrew"
 /// How the library gets here. The others only have one way.
 @derive(Eq)
 pub enum LibraryWay {
-    /// It is there, in this folder.
-    There { folder: str }
+    /// It is there.
+    There
     /// Homebrew installs it, and keeps it up to date with everything else of the user. This is the preferred way.
     Homebrew { command: Vec<str> }
     /// Purgatory downloads the same file itself.
@@ -34,8 +34,7 @@ pub const DISK_BYTES: u64 = 1_100_000_000
 /// are those that the user wants in there.
 pub fn plan_of(parts: Vec<Part>, folder: str, homebrew: str, alone: bool, disk: str, agents: Vec<Part> = []) -> Plan needs { std.sys.Fs } {
     let has_disk = platform.is_there(disk)
-    let library: LibraryWay = if homebrew_library(homebrew) is .Some(found) { .There { folder: found } }
-        else if parts.find({ part => part.kind == .Library && part.is_there(folder) }) is .Some(own) { .There { folder: own.place(folder) } }
+    let library: LibraryWay = if homebrew_library(homebrew).is_some() || (parts.any() { part => part.kind == .Library && part.is_there(folder) }) { .There }
         else if !alone && platform.is_there("$homebrew/bin/brew") && !platform.is_there("$homebrew/opt/libkrun") { .Homebrew { command: ["$homebrew/bin/brew", "install", "libkrun"] } }
         else { .Download }
     let downloads = [part.clone() for part in parts if if part.kind == .Library { library is .Download } else { !part.is_there(folder) && !(has_disk && part.is_for_disk()) }]
@@ -49,7 +48,7 @@ priv fn homebrew_library(homebrew: str) -> Option<str> needs { std.sys.Fs } {
     if platform.is_there("$folder/libkrun.2.dylib") && platform.is_there("$folder/libkrun_init.0.dylib") { .Some(folder) } else { .None }
 }
 
-pub fn homebrew_has_library(homebrew: str = HOMEBREW) -> bool needs { std.sys.Fs } { homebrew_library(homebrew).is_some() }
+pub fn homebrew_has_library() -> bool needs { std.sys.Fs } { homebrew_library(HOMEBREW).is_some() }
 
 /// What a machine starts from, besides its disk.
 @derive(Eq)
@@ -60,11 +59,11 @@ pub struct MachineFiles {
 }
 
 /// The files that are there, from Homebrew or in `folder`. None when one of them is missing.
-pub fn machine_files(folder: str, homebrew: str = HOMEBREW) -> Option<MachineFiles> needs { std.sys.Fs } {
+pub fn machine_files(folder: str) -> Option<MachineFiles> needs { std.sys.Fs } {
     let parts = all_parts()
     let kernel = parts.find({ part => part.kind == .Kernel && part.is_there(folder) })?
     let kernel = "${kernel.place(folder)}/$KERNEL_FILE"
-    if homebrew_library(homebrew) is .Some(found) { return .Some(MachineFiles { library: "$found/libkrun.2.dylib", starter: "$found/libkrun_init.0.dylib", kernel }) }
+    if homebrew_library(HOMEBREW) is .Some(found) { return .Some(MachineFiles { library: "$found/libkrun.2.dylib", starter: "$found/libkrun_init.0.dylib", kernel }) }
     let own = parts.find({ part => part.kind == .Library && part.is_there(folder) })?.place(folder)
     .Some(MachineFiles { library: "$own/$LIBRARY_FILE", starter: "$own/$STARTER_FILE", kernel })
 }
@@ -77,7 +76,7 @@ pub fn Plan.is_done(plan: Plan) -> bool { plan.is_ready() && plan.downloads.is_e
 
 /// Whether it does nothing that isn't in the other plan.
 pub fn Plan.is_within(plan: Plan, other: Plan) -> bool {
-    (plan.library is .There(_) || plan.library == other.library) && (other.makes_disk || !plan.makes_disk) && (plan.downloads.all() { part => other.downloads.contains(part) })
+    (plan.library is .There || plan.library == other.library) && (other.makes_disk || !plan.makes_disk) && (plan.downloads.all() { part => other.downloads.contains(part) })
 }
 
 /// About how much Purgatory downloads. What Homebrew does is up to Homebrew.
@@ -101,9 +100,8 @@ pub fn Plan.room(plan: Plan) -> u64 {
 pub fn Plan.digest(plan: Plan) -> str {
     let hash = std.crypto.Sha256.new()
     match plan.library {
-        .There(_) => {},
+        .There | .Download => {},
         .Homebrew(command) => hash.update(std.bytes.of_str("${std.text.join(command, " ")}\n")),
-        .Download => {},
     }
     for part in plan.downloads { hash.update(std.bytes.of_str("${part.url} ${part.sum}\n")) }
     if plan.makes_disk { hash.update(std.bytes.of_str("disk\n")) }

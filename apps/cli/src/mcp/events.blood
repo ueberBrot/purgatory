@@ -16,7 +16,6 @@ const EVENT_TYPES: [(str, str); 6] = [
 @std.Json(deny_unknown_fields)
 priv struct EventFilter {
     /// Only this sandbox. Leave it out to follow every visible sandbox in this project.
-    @std.Json(omit_empty)
     sandbox: Option<str> = .None
 }
 

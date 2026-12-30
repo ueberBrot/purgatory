@@ -187,7 +187,7 @@ priv fn draw_pane(
     }
 }
 
-/// "3 of 12", or nothing when all of it is on the screen.
+/// "3–14 of 40", or nothing when all of it is on the screen.
 priv fn position(first: u64, page: u64, count: u64) -> str {
     if count <= page { "" } else { "${first + 1}–${std.num.min(first + page, count)} of $count" }
 }

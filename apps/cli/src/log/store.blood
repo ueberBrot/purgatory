@@ -16,7 +16,7 @@ pub struct OpenLog {
 /// Adds the entry. Several commands can do so at once.
 pub fn OpenLog.append(mut log: OpenLog, box: Sandbox, entry: LogEntry) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !box.log.is_on { return }
-    let purgatory = std.path.parent(box.root) ?? box.root
+    let purgatory = platform.folder_of(box.root)
     let path = log_file(purgatory, box.id)
     let found = (try std.sys.Fs.lstat(path)).ok()
     // Another Purgatory can have deleted it, see `delete_old_logs`.

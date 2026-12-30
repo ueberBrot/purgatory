@@ -31,8 +31,8 @@ const MAKE_DISK: str = """
     tools mke2fs -q -t ext4 -m 0 -F /dev/vda
     mkdir -p $$new
     mount -o noatime /dev/vda $$new
-    tar -xpf /setup/$ROOT_FILE -C $$new
-    tools tar -xJf /setup/$NODE_FILE -C $$new/usr/local --strip-components=1 --no-same-owner --exclude='*.md' &
+    tar -xpf /setup/${vm_parts.ROOT_ARCHIVE} -C $$new
+    tools tar -xJf /setup/${vm_parts.NODE_ARCHIVE} -C $$new/usr/local --strip-components=1 --no-same-owner --exclude='*.md' &
     node=$$!
     mkdir $$new/setup
     mount --bind /setup $$new/setup
@@ -64,8 +64,6 @@ const MAKE_DISK: str = """
     umount $$new
     """
 const PACKAGES: str = "build-essential ca-certificates curl file git jq less openssh-client procps python3 python3-venv ripgrep sudo unzip xz-utils"
-const ROOT_FILE: str = "system.tar.gz"
-const NODE_FILE: str = "node.tar.xz"
 
 /// The part of the way that the downloads of the packages take, in percent.
 const DOWNLOAD_SHARE: u64 = 40
@@ -76,7 +74,7 @@ priv fn make_first_disk(home: str, signals: std.sys.SignalWatcher, mut shown: Sh
     let parts = disk_parts()
     // One that was killed leaves it behind.
     let making = "$folder/making"
-    if platform.is_there(making) { std.sys.Fs.remove_tree(making)? }
+    std.sys.Fs.remove_tree(making)?
     std.sys.Fs.create_dir_mode(making, PRIVATE)?
     defer { let _ = try std.sys.Fs.remove_tree(making) }
     vm_parts.check_room(folder, vm_parts.DISK_BYTES)?
@@ -85,8 +83,8 @@ priv fn make_first_disk(home: str, signals: std.sys.SignalWatcher, mut shown: Sh
     }
     std.sys.Fs.create_dir_mode("$making/setup", PRIVATE)?
     for part in parts {
-        let (from, to) = if part.kind is .System { (vm_parts.ROOT_ARCHIVE, ROOT_FILE) } else { (vm_parts.NODE_ARCHIVE, NODE_FILE) }
-        clone_entry("${part.place(folder)}/$from", "$making/setup/$to")?
+        let name = if part.kind is .System { vm_parts.ROOT_ARCHIVE } else { vm_parts.NODE_ARCHIVE }
+        clone_entry("${part.place(folder)}/$name", "$making/setup/$name")?
     }
     std.sys.write_text("$making/setup/certificates.pem", system_certificates())?
     let disk = std.sys.Fs.open("$making/disk.raw", .CreateNew)?

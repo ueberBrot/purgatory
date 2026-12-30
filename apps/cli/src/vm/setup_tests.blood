@@ -12,7 +12,7 @@ test "the plan names every part, its source, and the sum" {
     // Homebrew says itself how much it downloads.
     let alone = vm_parts.Plan { library: .Homebrew { command: ["/opt/homebrew/bin/brew", "install", "libkrun"] }, downloads: [], makes_disk: false }
     assert text.contains("besides what Homebrew downloads") && !plan_text(alone).contains(" to download")
-    let ready = vm_parts.Plan { library: .There { folder: "/x" }, downloads: [], makes_disk: false }
+    let ready = vm_parts.Plan { library: .There, downloads: [], makes_disk: false }
     assert plan_text(ready).contains("are ready") && described_plan(ready).downloads.is_empty()
 }
 

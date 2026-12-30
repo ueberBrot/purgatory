@@ -40,7 +40,6 @@ pub shareable extern service Krun {
 }
 
 /// What doesn't work, for somebody who looks for the reason.
-@derive(Eq)
 pub struct Broken { pub what: str }
 
 /// `RTLD_NOW`

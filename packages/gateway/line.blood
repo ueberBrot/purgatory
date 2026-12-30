@@ -41,12 +41,9 @@ pub fn answer_of_helper(socket: std.os.Fd, seconds: u64) -> Option<Unreached> ne
     waiter.watch(socket, .Server)?
     let said = std.bytes.Bytes.new()
     loop {
-        let read = std.sys.Net.recv_upto(socket, mut said, 1) catch {
-            std.sys.IoError { kind, .. } if kind is .WouldBlock => {
-                if !waiter.wait(.Some(seconds)) { return .Some(.NoAnswer) }
-                continue
-            }
-            _ => ?,
+        let .Some(read) = when_ready(try std.sys.Net.recv_upto(socket, mut said, 1))? else {
+            if !waiter.wait(.Some(seconds)) { return .Some(.NoAnswer) }
+            continue
         }
         if read == 0 { return .Some(.NoAnswer) }
         return match std.text.from_utf8_lossy(said) { word if word == CONNECTED => .None, word if word == UNPROVEN => .Some(.NotVerified), _ => .Some(.NoAnswer) }

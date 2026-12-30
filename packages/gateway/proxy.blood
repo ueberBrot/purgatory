@@ -17,7 +17,7 @@ pub fn ProxyAddress.url(proxy: ProxyAddress) -> str {
 }
 
 pub fn new_proxy_key() -> str needs { std.sys.Random } fails { std.sys.IoError } {
-    try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { std.os.Errno { code } => fail std.sys.io_of(code, "getentropy") }
+    std.enc.hex_str(random_16()?)
 }
 
 /// Where connections come from: the clients of a listener, those that a server in the sandbox gets from outside, or the
@@ -82,8 +82,7 @@ pub fn serve_each(source: Source, serve: std.os.Fd -> ()) needs { std.os.Libc, s
             }
             match move clients.send(move client) {
                 .Ok(_) => {},
-                .Err(.Full { item: refused }) => std.sys.Net.close_quiet(move refused),
-                .Err(.Closed { item: refused }) => std.sys.Net.close_quiet(move refused),
+                .Err(.Full { item: refused } | .Closed { item: refused }) => std.sys.Net.close_quiet(move refused),
             }
         }
         std.sync.Channel.close(clients)
@@ -131,8 +130,8 @@ pub fn note_blocked(blocked: std.sync.Mutex<Vec<Refusal>>, refusal: Refusal) -> 
         if refusal.is_block() { refusals.retain() { known => !(known is .Unreachable && known.host() == host) } }
         if (refusals.any() { known => known == refusal || (host.is_some() && known.host() == host) }) { return false }
         let has_more = refusals.contains(.More)
-        let alike = [known.host() for known in refusals if known != Refusal.More && known.host().is_some() == host.is_some() && known.is_block() == refusal.is_block()]
-        if alike.len() >= MOST_REPORTED {
+        let alike = refusals.count() { known => known != Refusal.More && known.host().is_some() == host.is_some() && known.is_block() == refusal.is_block() }
+        if alike >= MOST_REPORTED {
             // Many hosts that don't answer have one cause, so nobody needs them all.
             if !has_more && refusal.is_block() { refusals.push(Refusal.More) }
             return false

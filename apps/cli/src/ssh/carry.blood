@@ -42,11 +42,9 @@ priv fn answer_git(client: std.os.Fd, box: Sandbox, access: SshAccess, refused: 
 /// How much of a call the log gets.
 const LONGEST_LOGGED_CALL: u64 = 1_000
 
-priv fn beginning_of(call: str) -> str {
-    if call.len() <= LONGEST_LOGGED_CALL { return call.clone() }
-    let end = LONGEST_LOGGED_CALL
-    while !call.is_char_boundary(end) { end -= 1 }
-    "${call[0..end]} …"
+priv fn beginning_of(call: str, most: u64 = LONGEST_LOGGED_CALL) -> str {
+    if call.len() <= most { return call.clone() }
+    "${call[0..call.floor_char_boundary(most)]} …"
 }
 
 /// The words of a call. What came behind them goes into `rest`.
@@ -62,7 +60,7 @@ priv fn read_ssh_words(client: std.os.Fd, mut rest: std.bytes.Bytes) -> Vec<str>
             return words
         }
         if rest.len() > LONGEST_SSH_CALL { fail refuse_ssh("This call of ssh is too long.", "Use git as usual.") }
-        if when_ready(try std.sys.Net.recv_upto(client, mut rest, gateway.MOVED_AT_ONCE))? is .Some(read) {
+        if gateway.when_ready(try std.sys.Net.recv_upto(client, mut rest, gateway.MOVED_AT_ONCE))? is .Some(read) {
             if read == 0 { fail std.sys.IoError { kind: .BrokenPipe, path: "ssh" } }
         } else if !waiter.wait(.None) { fail std.sys.IoError { kind: .BrokenPipe, path: "ssh" } }
     }
@@ -125,13 +123,13 @@ pub fn SshLine.send_up(mut line: SshLine, client: std.os.Fd, mut child: std.sys.
     let has_moved = false
     // What waits for the guard can be longer.
     if (line.up.len() < gateway.MOVED_AT_ONCE || !line.guard.lets_out(line.up)?) && !line.up_ended {
-        if when_ready(try std.sys.Net.recv_upto(client, mut line.up, gateway.MOVED_AT_ONCE))? is .Some(read) {
+        if gateway.when_ready(try std.sys.Net.recv_upto(client, mut line.up, gateway.MOVED_AT_ONCE))? is .Some(read) {
             line.up_ended = read == 0
             has_moved = true
         }
     }
     if !line.up.is_empty() && line.guard.lets_out(line.up)? {
-        let written = when_ready(try child.write_some(line.up)) catch {
+        let written = gateway.when_ready(try child.write_some(line.up)) catch {
             // It tells by itself why it ended.
             std.sys.IoError { kind, .. } if kind is .BrokenPipe => .Some(line.up.len()),
             _ => ?,
@@ -168,7 +166,7 @@ pub fn SshLine.send_down(mut line: SshLine, client: std.os.Fd, mut child: std.sy
         }
     }
     if line.down.is_empty() { return false }
-    let sent = when_ready(try std.sys.Net.send_from(client, line.down, line.down_sent))? ?? return false
+    let sent = gateway.when_ready(try std.sys.Net.send_from(client, line.down, line.down_sent))? ?? return false
     line.down_sent += sent
     if line.down_sent == line.down.len() { line.down.clear() }
     true

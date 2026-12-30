@@ -159,6 +159,7 @@ test "only a new sandbox can have a machine" {
     assert parse_request(["run", "--vm", "ls", "--vm"])? == .Run { launch: Launch { command: ["ls", "--vm"] }, accept: false, log: LogWish {}, isolation: .Vm }
     assert parse_request(["create", "--vm", "--json"])? == .Create { json: true, log: LogWish {}, isolation: .Vm }
     assert complaint(["exec", "ab12", "--vm", "ls"]).contains("only for a new sandbox")
+    assert complaint(["create", "--vmm"]).contains("Did you mean '--vm'?")
     assert parse_request(["mcp", "--vm"])? == .Mcp(ServerOptions { isolation: .Vm })
     assert complaint(["mcp", "--vm", "--read-only"]) != ""
 }

@@ -2,11 +2,9 @@ namespace purgatory
 
 test "a branch gets nothing else than what the folder of the sandbox holds" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home", "work"])?
         defer temp.close_quiet()
         let home = "$at/home"
-        std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.make_dir_all("$at/work")?
         shell_in("$at/work", "git init -q -b main; echo hole > a; echo same > keep; git add .; git commit -qm one; echo mended > a; git commit -qam two")?
         // Git gets what it has already for every file, so nothing seems to be left to commit.
         let hide = "echo '* filter=x' > .git/info/attributes; git config filter.x.clean 'cat > /dev/null; git show HEAD:%f'"
@@ -35,10 +33,9 @@ test "a branch gets nothing else than what the folder of the sandbox holds" {
 
 test "a branch takes what git keeps in another form than the folder" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home"])?
         defer temp.close_quiet()
         let home = "$at/home"
-        std.sys.Fs.make_dir_all(home)?
         for format in ["sha1", "sha256"] {
             let work = "$at/$format"
             std.sys.Fs.make_dir_all(work)?
@@ -59,11 +56,9 @@ test "a branch takes what git keeps in another form than the folder" {
 
 test "a branch takes a name with an accent of its own, and a program that git doesn't know as one" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home", "work"])?
         defer temp.close_quiet()
         let (work, home) = ("$at/work", "$at/home")
-        std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.make_dir_all(work)?
         shell_in(work, "git init -q -b main; git config core.fileMode false; echo 1 > a; git add .; git commit -qm one")?
         let box = create_sandbox(work, home)?
         shell_in(box.project(), "mkdir \"$$(printf 'o\\314\\210')\"; for name in \"$$(printf 'u\\314\\210')\" \"$$(printf 'o\\314\\210/a')\"; do echo x > \"$$name\"; done; echo run > run; chmod +x run; git add .; git commit -qm two; echo y > \"$$(printf 'a\\314\\210')\"")?
@@ -74,10 +69,9 @@ test "a branch takes a name with an accent of its own, and a program that git do
 
 test "a branch deletes nothing that the review shows as there, or doesn't name" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home"])?
         defer temp.close_quiet()
         let (work, home) = ("$at/work", "$at/home")
-        std.sys.Fs.make_dir_all(home)?
         std.sys.Fs.make_dir_all("$work/d")?
         shell_in(work, "git init -q -b main; echo 1 > a; echo 1 > keep; echo 1 > d/check; git add .; git commit -qm one")?
         for (line, reason) in [

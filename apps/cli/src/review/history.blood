@@ -23,13 +23,6 @@ pub struct Commit {
 
 pub fn History.is_empty(history: History) -> bool { history.commits.is_empty() && !history.is_unknown }
 
-/// How many commits have changes that an accept brings.
-pub fn History.count_taken(history: History) -> u64 {
-    let count: u64 = 0
-    for commit in history.commits { if commit.place.is_empty() { count += 1 } }
-    count
-}
-
 /// The commits whose changes an accept brings.
 pub fn History.taken(history: History) -> Vec<Commit> { [commit.clone() for commit in history.commits if commit.place.is_empty()] }
 
@@ -53,13 +46,13 @@ pub fn Review.shown_paths(review: Review) -> Set<str> {
 priv fn Review.names_respelled(review: Review, box: Sandbox) -> Vec<str> needs { std.sys.Fs } {
     if platform.is_linux() { return [] }
     let known: Set<u64> = Set.new()
-    for change in review.changes { if !std.bytes.is_ascii(std.bytes.of_str(change.path)) && change.after is .Some(after) { known.insert(after.inode) } }
+    for change in review.changes { if !change.path.is_ascii() && change.after is .Some(after) { known.insert(after.inode) } }
     if known.is_empty() { return [] }
     let shown = set_of([change.path.clone() for change in review.changes])
     let found: Set<str> = Set.new()
     for commit in review.history.commits {
         for path in commit.files {
-            if std.bytes.is_ascii(std.bytes.of_str(path)) || shown.contains(path) || found.contains(path) { continue }
+            if path.is_ascii() || shown.contains(path) || found.contains(path) { continue }
             if (try std.sys.Fs.lstat(box.in_copy(path))).ok() is .Some(there) && known.contains(there.inode) { found.insert(path.clone()) }
         }
     }
@@ -207,7 +200,7 @@ const NEW_COMMITS: str = """
     known=$$(cat)
     list() {
       place=$$1; shift
-      printf '%s\\n' "$$known" | git --no-pager -c log.showSignature=false -c log.showRoot=true log --no-color --max-count=20001 --ignore-missing -c --no-renames \\
+      printf '%s\\n' "$$known" | git --no-pager -c log.showRoot=true log --no-color --max-count=20001 --ignore-missing -c --no-renames \\
         --name-only -z --format="%x00/%H%x09$$place%x09%s" --stdin "$$@"
     }
     list '' HEAD || exit

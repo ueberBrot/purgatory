@@ -29,7 +29,7 @@ pub struct PushGuard {
 pub fn PushGuard.new(box: Sandbox, call: SshCall) -> PushGuard { PushGuard { box: box.clone(), call: call.clone(), said: std.bytes.Bytes.new(), has: Set.new(), report: std.bytes.Bytes.new() } }
 
 /// What this sandbox made of a branch. `Sandbox.pushed` holds one per line, and the last one about a branch counts.
-@derive(std.Json, Eq)
+@derive(std.Json)
 pub struct PushedBranch {
     /// Another remote can have a branch with the same name, which belongs to others.
     remote: SshRemote

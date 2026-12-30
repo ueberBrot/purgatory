@@ -2,11 +2,10 @@ namespace purgatory
 
 test "a sandbox holds a private copy of the project, and a home with nothing but Claude's settings" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home"])?
         defer temp.close_quiet()
         let project = "$at/project"
         put_file("$project/src/main.txt", "main")?
-        std.sys.Fs.make_dir_all("$at/home")?
 
         let box = create_sandbox(project, "$at/home")?
 
@@ -26,10 +25,9 @@ test "a sandbox holds a private copy of the project, and a home with nothing but
 
 test "only env files that git tracks stay in the copy" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home"])?
         defer temp.close_quiet()
         let project = "$at/project"
-        std.sys.Fs.make_dir_all("$at/home")?
         for path in [
             ".env", ".env.example", ".envrc", ".environment", "app/.ENV.Local", "app/.env", "app/.env.test",
             ".env.d/token", "node_modules/pkg/.env", ".git/.env",
@@ -39,7 +37,7 @@ test "only env files that git tracks stay in the copy" {
         put_file("$at/elsewhere/.env", "x")?
         std.sys.Fs.symlink("$at/elsewhere", "$project/linked")?
         std.sys.Fs.symlink("$at/elsewhere/.env", "$project/app/.env.link")?
-        track_files(project, [".env.example", "app/.env.test"])?
+        shell_in(project, "git init -q; git add -f .env.example app/.env.test")?
 
         let box = create_sandbox(project, "$at/home")?
 
@@ -145,13 +143,12 @@ test "the original is recorded under the path that Seatbelt sees" {
 test "a secret is hidden under every spelling of its path" {
     if platform.is_linux() { return }
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["Real/settings"])?
         defer temp.close_quiet()
         put_file("$at/work/file", "x")?
         put_file("$at/Real/Cloud/credentials", "secret\n")?
         put_file("$at/Real/key", "secret\n")?
         put_file("$at/home/.SSH/id", "secret\n")?
-        std.sys.Fs.make_dir_all("$at/Real/settings")?
         // macOS takes both of these for what the folder is called.
         std.sys.Fs.symlink("/System/Volumes/Data$at/real/cloud", "$at/home/.aws")?
         std.sys.Fs.symlink("/System/Volumes/Data$at/real/key", "$at/home/.SSH/key")?
@@ -179,11 +176,6 @@ priv fn refusal(project: str, home: str) -> Option<Error>
     }
 }
 
-/// The sandboxes under `home`, without those that are being deleted.
-priv fn sandboxes_left(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    [entry.name.clone() for entry in std.sys.Fs.list("$home/.purgatory")? if is_id(entry.name)]
-}
-
 test "projects that Purgatory can't copy safely are refused" {
     provide { Machine } {
         let (temp, at) = temp_folder()?
@@ -201,26 +193,20 @@ test "projects that Purgatory can't copy safely are refused" {
         put_file("$at/lost/.git", "gitdir: $at/repository/.git/worktrees/one")?
         assert refusal("$at/lost", home)? is .Some(.HistoryElsewhere(_))
 
-        put_file("$at/broken/.env", "x")?
-        put_file("$at/broken/.git/index", "not an index")?
-        assert refusal("$at/broken", home)? is .Some(.UnreadableIndex(_))
-        assert std.sys.Fs.exists("$at/broken/.env")?
-
-        assert sandboxes_left(home)? == [box.id]
+        assert sandbox_folders("$home/.purgatory")? == [box.id]
     }
 }
 
 test "a project on another volume is refused" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home"])?
         defer temp.close_quiet()
-        std.sys.Fs.make_dir_all("$at/home")?
         if platform.is_linux() {
             // This one is in memory.
             let elsewhere = std.r#test.TempDir.new_in("/dev/shm", "purgatory")?
             defer elsewhere.close_quiet()
             assert refusal(elsewhere.path(), "$at/home")? is .Some(.OtherVolume(_))
-            assert sandboxes_left("$at/home")?.is_empty()
+            assert sandbox_folders("$at/home/.purgatory")?.is_empty()
             return
         }
         std.sys.Fs.make_dir_all("$at/volume")?
@@ -232,7 +218,7 @@ test "a project on another volume is refused" {
         run_program(["/usr/bin/hdiutil", "detach", "-quiet", "-force", "$at/volume"])?
         assert mounted
         assert refused? is .Some(.OtherVolume(_))
-        assert sandboxes_left("$at/home")?.is_empty()
+        assert sandbox_folders("$at/home/.purgatory")?.is_empty()
     }
 }
 

@@ -58,8 +58,7 @@ priv fn patch_of(box: Sandbox, seen: Change) -> std.bytes.Bytes needs { std.sys.
 
 /// Where an entry leads that only now is a link. Empty for all others.
 pub fn Sandbox.new_target(box: Sandbox, change: Change) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let is_new = change.after is .Some(after) && after.kind is .Symlink && !(change.before is .Some(before) && before.kind is .Symlink)
-    if !is_new { return "" }
+    if !is_link(change.after) || is_link(change.before) { return "" }
     std.text.from_utf8_lossy(bytes_of(content_of(box.project(), change.path, change.after)?))
 }
 
@@ -133,8 +132,6 @@ const SEARCHED_FOR_ZERO: u64 = 8000
 
 /// Git's own test: a zero byte near the start.
 priv fn is_binary(bytes: [u8]) -> bool {
-    for i in 0..std.num.min(bytes.len(), SEARCHED_FOR_ZERO) {
-        if bytes[i] == 0 { return true }
-    }
-    false
+    let end = std.num.min(bytes.len(), SEARCHED_FOR_ZERO)
+    std.bytes.find_byte(bytes, 0, end, 0) < end
 }

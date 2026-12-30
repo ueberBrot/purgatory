@@ -14,7 +14,6 @@ pub struct LogLine {
 pub enum LogLineKind { Blank, Sandbox, Day, Command, Detail, Output, Good, Bad, Warning, Note }
 
 /// A time as the user's clock and calendar show it.
-@derive(Eq)
 pub struct LocalTime { day: str, clock: str }
 
 /// A log as people read it. It grows with every entry, so it also fits a log that is still being written.
@@ -66,7 +65,7 @@ pub fn Story.tell(mut story: Story, entry: LogEntry, at: LocalTime) {
         .FileChanged { path, edited } => story.note(.Note, at, "MCP ${if edited { "edited" } else { "wrote" }} ${plain_text.named(path)}"),
         .Started { command, cwd, allow, listen, env } => {
             let lines = plain_text.shell_line(command).split("\n")
-            story.commands.insert(of.run.clone(), shortened(lines[0]))
+            story.commands.insert(of.run.clone(), beginning_of(lines[0], 60))
             story.note(.Command, at, "$$ ${lines[0]}")
             for line in lines.slice(1, lines.len()) { story.add(.Command, "  $line") }
             if cwd != "." { story.add(.Detail, "In the folder ${plain_text.named(cwd)}") }
@@ -224,13 +223,6 @@ priv fn duration(ms: u64) -> str {
     if ms < 60_000 { return "${ms / 1000}.${ms / 100 % 10} s" }
     if ms < 3_600_000 { return "${ms / 60_000} min ${ms / 1000 % 60} s" }
     "${ms / 3_600_000} h ${ms / 60_000 % 60} min"
-}
-
-/// A command as one line of at most 60 bytes.
-priv fn shortened(line: str) -> str {
-    if line.len() <= 60 { return line.clone() }
-    let start = std.bytes.Bytes.from_vec(std.bytes.of_str(line)[0..57].to_vec())
-    "${std.text.from_utf8_lossy(start.view_of()[0..57 - cut_letter(start)])}..."
 }
 
 /// The time of an entry on the user's own clock.

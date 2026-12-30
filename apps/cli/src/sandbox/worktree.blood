@@ -75,7 +75,7 @@ priv fn copy_repository(repository: git.Repo, to: str) needs { std.sys.Fs, std.o
     for name in OWN_IN_SHARED {
         // Through a link, this would lead out of the copy.
         let is_safe = platform.folders_down_to(platform.folder_of(name)).all() { above => is_real_folder("$to/$above") }
-        if is_safe && std.sys.Fs.exists("$to/$name")? { std.sys.Fs.remove_tree("$to/$name")? }
+        if is_safe { std.sys.Fs.remove_tree("$to/$name")? }
     }
     clone_over(repository.git_dir, to)?
     // A worktree can have settings of its own, which count more than the shared ones.

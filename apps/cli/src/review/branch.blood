@@ -33,7 +33,7 @@ priv fn accept_into_branch(known: Sandbox, home: str, branch: str, read: Reading
     }
     if review.history.is_unknown { fail .GitFailed("The git history of the sandbox can't be read.") }
     let rest = box.uncommitted(home, review)?
-    if rest.gone.is_empty() && rest.there.is_empty() && review.history.taken().is_empty() { fail nothing_for_branch(box, rest) }
+    if rest.gone.is_empty() && rest.there.is_empty() && !review.history.brings_commits() { fail nothing_for_branch(box, rest) }
 
     let tips = box.tips_beside(branch)?
     let place = "${box.root}/branch"
@@ -169,8 +169,7 @@ pub fn Sandbox.ask_outside(box: Sandbox, script: str, args: Vec<str>, input: str
     // Purgatory may run in a hook, where git names the repository in its environment.
     let call: Vec<str> = ["-c", with_verdict("$WITH_USERS_RIGHTS\n$script"), "sh"]
     call.append_cloned(args)
-    let printed = printed_within(std.sys.Command { args: call, cwd: box.original.clone(), ..std.sys.command("/bin/sh") }, input, LONGEST_TRANSFER_NS, LONGEST_GIT_ANSWER)?
-    printed_with_verdict(if printed.is_whole { .Some(printed.text) } else { .None })?
+    printed_with_verdict(output_of(std.sys.Command { args: call, cwd: box.original.clone(), ..std.sys.command("/bin/sh") }, input, LONGEST_TRANSFER_NS, LONGEST_GIT_ANSWER)?)?
 }
 
 /// $1 is the branch. Prints whether it can take commits, and then what the project has, one name per line. Where the volume
@@ -255,7 +254,7 @@ priv fn Sandbox.uncommitted(box: Sandbox, home: str, review: Review) -> Uncommit
 
     // Git doesn't answer about a path that something else than a folder leads to.
     let others = set_of([change.path.clone() for change in review.changes if change.after is .Some(after) && !(after.kind is .Dir)])
-    let paths = [path.clone() for path in reviewed.items() if !(platform.folders_down_to(platform.folder_of(path)).any() { folder => others.contains(folder) })]
+    let paths = [path.clone() for path in reviewed.items() if !is_below_any(path, others)]
     let ignored = set_of(box.ask_inside(home, "git check-ignore -z --stdin || [ $$? = 1 ]", [], std.text.join(["$path\0" for path in paths], ""))?.split("\0"))
 
     let rest = Uncommitted {}
@@ -274,7 +273,7 @@ priv fn Sandbox.uncommitted(box: Sandbox, home: str, review: Review) -> Uncommit
     for record in lists[1] {
         let path = record[2..record.len()].clone()
         if box.never_takes(path) || is_finder_name(path) { continue }
-        if (platform.folders_down_to(platform.folder_of(path)).any() { folder => others.contains(folder) }) {
+        if is_below_any(path, others) {
             rest.gone.push(path)
             continue
         }
@@ -289,7 +288,7 @@ priv fn Sandbox.uncommitted(box: Sandbox, home: str, review: Review) -> Uncommit
     }
 
     // The folder says enough about what is in it.
-    rest.ignored = [path.clone() for path in paths if ignored.contains(path) && !(platform.folders_down_to(platform.folder_of(path)).any() { folder => ignored.contains(folder) })]
+    rest.ignored = [path.clone() for path in paths if ignored.contains(path) && !is_below_any(path, ignored)]
     rest.ignored.sort()
     // A commit arrives as it is, also with Finder's notes in it.
     rest.left_out = [path.clone() for path in review.left_out if !committed.contains(path)]
@@ -414,7 +413,7 @@ priv fn Sandbox.refuse_unseen(box: Sandbox, place: str, tips: str, commits: Vec<
         let .Some(files) = shown.get_view(commit.hash) else { fail .UnfitCommits { id: box.id.clone(), reason: "include one that the review didn't show,", path: commit.hash.clone() } }
         for path in commit.files {
             // Where a folder became a file, all that was in the folder is gone. The user can have deleted it before.
-            if commit.hash == last && (platform.folders_down_to(platform.folder_of(path)).any() { folder => made.contains(folder) }) { continue }
+            if commit.hash == last && is_below_any(path, made) { continue }
             if !files.contains(path) { fail .UnfitCommits { id: box.id.clone(), reason: "hold a file that the review didn't show,", path: path.clone() } }
         }
     }
@@ -431,7 +430,7 @@ priv fn Sandbox.fetch_apart(box: Sandbox, place: str, tips: str) -> Vec<Commit> 
             let (modes, path) = (entries[2 * i].clone(), entries[2 * i + 1].clone())
             // The hashes come behind the modes, and can hold the same digits.
             if modes.replace(":", "").split(" ").contains(SUBMODULE_MODE) { fail .UnfitCommits { id: box.id.clone(), reason: "change the submodule", path } }
-            let is_link = modes.contains(LINK_MODE) && leads_to_purgatory(path)
+            let is_link = modes.contains(" $LINK_ENTRY ") && leads_to_purgatory(path)
             if is_link || box.never_takes(path) { fail .UnfitCommits { id: box.id.clone(), reason: "hold a file that Purgatory never copies back,", path } }
             paths.push("$path\0")
             own.push(path)
@@ -446,7 +445,9 @@ priv fn Sandbox.fetch_apart(box: Sandbox, place: str, tips: str) -> Vec<Commit> 
 }
 
 const SUBMODULE_MODE: str = "160000"
-const LINK_MODE: str = " 120000 "
+
+/// Whether one of the folders above `path` is among these.
+priv fn is_below_any(path: str, folders: Set<str>) -> bool { platform.folders_down_to(platform.folder_of(path)).any() { folder => folders.contains(folder) } }
 
 /// Merges the branch $1 into what was fetched into $2/git, when it has something else, and then lets the project fetch that. So
 /// the branch only ever moves forward, and git refuses one that is checked out by now. $3 is the message of a merge.

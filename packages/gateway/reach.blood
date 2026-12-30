@@ -164,11 +164,7 @@ pub fn Reached.carry(reached: Reached, purgatory: std.os.Fd, mut waiter: Waiter)
         if up.sent == up.bytes.len() {
             up.bytes.clear()
             up.sent = 0
-            let has_ended = try { std.sys.Net.recv_upto(purgatory, mut up.bytes, MOVED_AT_ONCE)? == 0 } catch {
-                std.sys.IoError { kind, .. } if kind is .WouldBlock => false,
-                _ => ?,
-            }
-            if has_ended { return status }
+            if when_ready(try std.sys.Net.recv_upto(purgatory, mut up.bytes, MOVED_AT_ONCE))? == .Some(0) { return status }
         }
         // The host takes no more. What it says about that can still come.
         if up.ended && up.sent < up.bytes.len() {

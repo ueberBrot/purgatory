@@ -9,31 +9,21 @@ const HELPER_ANSWERS_WITHIN: u64 = 30
 
 /// Each connection has a process of its own, which knows no keys but those in the requests that go through it.
 layer gateway.SecureLines.InHelper: gateway.SecureLines needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
-    fn open(host: str, addresses: Vec<std.sys.SocketAddr>) -> gateway.SecureLine fails { gateway.Refusal, std.sys.IoError } { line_of_helper(host, addresses)? }
-}
-
-priv fn line_of_helper(host: str, addresses: Vec<std.sys.SocketAddr>) -> gateway.SecureLine from {}
-    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { gateway.Refusal, std.sys.IoError }
-{
-    let folder = "/tmp/purgatory-${random_id()?}"
-    std.sys.Fs.create_dir_mode(folder, PRIVATE)?
-    defer { let _ = try std.sys.Fs.remove_tree(folder) }
-    let listener = gateway.listen_at(.Socket("$folder/line"))?
-    defer std.sys.Net.close_quiet(move listener)
-    let waiter = gateway.Waiter.on(listener)?
-    defer waiter.close()
-    let command = command_of([platform.own_path()?, AS_REACHING, "$folder/line", host.clone(), std.text.join([address_text(address) for address in addresses], ",")], "/", [])
-    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, detached: true, reset_sigpipe: true })?
-    errdefer child.abort()
-    if !waiter.wait(.Some(HELPER_STARTS_WITHIN)) { fail std.sys.io(.TimedOut, "helper") }
-    let socket = std.sys.Net.accept_nonblocking(listener)?
-    errdefer std.sys.Net.close_quiet(move socket)
-    if gateway.answer_of_helper(socket, HELPER_ANSWERS_WITHIN)? is .Some(why) { fail gateway.Refusal.Unreachable { host: host.clone(), why } }
-    gateway.new_line(move socket, .Some(move child))
-}
-
-/// As the library wants it.
-priv fn address_text(address: std.sys.SocketAddr) -> str {
-    let text = address.ip().text()
-    if text.contains(":") { "[$text]" } else { text }
+    fn open(host: str, addresses: Vec<std.sys.SocketAddr>) -> gateway.SecureLine fails { gateway.Refusal, std.sys.IoError } {
+        let folder = "/tmp/purgatory-${random_id()?}"
+        std.sys.Fs.create_dir_mode(folder, PRIVATE)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let listener = gateway.listen_at(.Socket("$folder/line"))?
+        defer std.sys.Net.close_quiet(move listener)
+        let waiter = gateway.Waiter.on(listener)?
+        defer waiter.close()
+        let command = command_of([platform.own_path()?, AS_REACHING, "$folder/line", host.clone(), std.text.join([address.ip().text() for address in addresses], ",")], "/", [])
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, detached: true, reset_sigpipe: true })?
+        errdefer child.abort()
+        if !waiter.wait(.Some(HELPER_STARTS_WITHIN)) { fail std.sys.io(.TimedOut, "helper") }
+        let socket = std.sys.Net.accept_nonblocking(listener)?
+        errdefer std.sys.Net.close_quiet(move socket)
+        if gateway.answer_of_helper(socket, HELPER_ANSWERS_WITHIN)? is .Some(why) { fail gateway.Refusal.Unreachable { host: host.clone(), why } }
+        gateway.new_line(move socket, .Some(move child))
+    }
 }

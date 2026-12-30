@@ -150,10 +150,10 @@ test "a plan uses what is there, prefers Homebrew, and stands for exactly what i
         let ready = plan_of(parts, vm, brew, false, vm)
         assert ready.is_within(nearly) && nearly.is_within(with_brew) && !with_brew.is_within(bare) && !nearly.is_within(ready)
         assert !Plan { library: .Download, downloads: [node()], makes_disk: false }.is_within(Plan { library: .Download, downloads: [kernel()], makes_disk: true })
-        assert ready.is_ready() && ready.library == .There { folder: "$brew/opt/libkrun/lib" }
+        assert ready.is_ready() && ready.library == .There
         std.sys.Fs.remove_tree(brew)?
         std.sys.Fs.make_dir_all(library().place(vm))?
-        assert plan_of(parts, vm, brew, false, "$vm/disk.raw").library == .There { folder: library().place(vm) }
+        assert plan_of(parts, vm, brew, false, "$vm/disk.raw").library == .There
     }
 }
 
@@ -162,8 +162,8 @@ test "a size is short, and never nothing" {
 }
 
 /// Why Homebrew didn't install it, with a shell in its place.
-priv fn refusal_of(script: str, goes_on: bool) -> Option<Problem> needs { std.sys.Process } fails { std.sys.IoError } {
-    try { install_library(["/bin/sh", "-c", script.clone()], { _progress => goes_on })?; .None } catch {
+priv fn refusal_of(script: str) -> Option<Problem> needs { std.sys.Process } fails { std.sys.IoError } {
+    try { install_library(["/bin/sh", "-c", script.clone()], { _progress => true })?; .None } catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         problem => .Some(problem),
     }
@@ -171,9 +171,9 @@ priv fn refusal_of(script: str, goes_on: bool) -> Option<Problem> needs { std.sy
 
 test "Homebrew is started without a question, and says why it failed" {
     provide { std.sys.Host } {
-        assert refusal_of("echo Warning: old >&2; echo \"Error: no $$HOMEBREW_NO_ASK bottle\" >&2; echo Try this >&2; exit 1", true)? == .Some(.HomebrewFailed("Error: no 1 bottle"))
+        assert refusal_of("echo Warning: old >&2; echo \"Error: no $$HOMEBREW_NO_ASK bottle\" >&2; echo Try this >&2; exit 1")? == .Some(.HomebrewFailed("Error: no 1 bottle"))
         // More than a pipe holds.
-        assert refusal_of("head -c 300000 /dev/zero >&2", true)?.is_none()
+        assert refusal_of("head -c 300000 /dev/zero >&2")?.is_none()
         // It gets the time to end by itself.
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
@@ -249,7 +249,7 @@ test "a new version of an agent takes the place of the one before, and machines 
         get_part(later, "$at/vm", { _progress => true })?
         assert agent_programs("$at/vm") == ["codex-1.3.0/bin"] && !platform.is_there("$at/vm/agents/codex-1.2.3")
         assert problem_of(Part { version: "1.4.0", sum: "$SHA512${"A".repeat(86)}==", ..later.clone() }, "$at/vm", true)? is .Some(.WrongSum { .. })
-        let plan = Plan { library: .There { folder: "/x" }, downloads: [later], makes_disk: false }
+        let plan = Plan { library: .There, downloads: [later], makes_disk: false }
         assert plan.is_ready() && !plan.is_done()
     }
 }

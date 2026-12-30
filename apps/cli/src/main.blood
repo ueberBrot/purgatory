@@ -1,8 +1,6 @@
 namespace purgatory
 
 const VERSION: str = "0.0.3"
-/// The status that shells use when there is no such program.
-const NO_PROGRAM: u8 = 127
 
 pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
     let args = std.os.args()
@@ -19,20 +17,15 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
         }
     } catch {
         Misuse { trouble } => failed(.Misuse, trouble),
-        Error.NoProgram(name) => {
-            let _ = refuse(Error.NoProgram(name))
-            NO_PROGRAM
-        }
-        Error.Stopped(status) => {
-            let _ = refuse(Error.Stopped(status))
-            status
-        }
-        Error.MachineStopped(status) => {
-            let _ = refuse(Error.MachineStopped(status))
-            status
-        }
         std.sys.IoError { kind, path } => failed(.SystemFailed, system_trouble(kind, path))
-        e => refuse(e)
+        e => {
+            say_trouble(e.trouble(), false, .Some(e.code()))
+            match e {
+                .NoProgram(_) => NOT_FOUND,
+                .Stopped(status) | .MachineStopped(status) => status,
+                _ => PURGATORY_FAILED,
+            }
+        }
     }
 }
 
@@ -46,7 +39,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
             serve_mcp(with_keys_taken(server))?
             return 0
         }
-        .McpAdd { agents, server } => return set_up_agents(agents, server)?,
+        .McpAdd { agents, server } => { set_up_agents(agents, server)?; return 0 }
         .McpRemove(agents) => {
             for client in agents {
                 let was_there = remove_from_agent(client)?
@@ -86,7 +79,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
                 }
             }
             let hurry = outcome.is_stopped
-            if accept && outcome.status == 0 && !outcome.has_leftovers { return accept_and_report(box, home, [], false, .None)? }
+            if accept && outcome.status == 0 && !outcome.has_leftovers { accept_and_report(box, home, [], false, .None)?; return 0 }
             if accept { say("Accepted nothing, because ${if outcome.status == 0 { "the command still runs" } else { "the command failed" }}.", hurry) }
             // The status of the command counts, even if a review isn't possible.
             say_what_changed(box, home, hurry) catch { std.sys.IoError { kind, path } => say_trouble(system_trouble(kind, path), hurry) }
@@ -155,7 +148,7 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
         .MakeConfig { json } => say("Made ${plain_text.named(make_config(purgatory_folder(home)?, json)?)} with the defaults. Your changes there count for new sandboxes."),
         .Logs { id, format, follow } => print_logs(home, id, format, follow)?,
         .Diff { id, paths, only_list, format } => print_diff(find_sandbox(home, ".", id)?, home, paths, only_list, format)?,
-        .Accept { id, paths, merge, digest } => return accept_and_report(sandbox_to_accept(home, ".", id)?, home, paths, merge, digest)?,
+        .Accept { id, paths, merge, digest } => accept_and_report(sandbox_to_accept(home, ".", id)?, home, paths, merge, digest)?,
         .AcceptIntoBranch { id, branch, digest, only_tip } => branch_and_report(find_sandbox(home, ".", id)?, home, branch, digest, only_tip)?,
         .Discard { ids } => {
             let wanted: Vec<Option<str>> = [.Some(id.clone()) for id in ids]
@@ -190,7 +183,6 @@ priv fn answer(request: Request) -> u8 needs { Machine } fails { Error, std.sys.
 priv fn upgrade_and_report() needs { Machine } fails { Error, std.sys.IoError } {
     let path = std.sys.Fs.resolve(platform.own_path()?)?
     let origin = install_origin(path)
-    if origin.upgrading() is .Some(command) { say("Running: ${plain_text.shell_line(command)}") }
     upgrade(path, origin)?
     // The install script says by itself what it did.
     if origin is .File { return }
@@ -235,7 +227,7 @@ priv fn uninstall_and_report(home: str, purge: bool, agreed: bool) needs { Machi
         say("Deleted ${kept_text(data)}.")
         if data.parts_bytes > 0 { say_homebrew_part() }
     }
-    for client in [McpClient.Claude, McpClient.Codex, McpClient.Pi] {
+    for client in vm_parts.all_agents() {
         let was_there = remove_from_agent(client) catch {
             Error.AgentMissing { .. } => false,
             Error.AgentFailed { title, output } => { say_trouble(Error.AgentFailed { title, output }.trouble()); false }
@@ -283,7 +275,7 @@ priv fn discard_and_log(box: Sandbox) needs { Machine } fails { Error, std.sys.I
 /// Whatever is wrong with the log, the sandbox works without it.
 priv fn say_problem(problem: Option<Error>, hurry: bool = false) needs { std.os.Libc, std.sys.Env, std.sys.Stdio } { if problem is .Some(why) { say_trouble(why.trouble(), hurry) } }
 
-priv fn set_up_agents(agents: Vec<McpClient>, server: ServerOptions) -> u8 needs { Machine } fails { Error, std.sys.IoError } {
+priv fn set_up_agents(agents: Vec<vm_parts.Agent>, server: ServerOptions) needs { Machine } fails { Error, std.sys.IoError } {
     let wanted = with_whole_path(server)?
     for client in agents {
         add_to_agent(client, wanted)?
@@ -295,7 +287,6 @@ priv fn set_up_agents(agents: Vec<McpClient>, server: ServerOptions) -> u8 needs
         if !stored.contains(wish.name) { say_trouble(plain_text.trouble_of("There is no stored key for ${wish.name} yet.", "Store it: purgatory key set ${wish.name}")) }
     }
     if server.launch.is_empty() && !server.read_only { say("No host is allowed yet. To allow some, run this again with options such as --allow npm.") }
-    0
 }
 
 /// The agent starts the server somewhere else, so a relative path would lead to another folder there.
@@ -331,7 +322,7 @@ priv fn run_and_report(box: Sandbox, home: str, launch: Launch, mut held: Vec<st
     outcome
 }
 
-priv fn accept_and_report(box: Sandbox, home: str, only: Vec<str>, merge: bool, digest: Option<str>) -> u8 needs { Machine } fails { Error, std.sys.IoError } {
+priv fn accept_and_report(box: Sandbox, home: str, only: Vec<str>, merge: bool, digest: Option<str>) needs { Machine } fails { Error, std.sys.IoError } {
     if box.ends_leftovers()? { say(ABOUT_LEFTOVERS) }
     let review = accept_sandbox(box, home, reading_of(digest), merge, only)?
     let stays = review.keeps_sandbox(only)
@@ -339,7 +330,6 @@ priv fn accept_and_report(box: Sandbox, home: str, only: Vec<str>, merge: bool, 
     say("Accepted ${plain_text.counted(review.changes.len(), "change")} into ${plain_text.named(box.original)}")
     if !review.left_out.is_empty() { say("Not copied: ${plain_text.few_of(review.left_out)}") }
     if stays { say_what_changed((try read_record(box.root)).ok() ?? fail .UnknownSandbox(box.id.clone()), home)? }
-    0
 }
 
 priv fn reading_of(digest: Option<str>) -> Reading { if digest is .Some(read) { if read == SHOWN_LAST { .ShownToProgram } else { .Digest(read.clone()) } } else { .AsShown } }
@@ -448,5 +438,3 @@ priv fn failed(code: Code, trouble: plain_text.Trouble) -> u8 needs { std.os.Lib
     say_trouble(trouble, false, .Some(code))
     PURGATORY_FAILED
 }
-
-priv fn refuse(e: Error) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Stdio } { failed(e.code(), e.trouble()) }

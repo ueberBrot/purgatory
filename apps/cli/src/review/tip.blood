@@ -76,7 +76,7 @@ priv fn Sandbox.refuse_missing(box: Sandbox, place: str, review: Review, compare
         if compared.contains(change.path) || (!change.replaces.is_empty() && compared.contains(change.replaces)) { continue }
         // Git has no folders.
         if is_dir(change.after) || (change.after.is_none() && is_dir(change.before)) || ignored.contains(change.path) { continue }
-        if !(platform.folders_down_to(platform.folder_of(change.path)).any() { folder => ignored.contains(folder) }) { left.push(change.clone()) }
+        if !is_below_any(change.path, ignored) { left.push(change.clone()) }
     }
     if left.is_empty() { return }
     let files: Map<str, TipEntry> = Map.new()
@@ -105,9 +105,9 @@ priv fn Sandbox.entries_by_file(box: Sandbox, files: Map<str, TipEntry>, paths: 
     let found: Map<u64, TipEntry> = Map.new()
     if platform.is_linux() || paths.is_empty() { return found }
     let wanted = set_of([std.text.ascii_lower_str(path) for path in paths])
-    let has_accents = paths.any() { path => !std.bytes.is_ascii(std.bytes.of_str(path)) }
+    let has_accents = paths.any() { path => !path.is_ascii() }
     for path in files.keys() {
-        let is_alike = wanted.contains(std.text.ascii_lower_str(path)) || (has_accents && !std.bytes.is_ascii(std.bytes.of_str(path)))
+        let is_alike = wanted.contains(std.text.ascii_lower_str(path)) || (has_accents && !path.is_ascii())
         if !is_alike { continue }
         if (try std.sys.Fs.lstat(box.in_copy(path))).ok() is .Some(there) && files.get_cloned(path) is .Some(entry) { found.insert(there.inode, entry) }
     }

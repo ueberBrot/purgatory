@@ -140,7 +140,7 @@ priv fn detail(change: Change) -> str {
 
 const OTHERS_WRITE: u16 = 2
 
-/// What the letter doesn't tell. The patch may not hold the content, and the dashboard shows no modes.
+/// What the letter doesn't tell. The patch may not hold it.
 priv fn note_of(change: Change) -> str {
     match (change.before, change.after) {
         (.Some(before), .Some(after)) if before.kind is .File && after.kind is .File && !has_same_mode(before, after) =>

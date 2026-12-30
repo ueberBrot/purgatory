@@ -65,9 +65,8 @@ test "everything that Purgatory keeps can be deleted, but not while something ne
 
 test "whoever uninstalls Purgatory sees what is lost with it" {
     provide { Machine } {
-        let (temp, home) = temp_folder()?
+        let (temp, home) = temp_folder(["work"])?
         defer temp.close_quiet()
-        std.sys.Fs.make_dir_all("$home/work")?
         shell_in("$home/work", "git init -q -b main; echo 1 > same; git add same; git commit -qm one")?
         let (same, changed) = (create_sandbox("$home/work", home)?, create_sandbox("$home/work", home)?)
         let (later, committed) = (create_sandbox("$home/work", home)?, create_sandbox("$home/work", home)?)

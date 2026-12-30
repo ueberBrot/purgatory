@@ -23,13 +23,13 @@ const KEY_HEADERS: [str; 23] = [
 /// The head of a request to `host` as it goes on, with the values instead of the placeholders. A head that another server
 /// could read in another way is refused. The connection ends with the answer, so there is one head on each.
 priv fn with_keys(head: str, host: str, keys: Vec<Key>) -> str fails { Refusal } {
-    let lines = [line.clone() for line in head.split("\r\n")]
+    let lines = head.split("\r\n")
     // A replaced byte may have meant something to somebody.
     if head.contains("\u{fffd}") || (lines.any() { line => line.contains("\r") || line.contains("\n") || line.contains("\0") }) { fail .Malformed }
     let words = lines[0].split(" ")
     if words.len() != 3 || !(words[1].starts_with("/") || words[1] == "*") || !(words[2] == "HTTP/1.1" || words[2] == "HTTP/1.0") { fail .Malformed }
     // The answer to it is the request itself, with the key.
-    if words[0].is_empty() || !is_token(words[0]) || std.text.ascii_lower_str(words[0]) == "trace" { fail .Malformed }
+    if !is_token(words[0]) || std.text.ascii_lower_str(words[0]) == "trace" { fail .Malformed }
     let own = [key.clone() for key in keys if key.hosts.contains(host)]
     let sent: Vec<str> = [lines[0].clone()]
     let (hosts, lengths, upgrades): (u64, u64, bool) = (0, 0, false)
@@ -37,7 +37,7 @@ priv fn with_keys(head: str, host: str, keys: Vec<Key>) -> str fails { Refusal }
         let colon = line.find(":") ?? fail .Malformed
         let (name, value) = (line[0..colon].clone(), line[colon + 1..line.len()].trim().clone())
         // Also refuses a line that goes on with the one before it.
-        if name.is_empty() || !is_token(name) { fail .Malformed }
+        if !is_token(name) { fail .Malformed }
         let name = std.text.ascii_lower_str(name)
         if name == "host" {
             let asked = host_name(if value.ends_with(":443") { value[0..value.len() - 4].clone() } else { value.clone() }) ?? fail .Malformed
@@ -98,7 +98,7 @@ priv fn is_about_connection(line: str) -> bool {
 /// Whether a key can go into a header of this name. The others say how the connection works.
 pub fn can_hold_key(name: str) -> bool {
     let own: [str; 6] = ["connection", "content-length", "host", "keep-alive", "transfer-encoding", "upgrade"]
-    !name.is_empty() && is_token(name) && !name.starts_with("proxy-") && !(own.any() { word => word == name })
+    is_token(name) && !name.starts_with("proxy-") && !(own.any() { word => word == name })
 }
 
 /// Whether this can be the name of a header.
@@ -108,7 +108,7 @@ priv fn is_token(name: str) -> bool {
         let is_plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '-' || byte == '_'
         if !is_plain { return false }
     }
-    true
+    !name.is_empty()
 }
 
 /// The value of a header with the key in it: `KEY`, `Bearer KEY`, or a user and a password in `Basic`.

@@ -82,12 +82,10 @@ test "a sandbox with commits elsewhere stays, and brings only what is new the ne
 
 test "a branch gets what the sandbox did, whatever the user did meanwhile" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home", "work"])?
         defer temp.close_quiet()
         let home = "$at/home"
         let work = "$at/work"
-        std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.make_dir_all(work)?
         shell_in(work, "git init -q -b main; mkdir d; for f in both cut gone hidden kept late mine mode sparse spot swap undo untracked d/x; do echo 1 > $$f; done; git add .; git reset -q -- untracked; git commit -qm one")?
         // Not committed by the user, and so nothing that the sandbox did.
         shell_in(work, "echo dirty > mine; mv late away; mv swap swapped; mkdir swap; git update-index --skip-worktree sparse; mv sparse ../sparse")?
@@ -177,10 +175,9 @@ test "a branch that git couldn't make doesn't keep the next one from arriving" {
 
 test "a branch can get a file in the place of a folder that the user deleted" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home"])?
         defer temp.close_quiet()
         let home = "$at/home"
-        std.sys.Fs.make_dir_all(home)?
         put_file("$at/work/d/a", "1\n")?
         shell_in("$at/work", "git init -q -b main; git add .; git commit -qm one; mv d ../d")?
         let box = create_sandbox("$at/work", home)?
@@ -241,11 +238,9 @@ test "a branch takes nothing under the user's feet, and no name that git doesn't
 
 test "commits with something that no accept brings stay out" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home", "work"])?
         defer temp.close_quiet()
         let home = "$at/home"
-        std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.make_dir_all("$at/work")?
         put_file("$at/work/.env", "KEY=1\n")?
         put_file("$at/work/.gitattributes", "*.bin filter=lfs\n")?
         shell_in("$at/work", "git init -q -b main; echo .env > .gitignore; git add .; git commit -qm one")?
@@ -303,10 +298,8 @@ test "git only gets a bundle from a sandbox, never a repository" {
 
 test "a clone without all objects can get a branch" {
     provide { Machine } {
-        let (temp, at) = temp_folder()?
+        let (temp, at) = temp_folder(["home", "server"])?
         defer temp.close_quiet()
-        std.sys.Fs.make_dir_all("$at/home")?
-        std.sys.Fs.make_dir_all("$at/server")?
         let kinds: Vec<str> = ["", "--depth 2"]
         shell_in("$at/server", "git init -q -b main; echo 1 > a; git add a; git commit -qm one; echo 2 > a; git commit -qam two; echo 3 > a; git commit -qam three; git config uploadpack.allowFilter true")?
         for kind in kinds {

@@ -36,8 +36,8 @@ priv enum Request {
     /// Without an id, the only sandbox of the project.
     Discard { ids: Vec<str> }
     Mcp { server: ServerOptions }
-    McpAdd { agents: Vec<McpClient>, server: ServerOptions }
-    McpRemove { agents: Vec<McpClient> }
+    McpAdd { agents: Vec<vm_parts.Agent>, server: ServerOptions }
+    McpRemove { agents: Vec<vm_parts.Agent> }
     McpConfig { server: ServerOptions }
     Ui { look: Option<Look> }
     Upgrade
@@ -300,12 +300,12 @@ priv fn parse_machine_options(options: Vec<str>) -> Launch fails { Misuse } {
     let launch = Launch { command: [] }
     let at: u64 = 0
     while at < options.len() {
-        let option = plain_text.split_value(options[at]).0.clone()
+        let (option, joined) = plain_text.split_value(options[at])
         if option == "--with" {
-            let number = std.num.parse_u64(plain_text.split_value(options[at]).1 ?? options.get_cloned(at + 1) ?? "") ?? 0
+            let number = std.num.parse_u64(joined ?? options.get_cloned(at + 1) ?? "") ?? 0
             if number < 2 || number > 2_147_483_647 { fail misuse("--with needs the number of a process.", "Such as the one of your own program: purgatory vm start --with 4242") }
             launch.owner = .Some(number.to_i32())
-            at += if plain_text.split_value(options[at]).1.is_some() { 1 } else { 2 }
+            at += if joined.is_some() { 1 } else { 2 }
             continue
         }
         if option == "--vm" || !option.starts_with("-") { fail misuse("'purgatory vm start' can't take '$option'.", "It takes the ID of a sandbox, or none for a new one, and then options such as --allow npm.") }
@@ -344,24 +344,14 @@ priv fn parse_setup(args: Vec<str>) -> Request fails { Misuse } {
     .VmSetup(wish)
 }
 
-/// `[--json] [LOG OPTION...]`
+/// `[--json] [--vm] [LOG OPTION...]`
 priv fn parse_create(args: Vec<str>) -> Request fails { Misuse } {
-    let json = false
-    let log = LogWish {}
-    let isolation = Isolation.Native
-    let at: u64 = 0
-    while at < args.len() {
-        if args[at] == "--json" {
-            json = true
-            at += 1
-        } else if args[at] == "--vm" {
-            isolation = .Vm
-            at += 1
-        } else {
-            let known: Vec<str> = ["--json"]
+    let (json, log, isolation) = (false, LogWish {}, Isolation.Native)
+    for arg in args {
+        if arg == "--json" { json = true } else if arg == "--vm" { isolation = .Vm } else if !parse_log_option(mut log, arg) {
+            let known: Vec<str> = ["--json", "--vm"]
             known.append_move([name.clone() for name in LOG_OPTIONS])
-            if !parse_log_option(mut log, args[at]) { fail unknown_option(args[at], known) }
-            at += 1
+            fail unknown_option(arg, known)
         }
     }
     .Create { json, log, isolation }
@@ -407,13 +397,13 @@ priv fn agents_at_start(args: Vec<str>) -> u64 {
     count
 }
 
-priv fn parse_clients(command: str, names: Vec<str>) -> Vec<McpClient> fails { Misuse } {
+priv fn parse_clients(command: str, names: Vec<str>) -> Vec<vm_parts.Agent> fails { Misuse } {
     if names.is_empty() {
         fail misuse("'purgatory mcp $command' needs the name of an agent.", "Name claude, codex or pi. For any other one, paste what 'purgatory mcp config' prints into its settings.")
     }
-    let clients: Vec<McpClient> = []
+    let clients: Vec<vm_parts.Agent> = []
     for name in names {
-        clients.push(client_named(name) ?? fail misuse("Purgatory can't set up '$name', only claude, codex and pi.", "For any other agent, paste what 'purgatory mcp config' prints into its settings."))
+        clients.push(vm_parts.agent_named(name) ?? fail misuse("Purgatory can't set up '$name', only claude, codex and pi.", "For any other agent, paste what 'purgatory mcp config' prints into its settings."))
     }
     clients
 }
@@ -500,7 +490,7 @@ priv fn take_value(mut args: Vec<str>, option: str, problem: str, example: str) 
     let value = (joined ?? args.get_cloned(at + 1) ?? "").clone()
     if value.is_empty() || (joined.is_none() && value.starts_with("-")) { fail misuse(problem, "Type it like this: $example") }
     let rest = args.slice(0, at)
-    rest.append_move(args.slice(std.num.min(at + if joined.is_some() { 1 } else { 2 }, args.len()), args.len()))
+    rest.append_move(args.slice(at + if joined.is_some() { 1 } else { 2 }, args.len()))
     if take_value(mut rest, option, problem, example)?.is_some() { fail misuse("$option can be there only once.", "Leave out all but one $option.") }
     args = rest
     .Some(value)
@@ -534,26 +524,11 @@ priv fn suggestion(typed: str, known: Vec<str>) -> str {
     let best = ""
     let fewest: u64 = 3
     for word in known {
-        let count = edits_between(typed, word)
+        let count = std.text.damerau_levenshtein(typed, word, 2) ?? continue
         if count < fewest && count < word.len() {
             fewest = count
             best = word.clone()
         }
     }
     if best.is_empty() { "" } else { " Did you mean '$best'?" }
-}
-
-/// How many bytes have to be added, removed or replaced to get from `a` to `b`.
-priv fn edits_between(a: str, b: str) -> u64 {
-    let row: Vec<u64> = [i for i in 0..b.len() + 1]
-    for i in 0..a.len() {
-        let diagonal = row[0]
-        row[0] = i + 1
-        for j in 0..b.len() {
-            let replaced = diagonal + if a.byte(i) == b.byte(j) { 0 } else { 1 }
-            diagonal = row[j + 1]
-            row[j + 1] = std.num.min(replaced, std.num.min(row[j], diagonal) + 1)
-        }
-    }
-    row[b.len()]
 }

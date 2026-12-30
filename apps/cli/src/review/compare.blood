@@ -85,6 +85,8 @@ priv fn review_sandbox(box: Sandbox) -> Review needs { FolderReading, std.sys.Fs
         // No command can move the copy itself.
         replaced_in_copy: false,
     }]
+    // What was copied. A folder of it is only read when something in it needs that.
+    let base = Side.of(box.base())
     while !folders.is_empty() {
         // Asking for the entries takes nearly all the time, so every folder of one depth is read at once.
         let contents = std.tasks.par_map_dynamic(folders, FOLDERS_AT_ONCE) { folder => try box.read_folder(folder) }
@@ -92,7 +94,6 @@ priv fn review_sandbox(box: Sandbox) -> Review needs { FolderReading, std.sys.Fs
         while (try folders.pop()).ok() is .Some(folder) {
             let FolderContent { originals, copies } = (contents.pop() ?? break)?
             let names = Spellings {}
-            let base = BaseFolder { path: folder.path.clone(), is_there: inodes.copy.contains(folder.path) }
             for name in originals.keys_view() {
                 let entry = Change { path: "${folder.path}$name", before: originals.lookup(name), after: copies.remove(name) }
                 if !folder.in_copy && box.keeps_apart(entry) && !entry.is_finder_note() { without_folder.push(entry.path.clone()) }
@@ -127,23 +128,8 @@ priv fn Sandbox.read_folder(box: Sandbox, folder: Folder) -> FolderContent needs
     }
 }
 
-/// What was copied into a folder. It is only read when something in the folder needs it.
-priv struct BaseFolder {
-    path: str
-    /// Whether there was a folder with exactly this path. Most volumes find app under the name App, too.
-    is_there: bool
-    entries: Option<Map<str, std.sys.Stat>> = .None
-}
-
-/// What was copied to `path`, which is right in this folder.
-priv fn BaseFolder.entry(mut base: BaseFolder, box: Sandbox, path: str) -> Option<std.sys.Stat> needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    if !base.is_there || is_without_base(path) { return .None }
-    if base.entries.is_none() { base.entries = .Some(entries_of("${box.base()}/${base.path}")?) }
-    if base.entries is .Some(entries) { entries.get_cloned(path[base.path.len()..path.len()]) } else { .None }
-}
-
 /// Judges one entry, and answers the folder to compare next when the entry is one.
-priv fn Review.add(mut review: Review, box: Sandbox, inodes: FolderInodes, move entry: Change, folder: Folder, mut base: BaseFolder) -> Option<Folder>
+priv fn Review.add(mut review: Review, box: Sandbox, inodes: FolderInodes, move entry: Change, folder: Folder, mut base: Side) -> Option<Folder>
     needs { FolderReading, std.sys.Fs, std.os.Libc } fails { std.sys.IoError }
 {
     if box.keeps_apart(entry) {
@@ -160,7 +146,7 @@ priv fn Review.add(mut review: Review, box: Sandbox, inodes: FolderInodes, move 
     if entry.before is .Some(before) && was_folder && entry.after is .Some(after) && is_folder {
         let moved = box.moved(entry.path, before)
         if !has_same_mode(before, after) {
-            entry.copied = base.entry(box, entry.path)?
+            entry.copied = if is_without_base(entry.path) { .None } else { base.entry(entry.path)? }
             review.add_folder_mode(box, move entry, below.replaced_in_original)
         }
         return .Some(Folder {
@@ -171,7 +157,7 @@ priv fn Review.add(mut review: Review, box: Sandbox, inodes: FolderInodes, move 
     }
     if box.same_on_both_sides(entry, folder)? { return .None }
 
-    entry.copied = base.entry(box, entry.path)?
+    entry.copied = if is_without_base(entry.path) { .None } else { base.entry(entry.path)? }
     let may_be_by_others = folder.replaced_in_original || match entry.before {
         // What came or went in a folder is compared by itself, and moves its time. Only the base tells whether its mode changed.
         .Some(before) => below.replaced_in_original || ((!was_folder || entry.copied.is_some()) && box.moved(entry.path, before)),

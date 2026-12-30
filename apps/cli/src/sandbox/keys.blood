@@ -150,7 +150,7 @@ const KEY_PREFIXES: [str; 13] = ["sk-ant-api03-", "sk-ant-oat01-", "sk-proj-", "
 
 /// What stands for a key in this sandbox, in all of its commands.
 priv fn placeholder_for(box: Sandbox, name: str, value: str) -> str {
-    let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${box.id} ${box.root} $name")))
+    let digest = hash_text("${box.id} ${box.root} $name")
     for prefix in KEY_PREFIXES { if value.starts_with(prefix) { return "${prefix}purgatory${digest[0..32]}" } }
     "purgatory${digest[0..32]}"
 }
@@ -159,7 +159,7 @@ priv fn placeholder_for(box: Sandbox, name: str, value: str) -> str {
 priv struct LentKeys {
     keeper: gateway.Keeper = gateway.no_keeper()
     /// The variables with the placeholders.
-    variables: Vec<(str, str)> = []
+    variables: Map<str, str> = Map.new()
     /// The file with the certificates that the command trusts. Empty without keys.
     certificates: str = ""
 }
@@ -185,7 +185,7 @@ priv fn lend_keys(box: Sandbox, home: str, launch: Launch) -> LentKeys needs { M
     for wish in launch.keys {
         let value = take_key(home, wish.name)?
         let placeholder = placeholder_for(box, wish.name, value)
-        lent.variables.push((wish.name.clone(), placeholder.clone()))
+        lent.variables.insert(wish.name.clone(), placeholder.clone())
         keys.push(gateway.Key { placeholder, value, hosts: wish.hosts.clone(), header: wish.header.clone() })
     }
     if launch.codex_login { keys.push(lend_codex_login(box, home)?) }

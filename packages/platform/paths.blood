@@ -1,6 +1,6 @@
 namespace platform
 
-/// The folder around an entry of the project. Empty for the project itself.
+/// The folder around an entry of the project, or around an absolute path. Empty for the project itself.
 pub fn folder_of(path: str) -> str {
     let end = path.rfind("/") ?? return ""
     path[0..end].clone()

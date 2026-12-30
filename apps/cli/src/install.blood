@@ -48,7 +48,7 @@ pub fn Origin.removing(origin: Origin) -> Option<Vec<str>> {
 
 /// Replaces the program at `path` with the latest release.
 priv fn upgrade(path: str, origin: Origin) needs { Machine } fails { Error, std.sys.IoError } {
-    if origin.upgrading() is .Some(command) { return run_in_view(command)? }
+    if origin.upgrading() is .Some(command) { say("Running: ${plain_text.shell_line(command)}"); return run_in_view(command)? }
     if origin is .Package { fail .NotForAll { path: path.clone(), doing: "Upgrade" } }
     // The script replaces what has this name.
     if !path.ends_with("/purgatory") { fail .Renamed(path.clone()) }

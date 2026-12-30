@@ -36,7 +36,7 @@ test "a log names the end of a command that never started" {
             assert ran.is_none()
         }
         let events = logged_events(home, box.id)?
-        assert events.len() == 4 && events[1] is .Ended { status: NO_PROGRAM, .. } && events[3] is .Ended { status: PURGATORY_FAILED, .. }
+        assert events.len() == 4 && events[1] is .Ended { status: NOT_FOUND, .. } && events[3] is .Ended { status: PURGATORY_FAILED, .. }
     }
 }
 

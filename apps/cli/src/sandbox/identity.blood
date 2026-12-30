@@ -4,21 +4,13 @@ namespace purgatory
 /// work there. Aliases, logins and signing keys stay out. Without a name or without git, only the login of the system is
 /// turned off.
 priv fn git_settings(project: str) -> str needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
-    let ask = std.sys.Command { args: ["config", "--null", "--get-regexp", "^user\\.(name|email)$$"], cwd: project.clone(), ..std.sys.command("git") }
-    let identity: Map<str, str> = Map.new()
-    // The last one counts, as in git.
-    let printed = output_of(ask, "")? ?? std.bytes.Bytes.new()
-    for entry in std.text.from_utf8_lossy(printed).split("\0") {
-        let end = entry.find("\n") ?? continue
-        identity.insert(entry[0..end].clone(), entry[end + 1..entry.len()].clone())
+    let own = ""
+    for name in ["name", "email"] {
+        let places = git_setting(project, "user.$name", "")?
+        if (try places.pop()).ok() is .Some((_, value)) { own.push("\t$name = ${in_git_quotes(value)}\n") }
     }
     // An empty helper takes back the one of the system, which would ask the Keychain.
-    let settings = "[credential]\n\thelper =\n"
-    if !identity.is_empty() { settings.push("[user]\n") }
-    for name in ["name", "email"] {
-        if identity.get_view("user.$name") is .Some(value) { settings.push("\t$name = ${in_git_quotes(value)}\n") }
-    }
-    settings
+    "[credential]\n\thelper =\n${if own.is_empty() { "" } else { "[user]\n$own" }}"
 }
 
 /// A setting of the user's own git, as it counts in the project. Whoever made the project can have put settings into its
@@ -42,7 +34,7 @@ priv fn git_setting(project: str, name: str, kind: str) -> Vec<(str, str)> needs
     let args: Vec<str> = ["config", "--null", "--show-scope"]
     if !kind.is_empty() { args.push("--type=$kind") }
     args.append_move(["--get-all", name.clone()])
-    let printed = output_of(std.sys.Command { args, cwd: project.clone(), ..std.sys.command("git") }, "")? ?? return []
+    let printed = output_of(std.sys.Command { args, cwd: project.clone(), ..std.sys.command("git") })? ?? return []
     let words = std.text.from_utf8_lossy(printed).split("\0")
     [(words[2 * i].clone(), words[2 * i + 1].clone()) for i in 0..words.len() / 2]
 }
@@ -59,7 +51,7 @@ priv fn global_ignores(project: str) -> str needs { std.sys.Clock, std.sys.Proce
     // From the project's folder on, it would name a file of the project, or a link in there.
     if !own.is_empty() && !own.starts_with("/") { return "" }
     let ask = std.sys.Command { args: ["-c", GLOBAL_IGNORES, "sh", own], ..std.sys.command("/bin/sh") }
-    std.text.from_utf8_lossy(output_of(ask, "")? ?? std.bytes.Bytes.new())
+    std.text.from_utf8_lossy(output_of(ask)? ?? std.bytes.Bytes.new())
 }
 
 /// A value as git's settings take it.

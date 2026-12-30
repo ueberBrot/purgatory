@@ -64,7 +64,7 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyA
     for name in KEPT_VARIABLES { if std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) } }
     if in_machine {
         // Last, so that an agent which the user installs in the machine comes before.
-        let agents = [":$MACHINE_AGENTS/$programs" for programs in vm_parts.agent_programs(vm_folder(std.path.parent(box.root) ?? ""))]
+        let agents = [":$MACHINE_AGENTS/$programs" for programs in vm_parts.agent_programs(vm_folder(platform.folder_of(box.root)))]
         values.insert("PATH", "${box.home()}/.local/bin:$MACHINE_PATH${std.text.join(agents, "")}")
         values.insert("LANG", "C.UTF-8")
         values.remove("LC_ALL")
@@ -75,7 +75,7 @@ priv fn command_environment(box: Sandbox, asked: Vec<str>, proxy: gateway.ProxyA
             (name, .None) => if !is_own(name) && std.sys.Env.var(name) is .Some(value) { values.insert(name.clone(), value) },
         }
     }
-    for (name, placeholder) in lent.variables { values.insert(name.clone(), placeholder.clone()) }
+    for (name, placeholder) in lent.variables.entries() { values.insert(name.clone(), placeholder.clone()) }
     ["$name=${values.get_cloned(name) ?? ""}" for name in values.keys_view()]
 }
 

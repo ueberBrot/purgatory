@@ -1,7 +1,6 @@
 namespace gateway
 
 /// A place that takes connections: a port of this machine, or a socket in a folder.
-@derive(Eq)
 pub enum Gate { Port(u16), Socket(str) }
 
 /// Listens at a place. The backlog holds the clients that come while others are served.

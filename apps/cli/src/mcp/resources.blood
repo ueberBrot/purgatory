@@ -57,7 +57,6 @@ priv fn resource_type(kind: str) -> str {
 
 /// Accept exactly a URI that we can list. No paths or abbreviated sandbox ids.
 priv fn resource_parts(uri: str) -> Option<(str, str)> {
-    if uri.len() > 64 { return .None }
     let parts = uri.split("/")
     if parts.len() != 5 || !is_id(parts[3]) { return .None }
     for kind in VIEWS { if uri == resource_uri(parts[3], kind) { return .Some((parts[3].clone(), kind.clone())) } }

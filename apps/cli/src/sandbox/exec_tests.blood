@@ -36,9 +36,7 @@ test "background processes end with the command" {
             // Nobody else sleeps this long. On Linux, the command knows its processes by other numbers.
             let long = "$seconds.${box.copy_began}"
             assert run_script(box, home, "${shell}sleep $long & kill -0 $$! && echo runs", [])? == "runs\n"
-            // The kernel needs a moment to clear a killed process away.
-            let gone = "for i in $$(seq 100); do pgrep -f \"sleep[ ]$$1\" > /dev/null || exit 0; sleep 0.05; done; exit 1"
-            assert run_program(["/bin/sh", "-c", gone, "sh", long])?.status == .Code(0)
+            assert runs_no_more(long)
         }
     }
 }
@@ -310,7 +308,7 @@ test "a script of Purgatory can't use the user's terminal" {
     provide { Machine } {
         // The sixth word is the session, which has the number of its first process.
         let ask = std.sys.Command { args: ["-c", "echo $$$$; cut -d ' ' -f 6 /proc/$$$$/stat"], ..std.sys.command("/bin/sh") }
-        let said = std.text.from_utf8_lossy(output_of(ask, "")? ?? std.bytes.Bytes.new()).split("\n")
+        let said = std.text.from_utf8_lossy(output_of(ask)? ?? std.bytes.Bytes.new()).split("\n")
         assert said.len() == 3 && said[0] == said[1]
     }
 }
@@ -330,9 +328,6 @@ test "a script of Purgatory starts again only when it never began" {
     }
 }
 
-/// More than macOS gives to any process.
-const NO_PROCESS: i32 = 1_000_000
-
 test "a process that starts a sandbox of its own is no part of another run" {
     if platform.is_linux() { return }
     provide { Machine } {
@@ -341,7 +336,7 @@ test "a process that starts a sandbox of its own is no part of another run" {
             // Each of them has no sandbox at first, and then one that knows nothing of runs.
             let starting = fork { (try run_program(["/bin/sh", "-c", "for i in $$(seq 400); do /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup)' /usr/bin/true & done; wait"])).is_ok() }
             for _ in 0..1500u64 {
-                others += (all_processes().filter() { process => is_of_run(process, NO_PROCESS, "nobody") }).len()
+                others += (all_processes().filter() { process => is_of_run(process, NO_LEADER, "nobody") }).len()
             }
             assert std.tasks.Task.join_ok(move starting)
         }

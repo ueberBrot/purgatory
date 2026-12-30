@@ -9,7 +9,7 @@ test "a blocked host counts once, whatever the reasons, and what names none does
     }
     let seen = std.sync.Mutex.into_inner(move blocked)
     assert seen.len() == 2 * MOST_REPORTED + 1 && seen[2 * MOST_REPORTED] == .More
-    assert [host for refusal in seen if refusal.host() is .Some(host)].len() == MOST_REPORTED
+    assert (seen.count() { refusal => refusal.host().is_some() }) == MOST_REPORTED
 }
 
 test "a host that answers after all is no trouble any more, and those that don't answer hide no blocked one" {
@@ -21,19 +21,13 @@ test "a host that answers after all is no trouble any more, and those that don't
     assert std.sync.Mutex.into_inner(move blocked) == [.NotAllowed("b.example")]
 }
 
-/// None when the text is no address.
-priv fn is_public(text: str) -> Option<bool> {
-    let address = std.sys.IpAddr.parse(text) catch { std.Malformed => return .None }
-    .Some(is_public_address(address))
-}
-
 test "addresses of the public internet are told apart from all others" {
     for text in [
         "1.1.1.1", "8.8.8.8", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "172.15.255.255", "172.32.0.0",
         "192.167.255.255", "192.169.0.0", "168.63.129.17", "223.255.255.255", "2606:4700::1111", "2a00:1450:4001::1",
         "2001:200::1", "3ffe::1",
     ] {
-        assert is_public(text) == .Some(true)
+        assert is_public_address(std.sys.IpAddr.parse(text)?)
     }
     for text in [
         "0.0.0.0", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "127.255.255.255", "168.63.129.16",
@@ -42,7 +36,7 @@ test "addresses of the public internet are told apart from all others" {
         "::", "::1", "::ffff:127.0.0.1", "::ffff:8.8.8.8", "64:ff9b::7f00:1", "fc00::1", "fd12::1", "fe80::1", "ff02::1",
         "2001::1", "2001:1ff::1", "2001:db8::1", "2002:7f00:1::", "3fff::1", "3fff:fff::1",
     ] {
-        assert is_public(text) == .Some(false)
+        assert !is_public_address(std.sys.IpAddr.parse(text)?)
     }
 }
 

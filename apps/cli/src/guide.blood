@@ -38,8 +38,9 @@ const HELP: str = """
     Virtual machines
       purgatory run --vm COMMAND                run it in a Linux of its own instead of in the sandbox of macOS
       purgatory vm start [ID] [OPTION...]       let the machine of a sandbox stay on, for several commands at once
-                                                and for servers. Without an ID, it makes a new sandbox. The options
-                                                are those of run, and count for everything in the machine.
+                                                and for servers. Without an ID, it makes a new sandbox. It takes
+                                                the options --allow, --listen, --key, --auth codex and those for
+                                                the log of a new sandbox, for everything in the machine.
                                                 --with PID turns it off when this program ends
       purgatory vm stop [ID]                    turn it off, with what runs in it. Its files stay
       purgatory vm setup [--yes]                get what they need, once. It shows the parts and asks first.
@@ -115,7 +116,8 @@ priv fn help_on(command: str) -> str {
     if lines.is_empty() { return HELP }
     for part in HELP.split("\n\n") {
         let commands: Vec<str> = if part.starts_with("Options for run, exec") { ["run", "exec", "mcp"] }
-            else if part.starts_with("Options for the log") || part.starts_with("Options for a new sandbox") { ["run", "exec", "create", "mcp"] }
+            else if part.starts_with("Options for the log") { ["run", "exec", "create", "mcp"] }
+            else if part.starts_with("Options for a new sandbox") { ["run", "create", "mcp"] }
             else if part.starts_with("Options for run and exec count") { ["run", "exec"] }
             else { [] }
         if commands.contains(command) { lines.push("\n${part.trim()}") }
@@ -136,7 +138,7 @@ priv fn drawn_help(command: str, ink: Ink, terminal_cols: u64) -> str {
     if terminal_cols == 0 { return "$help\n" }
     let cols = std.num.min(terminal_cols, WIDEST_HELP)
     let text = if help == HELP { "${name_and_version(ink)}\n${ink.paint(BAD, std.text.repeat("━", 5))}${ink.paint(QUIET, std.text.repeat("─", cols.saturating_sub(5)))}\n\n" } else { "" }
-    let lines = [line.clone() for line in help.lines()]
+    let lines = help.lines()
     let at: u64 = 0
     while at < lines.len() {
         let line = lines[at]
@@ -323,7 +325,7 @@ const GUIDE: str = """
     `purgatory vm setup --yes --digest DIGEST` with the `digest` of the plan. With MCP, the tool `setup_vm` does the same.
     When it fails or was stopped, start it again. It goes on where it stopped.
 
-    For Claude Code, Codex and pi, the setup can also get the version for Linux. `--agents codex,pi` names them, `--agents none`
+    For Claude Code, Codex and Pi, the setup can also get the version for Linux. `--agents codex,pi` names them, `--agents none`
     leaves them out, and otherwise it gets those that the user has, in the same version. Give the same `--agents` for the plan
     and for the setup. The tool `setup_vm` gets only those in `agents`.
 
@@ -359,8 +361,6 @@ const GUIDE: str = """
         purgatory accept ID    or  purgatory discard ID
         purgatory accept ID src/a.ts docs    # only these, and the sandbox stays with the others
 
-    With MCP, read the current patches with `diff` on this connection before calling `accept`. A list or preview
-    doesn't count. If a command ran during the diff or changed something afterwards, read the changes again.
     On the command line, `accept` checks against the last plain `purgatory diff` if there was one. Without one, it
     takes everything. With `--json` or `--digest`, pass the digest explicitly with `purgatory accept ID --digest DIGEST`.
 

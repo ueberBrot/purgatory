@@ -501,8 +501,6 @@ priv fn check_stories(seed: u64, tale: Tale) needs { Machine, std.r#test.Asserts
             }
         } catch {
             std.sys.IoError { kind, path } => { t.show(kind.message(), path); false }
-            Error.OriginalChanged { paths, .. } | Error.BothChanged { paths, .. } | Error.InTheWay(paths) => { t.show("refused", paths); false }
-            Error.NothingChanged { path, .. } => { t.show("nothing at", path); false }
             std.NotFound => { t.show("not found", home); false }
             std.Malformed { .. } | std.json.Bad { .. } => { t.show("malformed", home); false }
             problem => { t.show("failed", problem.trouble().problem); false }

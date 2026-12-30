@@ -242,7 +242,7 @@ priv fn serve_mcp(options: ServerOptions) needs { Machine } fails { std.sys.IoEr
             if !monitor.roots.is_empty() || !monitor.logs.is_empty() { wait = std.num.min(wait, FOLLOW_EVERY_NS) }
             let count = std.sys.Poll.wait(mut poller, mut ready, .Some(wait)) catch { std.sys.IoError { .. } => break }
             if count == 0 { continue }
-            if monitor.pipe.is_some() { read_updates(mut monitor, mut subs, output, options.read_only) }
+            read_updates(mut monitor, mut subs, output, options.read_only)
             if !ready.any({ event => event.token.raw == 0 }) { continue }
             chunk.clear()
             let read = chunk.read_from_borrowed_fd_upto(input.borrow(), READ_AT_ONCE) catch { std.os.Errno { .. } => 0 }
@@ -389,9 +389,8 @@ priv fn asked_by(request: jsonrpc.Request, options: ServerOptions, tools: Catalo
             .Level { id, level: log_level(setting.level)? }
         }
         "ping" if !modern => .Answer(jsonrpc.Response.ok(id, NoSettings {})),
-        "tools/list" if available => .Answer(jsonrpc.Response { id, outcome: tools.tool_list.clone() }),
-        "tools/list" => .Answer(jsonrpc.Response.ok(id, ToolList { tools: [] })),
-        "events/list" if modern => .Answer(jsonrpc.Response { id, outcome: tools.event_list.clone() }),
+        "tools/list" => .Answer(jsonrpc.Response.ok(id, ToolList { tools: if available { tools.tools.clone() } else { [] } })),
+        "events/list" if modern => .Answer(jsonrpc.Response.ok(id, event_list())),
         "events/stream" | "events/poll" | "subscriptions/listen" if modern => .Subscribe(request.clone()),
         "resources/subscribe" | "resources/unsubscribe" if !modern => .Subscribe(request.clone()),
         "resources/templates/list" => .Answer(jsonrpc.Response.ok(id, Templates {})),

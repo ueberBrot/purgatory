@@ -11,20 +11,14 @@ priv struct Talk {
 
 /// Whether anything came. None when the command sends nothing more.
 priv fn Talk.hear(mut talk: Talk, client: std.os.Fd) -> Option<bool> needs { std.sys.Net } fails { std.sys.IoError } {
-    let read = std.sys.Net.recv_upto(client, mut talk.heard, MOVED_AT_ONCE) catch {
-        std.sys.IoError { kind, .. } if kind is .WouldBlock => return .Some(false),
-        _ => ?,
-    }
+    let read = when_ready(try std.sys.Net.recv_upto(client, mut talk.heard, MOVED_AT_ONCE))? ?? return .Some(false)
     if read == 0 { .None } else { .Some(true) }
 }
 
 /// Sends what the client takes now. Whether it took something.
 priv fn Talk.say(mut talk: Talk, client: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     if talk.sent == talk.said.len() { return false }
-    let sent = std.sys.Net.send_from(client, talk.said, talk.sent) catch {
-        std.sys.IoError { kind, .. } if kind is .WouldBlock => return false,
-        _ => ?,
-    }
+    let sent = when_ready(try std.sys.Net.send_from(client, talk.said, talk.sent))? ?? return false
     talk.sent += sent
     if talk.sent == talk.said.len() {
         talk.said.clear()
@@ -146,11 +140,8 @@ priv fn Talk.relay(mut talk: Talk, mut session: tls.Session, client: std.os.Fd, 
         }
         if talk.said.is_empty() {
             if is_open { answer.clear() }
-            let has_ended = false
-            let has_come = try { has_ended = std.sys.Net.recv_upto(line, mut answer, MOVED_AT_ONCE)? == 0; true } catch {
-                std.sys.IoError { kind, .. } if kind is .WouldBlock => false,
-                _ => ?,
-            }
+            let came = when_ready(try std.sys.Net.recv_upto(line, mut answer, MOVED_AT_ONCE))?
+            let has_ended = came == .Some(0)
             if is_open || has_ended {
                 if !answer.is_empty() { talk.tell(mut session, answer.view_of())? }
             } else if settled(answer) is .Some(given) {
@@ -158,7 +149,7 @@ priv fn Talk.relay(mut talk: Talk, mut session: tls.Session, client: std.os.Fd, 
                 talk.tell(mut session, given.view_of())?
             }
             if has_ended { return }
-            moved = moved || has_come
+            moved = moved || came.is_some()
         }
         if moved { continue }
         if !waiter.wait(if is_gone { .Some(HEAD_SECONDS) } else { .None }) { return }
