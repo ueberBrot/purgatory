@@ -541,6 +541,9 @@ test("a stopped run ends, even if nobody reads its last notes", async ({
   }
 });
 
+const NO_FOLDERS = Array.from({ length: 10_000 }, (_, at) => `/no/${at}`);
+const SLOW_START = `PATH=${NO_FOLDERS.join(":")}:/usr/bin:/bin`;
+
 test("a run that is stopped before its command starts accepts nothing", async ({
   world: { env, logs, project },
 }) => {
@@ -552,11 +555,11 @@ test("a run that is stopped before its command starts accepts nothing", async ({
     })
   );
 
-  const child = spawn(PURGATORY, ["run", "--accept", "touch", "marker"], {
-    env,
-    cwd: project,
-    stdio: "ignore",
-  });
+  const child = spawn(
+    PURGATORY,
+    ["run", "--accept", "--env", SLOW_START, "touch", "marker"],
+    { env, cwd: project, stdio: "ignore" }
+  );
 
   const ended = once(child, "exit");
   let found = old;
@@ -586,12 +589,9 @@ test("a command that is stopped before it starts never runs", async ({
   const before = statSync(log).size;
   let size = before;
 
-  const folders = Array.from({ length: 10_000 }, (_, index) => `/no/${index}`);
-  const slow = `PATH=${folders.join(":")}:/usr/bin:/bin`;
-
   const child = spawn(
     PURGATORY,
-    ["exec", stdout.trim(), "--env", slow, "true"],
+    ["exec", stdout.trim(), "--env", SLOW_START, "true"],
     { env, cwd: project, stdio: "ignore" }
   );
 
