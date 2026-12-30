@@ -2,7 +2,9 @@
 
 [Purgatory](https://www.npmjs.com/package/@ueberbrot/purgatory) runs commands and coding agents in a sandbox, on a copy of your project. Nothing changes until you accept. This package makes the sandbox a service for [Effect](https://effect.website) 4.2 or later.
 
-> **Do not use Purgatory in production, and do not rely on it for security isolation**, for example to contain hostile code. Purgatory is written in [Blood](https://github.com/anomalyco/blood), a new language that is not stable yet. Commands, settings, and file formats of Purgatory can change without notice too. Nobody has reviewed the security of Blood or Purgatory.
+> **Do not use Purgatory to contain hostile code.** It protects your project from an agent's mistakes, but a command in the sandbox can still read many of your other files. Nobody has reviewed the security of Purgatory or of [Blood](https://github.com/anomalyco/blood), the new language it is written in. Read [Limits](https://ueberbrot.github.io/purgatory/docs/limits/) first.
+>
+> Commands, settings, and file formats can still change between versions.
 
 ```sh
 npm install @ueberbrot/purgatory-effect effect
