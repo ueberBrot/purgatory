@@ -116,9 +116,13 @@ priv fn kept_text(data: KeptData) -> str {
     "${if count == 1 { "1 sandbox" } else { "$count sandboxes" }}, the logs, the keys and the settings$parts"
 }
 
-/// A line for each sandbox with changes that aren't in the project, as far as anybody can tell.
-priv fn unaccepted(data: KeptData) -> Vec<str> needs { Machine } {
-    let lines = ["${box.id}  ${plain_text.named(box.original)}" for box in data.boxes if (try has_changes(box)).ok() ?? true]
+/// A line for each sandbox with changes or commits that aren't in the project, as far as anybody can tell.
+priv fn unaccepted(data: KeptData, home: str) -> Vec<str> needs { Machine } {
+    let lines: Vec<str> = []
+    for box in data.boxes {
+        if (try review_with_history(box, home)).ok() is .Some(review) && review.changes.is_empty() && review.left_out.is_empty() && review.history.is_empty() { continue }
+        lines.push("${box.id}  ${plain_text.named(box.original)}")
+    }
     for id in data.unread { lines.push("$id  from another version, which has to show them") }
     lines
 }

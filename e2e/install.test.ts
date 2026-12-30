@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { arch, platform } from "node:process";
 
-import { expect } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 import { PURGATORY } from "./build-purgatory.ts";
 import { test as base } from "./world.ts";
@@ -317,7 +317,23 @@ test("an uninstalled Purgatory is gone, also from the agents, but keeps the sand
   const calls = await replaceAgents(bin);
   const data = path.join(env.HOME ?? "", ".purgatory");
   const purgatory = await installOwn(world);
-  await run(purgatory, ["create"]);
+  const { stdout: id } = await run(purgatory, ["create"]);
+  const copy = path.join(data, id.trim(), "project");
+  const wait = "touch began; until [ -e go ]; do sleep 0.1; done";
+  const command = run(purgatory, ["exec", id.trim(), "sh", "-c", wait]);
+
+  await vi.waitFor(() => {
+    expect(existsSync(path.join(copy, "began"))).toBeTruthy();
+  }, 10_000);
+
+  const early = await run(purgatory, ["uninstall"]);
+
+  expect(early.status).toBe(125);
+  expect(early.stderr).toContain("A command is still running in sandbox");
+  expect(existsSync(purgatory)).toBeTruthy();
+
+  await writeFile(path.join(copy, "go"), "");
+  await command;
   const removed = await run(purgatory, ["uninstall"]);
 
   expect(removed.status).toBe(0);
