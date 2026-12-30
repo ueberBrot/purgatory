@@ -8,7 +8,7 @@ import type {
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type { StdioServerParameters } from "@modelcontextprotocol/client/stdio";
 
-import { folderOf, programOf, PurgatoryError } from "./call.ts";
+import { folderOf, holds, programOf, PurgatoryError } from "./call.ts";
 import type { PurgatoryProject } from "./call.ts";
 import { accessFor } from "./commands.ts";
 import type { SandboxOptions } from "./commands.ts";
@@ -99,32 +99,17 @@ export const resourceUri = (sandbox: string, view: SandboxView) => {
   return `purgatory://sandbox/${sandbox}/${view}`;
 };
 
-const isFlag = (value: unknown): value is boolean =>
-  value === true || value === false;
+const isState = (value: unknown): value is SandboxState =>
+  holds(value, ["logging", "running", "sandbox"]);
 
 const sandboxState = (sandbox: string, text: string) => {
   const value: unknown = JSON.parse(text);
 
-  if (
-    !(value instanceof Object) ||
-    !("sandbox" in value) ||
-    value.sandbox !== sandbox
-  ) {
+  if (!isState(value) || value.sandbox !== sandbox) {
     throw new PurgatoryError("Unexpected sandbox state.", "unknown_answer");
   }
 
-  if (!("logging" in value) || !("running" in value)) {
-    throw new PurgatoryError("Incomplete sandbox state.", "unknown_answer");
-  }
-
-  if (!isFlag(value.logging) || !isFlag(value.running)) {
-    throw new PurgatoryError(
-      "Expected boolean logging and running flags.",
-      "unknown_answer"
-    );
-  }
-
-  return { sandbox, logging: value.logging, running: value.running };
+  return value;
 };
 
 const savedEvents = (sandbox: string, text: string) =>

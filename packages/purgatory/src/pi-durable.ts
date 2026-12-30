@@ -20,10 +20,7 @@ import { findPlace, seenFromInside } from "./folders.ts";
 import { createSandbox, openSandbox } from "./sandbox.ts";
 import type { Sandbox } from "./sandbox.ts";
 
-/**
- * The log of a sandbox names only Pi's daemon and the hosts that were blocked. What Pi's tools do is in the storage of
- * Pi Durable.
- */
+/** The log of a sandbox has the blocked hosts, but not what Pi's tools do. That is in the storage of Pi Durable. */
 export interface PurgatoryEnvOptions extends Omit<
   SandboxOptions,
   "keys" | "logOutput"

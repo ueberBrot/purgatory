@@ -180,7 +180,7 @@ test.for([
   "a Purgatory for every project goes through what installed it: $install",
   async ({ bin, install: [manager = "", ...options] }, { registry, world }) => {
     const { env, run } = world;
-    const home = env.HOME ?? "";
+    const home = env.HOME;
     const purgatory = path.join(home, bin, "purgatory");
     env.npm_config_registry = registry.url;
     env.npm_config_prefix = path.join(home, "node");

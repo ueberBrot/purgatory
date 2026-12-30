@@ -70,10 +70,10 @@ export default defineConfig({
       check: [
         "blood check --all-errors",
         "blood lint",
+        "vp run site:check",
         "vp check",
         "vp run semguard",
         "vp run spock",
-        "vp run site:check",
       ],
       deps: "taze",
       pack: "vpx scripts/pack.ts",

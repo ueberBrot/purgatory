@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { RequestListener } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { platform } from "node:process";
@@ -30,7 +32,7 @@ interface Ran {
 
 export interface World {
   configure: (settings: string) => Promise<void>;
-  env: Record<string, string>;
+  env: Record<string, string> & { HOME: string; PATH: string };
   git: (...args: string[]) => Promise<string>;
   logs: string;
   purgatory: (...args: string[]) => Promise<Ran>;
@@ -48,6 +50,23 @@ export const makeTemp = async () => {
 
 export const removeTemp = async (at: string) => {
   await rm(at, { force: true, maxRetries: 20, recursive: true });
+};
+
+export const serve = async (answer: RequestListener) => {
+  const server = createServer(answer);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  const port = address instanceof Object ? address.port : 0;
+
+  return {
+    stop: async () => {
+      server.closeAllConnections();
+      server.close();
+      await once(server, "close");
+    },
+    url: `http://127.0.0.1:${port}`,
+  };
 };
 
 const withWorld = async (use: (world: World) => Promise<void>) => {

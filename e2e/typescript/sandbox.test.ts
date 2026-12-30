@@ -43,7 +43,7 @@ test("an app runs commands in a copy, and the project stays as it is", async ({
   });
 
   expect(sandbox.project).toBe(project);
-  expect(sandbox.path).toContain(path.join(env.HOME ?? "", ".purgatory"));
+  expect(sandbox.path).toContain(path.join(env.HOME, ".purgatory"));
 
   const line = await sandbox.run(
     'mkdir src; echo changed > notes.txt; echo "$ALWAYS$SECRET"; echo oops >&2; exit 3'
@@ -326,7 +326,7 @@ test("an app shows the changes, and accepts some before the others", async ({
 test("an app doesn't hold more than it can take", async ({
   world: { env, project },
 }) => {
-  const purgatory = path.join(env.HOME ?? "", "purgatory");
+  const purgatory = path.join(env.HOME, "purgatory");
   const script = "#!/bin/sh\nexec head -c 140000000 /dev/zero\n";
   await writeFile(purgatory, script, { mode: 0o755 });
 

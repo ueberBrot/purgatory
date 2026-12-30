@@ -334,10 +334,6 @@ const watchOnMac = (root: string, folder: boolean, onChange: OnChange) => {
         }
       }
     }
-
-    if (!seen.complete) {
-      seen.marks.clear();
-    }
   };
 
   const stop = watchOnce(

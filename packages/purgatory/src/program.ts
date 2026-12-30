@@ -10,5 +10,3 @@ export const installedProgram = () => {
     return null;
   }
 };
-
-export const anyProgram = () => installedProgram() ?? "purgatory";

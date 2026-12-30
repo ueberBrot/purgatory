@@ -52,11 +52,7 @@ interface Opened {
   watchers: Set<() => void>;
 }
 
-interface Bridges {
-  close: (port: number) => void;
-  open: (port: number) => void;
-  urlOf: (bridge: URL) => string;
-}
+type Bridges = Pick<Relay, "close" | "open" | "urlOf">;
 
 const bridgesOf = new WeakMap<SandboxHandle, Bridges>();
 
@@ -85,11 +81,6 @@ const endRelay = async (id: string) => {
 // WARNING: Purgatory can't stop its command when it is killed itself, so only these signals reach it.
 const isGentle = (signal: NodeJS.Signals | number | undefined) =>
   ["SIGHUP", "SIGINT", "SIGTERM", 1, 2, 15].includes(signal ?? "");
-
-type Run = (
-  command: Command,
-  only?: CommandOptions
-) => ChildProcessWithoutNullStreams;
 
 const writeOrEnd = async (
   child: ChildProcessWithoutNullStreams,
@@ -440,7 +431,7 @@ export const purgatorySandbox = (options: SandboxOptions) => {
     { id, path: project }: SandboxPlace,
     given: Record<string, string> = {}
   ) => {
-    const variables = new Map(Object.entries(given));
+    let variables = { ...given };
     const ports = new Set<number>();
 
     let bridges: Bridges = {
@@ -490,12 +481,15 @@ export const purgatorySandbox = (options: SandboxOptions) => {
         : path.join(project, path.isAbsolute(at) ? inside : at);
     };
 
-    const run: Run = (command, { cwd = ".", env, ...only } = {}) =>
+    const run = (
+      command: Command,
+      { cwd = ".", env, ...only }: CommandOptions = {}
+    ) =>
       commands.start(command, {
         ...only,
         allow: [...ports].map((port) => `localhost:${port}` as const),
         cwd: path.relative(project, locate(cwd)) || ".",
-        env: { ...Object.fromEntries(variables), ...env },
+        env: { ...variables, ...env },
       });
 
     const completeIn = async (
@@ -586,10 +580,7 @@ export const purgatorySandbox = (options: SandboxOptions) => {
       },
       env: {
         set: async (added) => {
-          for (const [name, value] of Object.entries(added)) {
-            variables.set(name, value);
-          }
-
+          variables = { ...variables, ...added };
           await Promise.resolve();
         },
       },
@@ -633,12 +624,9 @@ export const purgatorySandbox = (options: SandboxOptions) => {
       signal?.throwIfAborted();
       const sandbox = await makePlace(options);
 
-      if (signal?.aborted === true) {
-        await discardPlace(options, sandbox.id);
-        signal.throwIfAborted();
-      }
-
       try {
+        signal?.throwIfAborted();
+
         return await open(sandbox, env);
       } catch (error) {
         await destroy(sandbox.id);

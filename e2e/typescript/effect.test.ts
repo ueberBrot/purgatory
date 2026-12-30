@@ -24,11 +24,8 @@ import type {
   RunResult,
 } from "../../packages/purgatory-effect/src/index.ts";
 import { PURGATORY } from "../build-purgatory.ts";
-import { cloneParts, hasMachines } from "../machine/parts.ts";
+import { canHaveMachines, cloneParts, hasMachines } from "../machine/parts.ts";
 import { test } from "../world.ts";
-
-const canHaveMachines =
-  process.platform === "darwin" && process.arch === "arm64";
 
 test("an effect accepts what a command changed, and leaves no sandbox", async ({
   world: { notes, project },
