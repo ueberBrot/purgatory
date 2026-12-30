@@ -29,6 +29,17 @@ pub enum Error {
     SetupFailed { problem: vm_parts.Problem }
     MachineBusy { id: str }
     NotInMachine { option: str }
+    /// It stays on, so nobody can review or delete the sandbox yet.
+    MachineOn { id: str }
+    /// It was turned off while a command wanted to use it.
+    MachineGone { id: str }
+    /// It stays on, and a command lacks these. With `options`, it would have everything.
+    OtherMachine { id: str, missing: Vec<str>, options: Vec<str> }
+    MachineFailed { reason: str }
+    /// What the Purgatory that looks after the machine said.
+    KeeperFailed { code: Code, problem: str, fix: str }
+    MachineStopped { status: u8 }
+    NoMachine { id: str }
     NoSandbox { project: str }
     SeveralSandboxes { ids: Vec<str> }
     UnknownSandbox { id: str }
@@ -129,7 +140,11 @@ pub fn Error.code(e: Error) -> Code {
         .NoMachinesHere => .SandboxUnavailable,
         .NotAgreed(_) => .NotAgreed,
         .SetupFailed(problem) => if problem is .Cancelled { .Stopped } else { .SetupFailed },
-        .MachineBusy(_) => .StillRunning,
+        .MachineBusy(_) | .MachineOn(_) | .OtherMachine { .. } => .StillRunning,
+        .MachineFailed(_) | .MachineGone(_) => .SandboxUnavailable,
+        .KeeperFailed { code, .. } => code,
+        .MachineStopped(_) => .Stopped,
+        .NoMachine(_) => .Misuse,
         .NotInMachine(_) => .Misuse,
         .NoSandbox(_) | .UnknownSandbox(_) => .UnknownSandbox,
         .SeveralSandboxes(_) | .AmbiguousId { .. } | .IdOrPath { .. } => .AmbiguousSandbox,
@@ -157,6 +172,12 @@ pub fn Error.code(e: Error) -> Code {
 pub fn Error.text(e: Error) -> str { coded_text(e.code(), e.trouble()) }
 
 pub fn coded_text(code: Code, trouble: plain_text.Trouble) -> str { "${trouble.text()}\n\ncode: ${code.word()}" }
+
+/// An option and its value as somebody can type them.
+priv fn typed(option: str) -> str {
+    let end = option.find(" ") ?? return option.clone()
+    "${option[0..end]} ${plain_text.shell_word(option[end + 1..option.len()].clone())}"
+}
 
 pub fn Error.trouble(e: Error) -> plain_text.Trouble {
     match e {
@@ -191,7 +212,17 @@ pub fn Error.trouble(e: Error) -> plain_text.Trouble {
         .NotAgreed(true) => plain_text.trouble_of("Nothing was downloaded, because the plan is another one by now.", "Read it again with 'purgatory vm setup --plan', and ask the user."),
         .NotAgreed(_) => plain_text.trouble_of("Nothing was downloaded, because nobody agreed to it.", "Read what it needs with 'purgatory vm setup --plan', and ask the user. If they agree: purgatory vm setup --yes"),
         .SetupFailed(problem) => problem.trouble(),
-        .MachineBusy(id) => plain_text.trouble_of("The virtual machine of sandbox $id is busy. It runs one command at a time.", "Wait until the command ends, or stop it where you started it."),
+        .MachineBusy(id) => plain_text.trouble_of("The virtual machine of sandbox $id is busy. It runs one command at a time.", "Wait until the command ends, or stop it where you started it. For several at once, let the machine stay on: purgatory vm start $id"),
+        .MachineOn(id) => plain_text.trouble_of("The virtual machine of sandbox $id is on, so what is in the sandbox can still change.", "Turn it off first: purgatory vm stop $id"),
+        .OtherMachine { id, missing, options } => plain_text.trouble_of(
+            "The virtual machine of sandbox $id is on without ${std.text.join(missing, " ")}. Everything in it shares what it may reach.",
+            "Turn it off, which ends what runs in it, and start it with everything that you need: purgatory vm stop $id && purgatory vm start $id ${std.text.join([typed(option) for option in options], " ")}",
+        ),
+        .MachineGone(id) => plain_text.trouble_of("The virtual machine of sandbox $id was turned off before the command ended.", "Run the command again. It gets a machine of its own then, unless you start one with 'purgatory vm start $id'."),
+        .MachineFailed(reason) => plain_text.trouble_of("The virtual machine couldn't be started. $reason", "Try again. If it happens again, run one command in it, which shows more: purgatory run --vm true"),
+        .KeeperFailed { problem, fix, .. } => plain_text.trouble_of(problem, fix),
+        .MachineStopped(_) => plain_text.trouble_of("Stopped, so the virtual machine is off.", "Start it again with 'purgatory vm start'."),
+        .NoMachine(id) => plain_text.trouble_of("Sandbox $id has no virtual machine.", "Only a new sandbox can get one: purgatory vm start"),
         .NotInMachine(option) => plain_text.trouble_of("$option doesn't work in a virtual machine.", "Leave it out, or make a sandbox without --vm."),
         .NoSandbox(project) => plain_text.trouble_of("$project has no sandbox.", "Make one with 'purgatory run COMMAND'. 'purgatory list' shows those of other folders."),
         .SeveralSandboxes(ids) => plain_text.trouble_of("This folder has several sandboxes: ${std.text.join(ids, ", ")}", "Add the ID of the one you mean, such as ${ids[0]}."),

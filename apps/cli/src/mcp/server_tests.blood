@@ -108,6 +108,8 @@ test "a client learns how virtual machines are set up only where it gets them" {
     let options = ServerOptions { isolation: .Vm }
     assert tool_names(tools_for(options)).contains("setup_vm") && !tool_names(tools_for(ServerOptions {})).contains("setup_vm")
     assert std.text.join(create_call(options).args, " ") == "create --json --vm"
+    let allowing = ServerOptions { launch: ["--allow", "npm", "--env", "A=b", "--env=C", "--listen=3000"], ..options.clone() }
+    assert Tool.Start.call("ab12", allowing) is .Some(start) && start.args == ["vm", "start", "ab12", "--allow", "npm", "--listen=3000"] && command_line(.Stop) == "vm stop ab12"
     let plan = wish_of(ToolCall { name: "setup_vm", arguments: .None }, tools_for(options))?
     assert plan.tool == .SetUp { agreed: .None, without_homebrew: false, agents: [] } && command_line(plan.tool) == ""
     let arguments = "{\"agreed_digest\":\"ab\",\"without_homebrew\":true,\"agents\":[\"codex\",\"pi\"]}"

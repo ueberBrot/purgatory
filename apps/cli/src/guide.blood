@@ -37,6 +37,11 @@ const HELP: str = """
 
     Virtual machines
       purgatory run --vm COMMAND                run it in a Linux of its own instead of in the sandbox of macOS
+      purgatory vm start [ID] [OPTION...]       let the machine of a sandbox stay on, for several commands at once
+                                                and for servers. Without an ID, it makes a new sandbox. The options
+                                                are those of run, and count for everything in the machine.
+                                                --with PID turns it off when this program ends
+      purgatory vm stop [ID]                    turn it off, with what runs in it. Its files stay
       purgatory vm setup [--yes]                get what they need, once. It shows the parts and asks first.
                                                 --plan only shows them, and --json is for programs.
                                                 --digest DIGEST agrees only to the plan with this digest.
@@ -292,8 +297,24 @@ const GUIDE: str = """
     With `purgatory run --vm`, a sandbox gets a Linux of its own, with git, Node.js, Python and a C compiler. `sudo` works
     there without a password, so with `--allow deb.debian.org` you can install packages. They stay for the next `exec`.
     Programs that were built for macOS don't run in it, also not those in `node_modules`, so install the packages of the
-    project again. One command at a time runs in a machine. `--auth ssh`, `--macos-certificates` and `--allow localhost`
+    project again. `--auth ssh`, `--macos-certificates` and `--allow localhost`
     without a port don't work with it.
+
+    A machine ends with its command, and takes one command at a time. For more, let it stay on:
+
+        purgatory vm start ID --allow npm --listen 3000
+        purgatory exec ID sh -c 'nohup npm run dev > dev.log 2>&1 &'
+        purgatory exec ID npm test
+        purgatory vm stop ID
+
+    `exec` then takes a tenth of a second, up to 32 commands run at once, and what they leave in the background goes on. Send
+    its output to a file as above, because it ends when it writes to the output of a command that is gone. A command that is
+    stopped takes its background processes along. The options of `vm start` count for everything in the machine, and `exec` needs none of them.
+    If a command asks for more, it is refused with `still_running`, and the fix names the commands that start the machine
+    again with more. That ends what runs in it, so give all options at once. While the machine is on, you can see the changes,
+    but not accept or discard them. It uses memory until `vm stop`, so turn it off at the end.
+    With MCP, the tools `start_vm` and `stop_vm` do the same. There, the machine gets what the user allowed the server, and it
+    goes off when the connection ends.
 
     The code `vm_not_ready` means that the parts for machines are missing. `purgatory vm setup --plan --json` lists them with
     their sources and sizes, and downloads nothing. Show that to the user. Only if they agree, run
@@ -318,7 +339,7 @@ const GUIDE: str = """
     - On macOS, a new `pip` fails to check certificates. Use `uv`, or pass `--env PIP_USE_DEPRECATED=legacy-certs`.
     - On macOS, file watchers get no events. Let them poll, for example with `CHOKIDAR_USEPOLLING=1`.
     - Swift and Xcode cannot build.
-    - Background processes end with the command that started them.
+    - Background processes end with the command that started them, except in a machine that stays on.
 
     ## Exit status
 

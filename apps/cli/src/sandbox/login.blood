@@ -92,7 +92,7 @@ priv fn take_back_login(box: Sandbox, home: str)
     needs { SessionReading, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random } fails { Error, std.sys.IoError }
 {
     if !std.sys.Fs.exists(box.lent())? { return }
-    let lock = hold_sandbox(box, .ExclusiveNonBlocking) catch { Error.StillRunning(_) => return, _ => ? }
+    let lock = hold_sandbox(box, .ExclusiveNonBlocking) catch { Error.StillRunning(_) | Error.MachineOn(_) => return, _ => ? }
     defer std.sys.Fs.close_quiet(move lock)
     // Another command may have done it, and let go of the sandbox just now.
     if !std.sys.Fs.exists(box.lent())? { return }

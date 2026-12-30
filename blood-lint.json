@@ -1,1 +1,1 @@
-{ "affine": ["purgatory.OpenLog"] }
+{ "affine": ["microvm.Watch", "purgatory.OpenLog"] }

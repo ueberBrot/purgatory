@@ -109,7 +109,7 @@ export interface SandboxOptions extends Access, PurgatoryProject {
   /** Whether the log of a new sandbox also holds what the commands write. That can contain secrets. */
   logOutput?: boolean;
   /**
-   * Gives a new sandbox a Linux virtual machine, and runs all its commands there, one at a time. It needs `setUpMachines` or
+   * Gives a new sandbox a Linux virtual machine, and runs all its commands there, one at a time unless you call `startMachine`. It needs `setUpMachines` or
    * `purgatory vm setup` once, or else rejects with the code `vm_not_ready`. Logins for SSH, `localhost` without a port, and
    * `macosCertificates` do not work there.
    */
@@ -136,6 +136,9 @@ export interface CommandOptions extends Access {
   /** Ends the command, for example `AbortSignal.timeout(60_000)`. */
   signal?: AbortSignal;
 }
+
+/** What everything in a virtual machine gets that stays on, on top of what the sandbox allows. */
+export type MachineAccess = Omit<Access, "env" | "macosCertificates">;
 
 const PURGATORYS_OWN =
   /^(?:TMPDIR|TMP|TEMP|CLAUDE_CODE_TMPDIR|XDG_RUNTIME_DIR|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|NODE_USE_ENV_PROXY)$/u;

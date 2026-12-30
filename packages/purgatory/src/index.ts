@@ -14,6 +14,7 @@ export type {
   KnownKey,
   KnownKeyName,
   Login,
+  MachineAccess,
   OtherKey,
   SandboxOptions,
 } from "./commands.ts";

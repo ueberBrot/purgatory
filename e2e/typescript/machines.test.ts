@@ -1,9 +1,11 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, expectTypeOf } from "vite-plus/test";
 
 import {
   createSandbox,
+  listSandboxes,
   planMachines,
   setUpMachines,
 } from "../../packages/purgatory/src/index.ts";
@@ -65,6 +67,66 @@ test.skipIf(!hasMachines)(
     const { changes } = await sandbox.changes();
 
     expect(changes.map((change) => change.path)).toStrictEqual(["a.txt"]);
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "an app runs several commands at once in a machine that stays on",
+  async ({ world: { logs, project } }) => {
+    await cloneParts(path.dirname(logs));
+
+    await using sandbox = await createSandbox({
+      project,
+      env: { GREETING: "hello" },
+      purgatory: PURGATORY,
+      vm: true,
+    });
+
+    await sandbox.startMachine({ listen: [38_418] });
+
+    const wait =
+      'echo $GREETING > "$0"; until [ -e "$1" ]; do sleep 0.1; done; cat "$1"';
+
+    const both = await Promise.all([
+      sandbox.run(["sh", "-c", wait, "one", "two"]),
+      sandbox.run(["sh", "-c", wait, "two", "one"]),
+    ]);
+
+    expect(both.map(({ stdout }) => stdout)).toStrictEqual([
+      "hello\n",
+      "hello\n",
+    ]);
+
+    const more = await sandbox.run("true", { allow: ["npm"] });
+
+    expect(more.exitCode).toBe(125);
+    expect(more.stderr).toContain("code: still_running");
+
+    const early = await sandbox.changes();
+
+    await expect(sandbox.accept(early)).rejects.toMatchObject({
+      code: "still_running",
+    });
+
+    await sandbox.stopMachine();
+    await sandbox.accept(await sandbox.changes());
+
+    await expect(readFile(path.join(project, "one"), "utf-8")).resolves.toBe(
+      "hello\n"
+    );
+  }
+);
+
+test.skipIf(!hasMachines)(
+  "a sandbox can be discarded while its machine is on",
+  async ({ world: { logs, project } }) => {
+    await cloneParts(path.dirname(logs));
+    const options = { project, purgatory: PURGATORY };
+    const sandbox = await createSandbox({ ...options, vm: true });
+    await sandbox.startMachine();
+    await sandbox.discard();
+
+    await expect(listSandboxes(options)).resolves.toStrictEqual([]);
   }
 );
 

@@ -4,7 +4,7 @@ namespace purgatory
 const INSTRUCTIONS: str = "Runs commands in a sandboxed copy of the project, so they can't harm the user's files. Call run: the first call makes the copy, later calls go on in it. read, write and edit work on one file there. Call diff before accept. Only changes reviewed in this connection can enter the project. If the user wants to review them first, leave that to them: they run `purgatory accept ID` or `purgatory ui`. A blocked host needs the user too: they allow it with `purgatory mcp add AGENT --allow HOST` and start you again. Then pass the id of your sandbox to go on in it. More: `purgatory guide`."
 const READING_INSTRUCTIONS: str = "Shows what commands changed in sandboxed copies of this project, for example to review the work of another agent. diff answers the changes, read a file as it is now, and logs what ran. You can only read here. Whether the changes come into the project is up to others."
 
-const VM_INSTRUCTIONS: str = "Every sandbox here is a Linux virtual machine of its own, with git, Node.js, Python and a compiler, and `sudo apt-get install` works in it when the user allowed the host deb.debian.org. If a call says vm_not_ready, call setup_vm."
+const VM_INSTRUCTIONS: str = "Every sandbox here is a Linux virtual machine of its own, with git, Node.js, Python and a compiler, and `sudo apt-get install` works in it when the user allowed the host deb.debian.org. If a call says vm_not_ready, call setup_vm. A machine ends with its command, unless you call start_vm."
 
 priv fn instructions_for(server: ServerOptions) -> str {
     if server.read_only { READING_INSTRUCTIONS } else if server.isolation is .Vm { "$INSTRUCTIONS $VM_INSTRUCTIONS" } else { INSTRUCTIONS }
@@ -73,6 +73,16 @@ priv fn tools_for(server: ServerOptions) -> Catalog {
             name: "setup_vm", title: "Set up virtual machines",
             description: "Gets what the virtual machines need, once for this computer. Without arguments, it only answers what it would download, from where and how large, and changes nothing. Show that to the user and ask. Only when they agree, call it again with the digest from that answer. It can take some minutes. If it stops before the end, call it again, and it goes on.",
             input_schema: arguments_schema<SetupArguments>(), annotations: Hints { open_world_hint: true, ..changing },
+        })
+        tools.push(KnownTool {
+            name: "start_vm", title: "Keep the virtual machine on",
+            description: "Lets the virtual machine of the sandbox stay on. Then several runs can go on in it at once, each starts faster, and servers go on in the background when you start them like `nohup npm run dev > dev.log 2>&1 &`. While it is on, you can't accept or discard. It goes off with stop_vm, or when this connection ends.",
+            input_schema: arguments_schema<StartArguments>(), annotations: Hints { open_world_hint: true, ..changing },
+        })
+        tools.push(KnownTool {
+            name: "stop_vm", title: "Turn off the virtual machine",
+            description: "Turns off the virtual machine of the sandbox, and ends everything that runs in it. The files stay. Then call diff again before accept.",
+            input_schema: arguments_schema<StopArguments>(), annotations: changing,
         })
     }
     tools.append_move([
@@ -222,6 +232,20 @@ priv struct SetupArguments {
     agents: Vec<vm_parts.Agent> = []
 }
 
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct StartArguments {
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct StopArguments {
+    /// The id of a sandbox. Only needed when you made several, or to go on in one of an earlier session.
+    sandbox: Option<str>
+}
+
 /// What the client's model wants.
 @derive(Eq)
 pub enum Tool {
@@ -236,6 +260,9 @@ pub enum Tool {
     Discard
     /// Only shows the plan, unless the user agreed to one.
     SetUp { agreed: Option<str>, without_homebrew: bool, agents: Vec<vm_parts.Agent> }
+    /// Lets the machine stay on.
+    Start
+    Stop
 }
 
 /// Only fixed text goes to the progress display, never arguments or command output.
@@ -248,6 +275,8 @@ priv fn tool_action(tool: Tool) -> str {
         .Accept => "Accepting changes",
         .Discard => "Discarding sandbox",
         .SetUp => "Setting up virtual machines",
+        .Start => "Starting the virtual machine",
+        .Stop => "Turning off the virtual machine",
         .File { work: .Read, .. } => "Reading file",
         .File { work: .Write, .. } => "Writing file",
         .File { work: .Edit, .. } => "Editing file",
@@ -271,6 +300,14 @@ priv fn wish_of(call: ToolCall, tools: Catalog) -> ToolWish fails { jsonrpc.RpcE
         "setup_vm" => {
             let setup: SetupArguments = call.decoded(given)?
             ToolWish { tool: .SetUp { agreed: setup.agreed_digest, without_homebrew: setup.without_homebrew, agents: setup.agents.clone() }, sandbox: .None }
+        }
+        "start_vm" => {
+            let start: StartArguments = call.decoded(given)?
+            ToolWish { tool: .Start, sandbox: start.sandbox }
+        }
+        "stop_vm" => {
+            let stop: StopArguments = call.decoded(given)?
+            ToolWish { tool: .Stop, sandbox: stop.sandbox }
         }
         "run" => {
             let run: RunArguments = call.decoded(given)?
@@ -445,6 +482,12 @@ pub fn Tool.call(tool: Tool, id: str, options: ServerOptions, digest: Option<str
             if without_homebrew { args.push("--without-homebrew") }
             PurgatoryCall { args, seconds: SETUP_SECONDS, tells_steps: true }
         }
+        .Start => {
+            let args: Vec<str> = ["vm", "start", id.clone()]
+            args.append_move(machine_options(options.launch))
+            PurgatoryCall { args }
+        }
+        .Stop => PurgatoryCall { args: ["vm", "stop", id.clone()] },
         .Discard => PurgatoryCall { args: ["discard", id.clone()], starts_with_summary: true },
     }
     .Some(call)

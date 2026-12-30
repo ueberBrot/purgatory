@@ -49,9 +49,12 @@ pub fn Gates.server(gates: Gates, port: u16) -> str { "${gates.folder}/at-$port"
 priv fn make_gates() -> Gates needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let folder = "/tmp/purgatory-${random_id()?}"
     std.sys.Fs.create_dir_mode(folder, PRIVATE)?
-    // The program that runs Purgatory's tests isn't Purgatory.
-    let purgatory = if std.sys.Env.var(TESTED_PROGRAM) is .Some(path) { path } else { platform.own_path()? }
-    Gates { folder, purgatory }
+    Gates { folder, purgatory: own_program()? }
+}
+
+/// The path of Purgatory. The program that runs its tests isn't Purgatory.
+priv fn own_program() -> str needs { std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if std.sys.Env.var(TESTED_PROGRAM) is .Some(path) { path } else { platform.own_path()? }
 }
 
 /// Listens for those who come through the gates: a socket that hears when the sandbox stands, then one for each port in

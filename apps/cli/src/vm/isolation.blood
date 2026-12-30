@@ -24,9 +24,11 @@ priv fn files_for_machines(purgatory: str) -> Option<vm_parts.MachineFiles> need
 /// The machine's own disk, with everything that commands installed.
 pub fn Sandbox.disk(box: Sandbox) -> str { "${box.root}/disk.raw" }
 
+pub fn Sandbox.disk_lock(box: Sandbox) -> str { "${box.root}/disk.lock" }
+
 /// Two machines can't write to one disk. Holds it until the answer is closed.
 priv fn hold_disk(box: Sandbox) -> std.os.Fd needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let fd = std.sys.Fs.open("${box.root}/disk.lock", .ReadWriteCreateNoFollow)?
+    let fd = std.sys.Fs.open(box.disk_lock(), .ReadWriteCreateNoFollow)?
     errdefer std.sys.Fs.close_quiet(move fd)
     try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)? } catch {
         std.sys.IoError { kind, .. } if kind is .WouldBlock => fail .MachineBusy(box.id.clone()),

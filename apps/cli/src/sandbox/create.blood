@@ -63,6 +63,15 @@ pub struct Description {
     pub project: str
     pub home: str
     pub temp: str
+    /// Whether its virtual machine is on. Nothing when that wasn't asked, or when it has none.
+    pub vm: Option<Power> = .None
+}
+
+@derive(Eq, Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Power {
+    On
+    Off
 }
 
 pub fn Sandbox.described(box: Sandbox) -> Description {

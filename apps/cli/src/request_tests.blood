@@ -169,7 +169,19 @@ test "virtual machines are set up only as somebody wants it" {
     assert parse_request(["vm", "setup", "--digest=ab"])? == .VmSetup(SetupWish { digest: .Some("ab") })
     assert parse_request(["vm", "setup", "--agents", "codex,pi,codex"])? == .VmSetup(SetupWish { agents: .These([.Codex, .Pi]) })
     assert parse_request(["vm", "setup", "--agents=none"])? == .VmSetup(SetupWish { agents: .These([]) })
-    for line in ["vm", "vm setup --agents", "vm setup --agents cursor", "vm setup --agents codex,", "vm remove", "vm setup now", "vm setup --allow npm", "vm setup --digest"] { assert complaint(line.split(" ")) != "" }
+    for line in ["vm", "vm setup --agents", "vm setup --agents cursor", "vm setup --agents codex,", "vm remove", "vm stop a b", "vm stop --json", "vm setup now", "vm setup --allow npm", "vm setup --digest"] { assert complaint(line.split(" ")) != "" }
+}
+
+test "a machine that stays on gets its options at the start" {
+    let launch = Launch { command: [], allow: [.Host("a.b")], listen: [3000] }
+    let options: Vec<str> = ["--allow", "a.b", "--listen=3000"]
+    assert parse_request(["vm", "start", "--allow", "a.b", "--json", "--listen=3000", "--no-log"])? == .VmStart { id: .None, launch: launch.clone(), options: options.clone(), json: true, log: LogWish { is_on: .Some(false) } }
+    assert parse_request(["vm", "start", "ab12", "--allow", "a.b", "--listen=3000"])? == .VmStart { id: .Some("ab12"), launch, options, json: false, log: LogWish {} }
+    assert parse_machine_options(["--with", "42", "--listen=1"])? == parse_machine_options(["--listen=1", "--with=42"])? && parse_machine_options(["--with=42"])?.owner == .Some(42)
+    assert parse_request(["vm", "stop"])? == .VmStop(.None) && parse_request(["vm", "stop", "ab12"])? == .VmStop(.Some("ab12"))
+    assert complaint(["vm", "start", "ab12", "--no-log"]).contains("keeps the log that it began with")
+    assert complaint(["vm", "start", "--cwd", "src"]).contains("belongs to a command") && complaint(["vm", "start", "--env=A=b"]).contains("belongs to a command")
+    for line in ["vm start ab12 npm", "vm start --vm", "vm start --allow", "vm start --with", "vm start --with=1", "vm start --with 5000000000", "exec ab12 --with 42 ls", "vm start -- ls"] { assert complaint(line.split(" ")) != "" }
 }
 
 test "lending a login allows its hosts" {

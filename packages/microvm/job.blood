@@ -1,6 +1,6 @@
 namespace microvm
 
-/// One program, in a machine that starts for it and ends with it.
+/// One program in a machine.
 @derive(Eq, std.Json)
 pub struct Job {
     pub program: Vec<str>
@@ -25,47 +25,77 @@ const FAILED: u8 = 125
 const MOST_COMPLAINTS: u64 = 65_536
 const ENDED_EARLY: str = "purgatory: The virtual machine ended before the command did. Its disk may be damaged.\n"
 
-/// Runs the program and answers its exit status. `start_machine` starts Purgatory once more, for `Machine.run`. When this
-/// process ends, the machine does too.
-pub fn Job.run(job: Job, machine: Machine, start_machine: std.sys.Command) -> u8
-    needs { Krun, Loader, std.os.Libc, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { Broken, std.os.Errno }
+/// Runs the program and answers its exit status. `start_machine` starts Purgatory once more, for `Machine.run`. That machine
+/// ends with the program, and when this process does. Without `start_machine`, the machine runs already and goes on. Then
+/// the program ends with this process, and so does what it started, unless the program ended by itself before.
+pub fn Job.run(job: Job, machine: Machine, start_machine: Option<std.sys.Command>) -> u8
+    needs { Krun, Loader, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { Broken, std.os.Errno, std.sys.IoError }
 {
     let ends: [i32; 2] = [0, 0]
     Loader.new_pipe(mut ends)?
     let streams = listen_for_streams(machine)?
     defer Streams.close(move streams)
+    let place = streams.place
     let is_over = std.sync.Atomic.new<bool>(false)
+    // Whether the program ended by itself.
+    let is_done = std.sync.Atomic.new<bool>(false)
+    let in_terminal = size_of(0).is_some() && size_of(1).is_some()
     scope {
         let watching = fork {
-            keep_machine(start_machine, is_over, ends[1]) catch {
-                std.sys.IoError { path, .. } => {
-                    std.os.write_raw_all(2, std.bytes.of_str("$path can't run a machine.\n")) ?? ()
-                    std.os.exit(FAILED)
+            let watch = Watch.new(ends[1])
+            if start_machine is .Some(start) {
+                keep_machine(start, is_over, mut watch) catch {
+                    std.sys.IoError { path, .. } => {
+                        std.os.write_raw_all(2, std.bytes.of_str("$path can't run a machine.\n")) ?? ()
+                        std.os.exit(FAILED)
+                    }
                 }
-            }
+            } else { watch_over(is_over, mut watch) }
         }
-        let carrying = fork { carry(streams, is_over) }
+        let carrying = fork { carry(streams, in_terminal, is_over, is_done) }
         defer {
             is_over.store(true, .Release)
             std.tasks.Task.join_ok(move carrying)
-            std.tasks.Task.join(move watching)
+            std.tasks.Task.join_ok(move watching)
         }
-        ask_for(job, machine, ends[0])?
+        let status = ask_for(job, machine, place, in_terminal, ends[0])?
+        is_done.store(true, .Release)
+        if start_machine.is_some() { machine.end()? }
+        status
     }
 }
 
-/// Starts the machine and waits until it isn't needed any more. Ends this whole process when the machine ends too early, or
-/// when nobody wants the program any more.
-priv fn keep_machine(start_machine: std.sys.Command, is_over: std.sync.Atomic<bool>, sizes: i32)
+/// What can change while a program runs: whether anybody still wants it, and the size of its terminal.
+priv struct Watch { owner: i32, size: Option<(u16, u16)>, sizes: i32 }
+
+priv fn Watch.new(sizes: i32) -> Watch needs { Loader, std.os.Libc } { Watch { owner: Loader.parent(), size: size_of(0), sizes } }
+
+/// Ends this whole process when nobody wants the program any more.
+priv fn Watch.look(mut watch: Watch) needs { Loader, std.os.Libc } {
+    if Loader.parent() != watch.owner { std.os.exit(FAILED) }
+    let now = size_of(0)
+    if now != watch.size {
+        watch.size = now
+        std.os.write_raw_all(watch.sizes, [NEW_SIZE]) ?? ()
+    }
+}
+
+priv fn watch_over(is_over: std.sync.Atomic<bool>, mut watch: Watch) needs { Loader, std.os.Libc, std.sys.Clock } {
+    while !is_over.load(.Acquire) {
+        watch.look()
+        std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS))
+    }
+}
+
+/// Starts the machine and waits until it isn't needed any more. Ends this whole process when the machine ends too early.
+priv fn keep_machine(start_machine: std.sys.Command, is_over: std.sync.Atomic<bool>, mut watch: Watch)
     needs { Loader, std.os.Libc, std.sys.Process } fails { std.sys.IoError }
 {
-    let owner = Loader.parent()
-    let child = std.sys.spawn_io(start_machine, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+    let child = spawn_machine(start_machine)?
     defer child.abort()
     let complaints = std.bytes.Bytes.new()
-    let size = size_of(0)
     while !is_over.load(.Acquire) {
-        if Loader.parent() != owner { std.os.exit(FAILED) }
+        watch.look()
         let ended = child.wait_within(LOOK_AGAIN_NS)?
         let _ = child.read_stderr_within(mut complaints, 0) catch { std.sys.IoError { .. } => 0 }
         if ended.is_some() && !is_over.load(.Acquire) {
@@ -74,11 +104,6 @@ priv fn keep_machine(start_machine: std.sys.Command, is_over: std.sync.Atomic<bo
             std.os.exit(FAILED)
         }
         if complaints.len() > MOST_COMPLAINTS { complaints.clear() }
-        let now = size_of(0)
-        if now != size {
-            size = now
-            std.os.write_raw_all(sizes, [NEW_SIZE]) ?? ()
-        }
     }
     let _ = child.wait_within(LONGEST_END_NS)?
 }
@@ -90,14 +115,12 @@ priv fn size_of(terminal: i32) -> Option<(u16, u16)> needs { std.os.Libc } {
 }
 
 /// Runs the program in the machine, as soon as that is up, and answers its exit status.
-priv fn ask_for(job: Job, machine: Machine, sizes: i32) -> u8 needs { Krun, Loader, std.os.Libc } fails { Broken } {
+priv fn ask_for(job: Job, machine: Machine, place: u64, in_terminal: bool, sizes: i32) -> u8 needs { Krun, Loader } fails { Broken } {
     let starter = load(machine.starter)?
     let error: [u64; 1] = [0]
-    let controller = Krun.reach(starter.at("krun_init_controller_open")?, std.bytes.of_str(machine.control()), LONGEST_START_MS, mut error)
-    starter.check("reaching the machine", error)?
+    let controller = reach(machine, starter)?
     let request = Krun.describe_program(starter.at("krun_init_exec_request_new")?, std.bytes.of_str("/usr/bin/perl"))
-    let in_terminal = size_of(0).is_some() && size_of(1).is_some()
-    let words: Vec<str> = ["perl", "-e", START, if in_terminal { "0" } else { "$STREAMS" }, job.cwd.clone()]
+    let words: Vec<str> = ["perl", "-e", START, if in_terminal { "terminal" } else { "streams" }, "${STREAMS + place.to_u32()}", job.cwd.clone()]
     words.append_cloned(job.program)
     for word in words { Krun.give_text(starter.at("krun_init_exec_request_arg")?, request, std.bytes.of_str(word)) }
     for entry in job.env { Krun.give_text(starter.at("krun_init_exec_request_env_var")?, request, std.bytes.of_str(entry)) }
@@ -108,7 +131,6 @@ priv fn ask_for(job: Job, machine: Machine, sizes: i32) -> u8 needs { Krun, Load
     starter.check("starting the program", error)?
     let status: i32 = 0
     let _ = Krun.wait(starter.at("krun_init_process_wait")?, process, if in_terminal { sizes } else { -1 }, mut status, mut error)
-    starter.check("waiting for the program", error)?
-    let _ = Krun.signal(starter.at("krun_init_controller_signal_entrypoint")?, controller, END, mut error)
+    if error[0] != 0 { fail Broken { what: "The virtual machine was turned off before the command ended." } }
     status.to_u8()
 }

@@ -23,7 +23,8 @@ priv fn machine_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys,
         outward: [microvm.Outward { port, socket: gates.outward(port) } for port in connect],
         served: [microvm.Served { port, lines: gates.inward(port), servers: gates.server(port) } for port in listen],
     }
-    let job = microvm.Job { program: launch.command.clone(), env: command_environment(box, launch.env, proxy, launch.allow, .None, lent), cwd: cwd.clone(), user: MACHINE_USER }
+    // The commands of a machine that stays on come later.
+    let job: Option<microvm.Job> = if launch.stays { .None } else { .Some(microvm.Job { program: launch.command.clone(), env: command_environment(box, launch.env, proxy, launch.allow, .None, lent), cwd: cwd.clone(), user: MACHINE_USER }) }
     let agents = vm_parts.agents_folder(vm_folder(purgatory))
     if platform.is_there(agents) { machine.folders.push(microvm.Folder { host: std.sys.Fs.resolve(agents)?, at: MACHINE_AGENTS }) }
     let rules = box.rules(home)?
@@ -33,13 +34,13 @@ priv fn machine_command(box: Sandbox, home: str, launch: Launch, lent: LentKeys,
     machine_call(machine, job, gates, move rules, vm_folder(purgatory))?
 }
 
-/// The call of Purgatory that starts the machine for this job, under these rules. `parts` is the folder with the parts.
-priv fn machine_call(machine: microvm.Machine, job: microvm.Job, gates: Gates, move rules: SandboxRules, parts: str) -> std.sys.Command
+/// The call of Purgatory that starts the machine for this job, or without one until somebody ends it, under these rules. `parts` is the folder with the parts.
+priv fn machine_call(machine: microvm.Machine, job: Option<microvm.Job>, gates: Gates, move rules: SandboxRules, parts: str) -> std.sys.Command
     needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError }
 {
     let own = machine.own
     std.sys.write_text("$own/$MACHINE_FILE", std.json.encode(machine))?
-    std.sys.write_text("$own/$JOB_FILE", std.json.encode(job))?
+    if job is .Some(only) { std.sys.write_text("$own/$JOB_FILE", std.json.encode(only))? }
     // The machine can't read the program itself when it lies in the project.
     std.sys.Fs.copy_file(gates.purgatory, "$own/purgatory")?
     let writable = rules.writable.clone()
@@ -47,5 +48,5 @@ priv fn machine_call(machine: microvm.Machine, job: microvm.Job, gates: Gates, m
     let readable = rules.readable.clone()
     readable.push(parts.clone())
     let confining = SandboxRules { writable, readable, ..rules }
-    command_of(confined(confining, ["$own/purgatory", IN_MACHINE, own.clone()])?, "/", ["PATH=/usr/bin:/bin"])
+    command_of(confined(confining, ["$own/purgatory", if job.is_some() { IN_MACHINE } else { KEEP_MACHINE }, own.clone()])?, "/", ["PATH=/usr/bin:/bin"])
 }

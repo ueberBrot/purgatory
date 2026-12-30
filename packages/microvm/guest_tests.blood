@@ -13,7 +13,7 @@ test "every way that the programs in a machine use leads to its own socket" {
     let machine = some_machine()
     let channels: Map<str, str> = Map.new()
     for (number, socket) in channels_of(machine) { channels.insert("$number", socket.clone()) }
-    assert channels.len() == 5 && channels.get_cloned("$STREAMS") == .Some(machine.streams())
+    assert channels.len() == 4 + MOST_JOBS && channels.get_cloned("${STREAMS + 1}") == .Some(machine.streams(1))
     let ways: Vec<str> = []
     for word in main_program(machine) {
         let fields = std.text.split(word, ":")

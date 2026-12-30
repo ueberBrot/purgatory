@@ -1,23 +1,46 @@
 namespace microvm
 
-/// The input, output and errors of a program in the machine, each one on a connection that the machine makes.
-priv struct Streams { priv listener: std.os.Fd }
+/// What connects this process with a program in the machine: connections that the machine makes to one socket. The first one
+/// tells the machine whether this process is still there. The input, output and errors come after it, unless the program is
+/// in a terminal.
+priv struct Streams {
+    priv listener: std.os.Fd
+    /// Nobody else has the place while this file is open.
+    priv lock: std.os.Fd
+    place: u64
+}
+
+/// What the machine hears on the first connection when the program ended by itself. Without it, everything that the program
+/// started ends when the connection does.
+const WELL_ENDED: [u8; 1] = ['.']
 
 const CAN_READ: i16 = 1
 const LOOK_AGAIN_MS: i32 = 20
 const MOVED_AT_ONCE: u64 = 262_144
 
-/// Has to be there before the machine is.
-priv fn listen_for_streams(machine: Machine) -> Streams needs { std.os.Libc } fails { std.os.Errno } {
-    Streams { listener: std.os.unix_listen(machine.streams(), 3)? }
+/// Takes a free place in the machine, which may already run.
+priv fn listen_for_streams(machine: Machine) -> Streams needs { std.os.Libc, std.sys.Fs } fails { Broken, std.os.Errno, std.sys.IoError } {
+    for place in 0..MOST_JOBS {
+        let lock = std.sys.Fs.open("${machine.own}/place-$place", .ReadWriteCreateNoFollow)?
+        if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)).is_err() {
+            std.sys.Fs.close_quiet(move lock)
+            continue
+        }
+        errdefer std.sys.Fs.close_quiet(move lock)
+        let socket = machine.streams(place)
+        if platform.is_there(socket) { std.sys.Fs.remove(socket)? }
+        return Streams { listener: std.os.unix_listen(socket, 4)?, lock: move lock, place }
+    }
+    fail Broken { what: "$MOST_JOBS commands run in the virtual machine already, and that is as many as it can take. Wait until one ends." }
 }
 
-pub fn Streams.close(move streams: Streams) needs { std.os.Libc } {
-    let Streams { listener } = move streams
+pub fn Streams.close(move streams: Streams) needs { std.os.Libc, std.sys.Fs } {
+    let Streams { listener, lock, .. } = move streams
     std.os.close_quiet(move listener)
+    std.sys.Fs.close_quiet(move lock)
 }
 
-/// The next connection. They come in the order input, output, errors. None when the program is over without one.
+/// The next connection. None when the program is over without one.
 pub fn Streams.next(streams: Streams, is_over: std.sync.Atomic<bool>) -> Option<std.os.Fd> from {} needs { std.os.Libc, std.sys.Net } {
     while std.os.term_poll(streams.listener.borrow().raw_fd(), CAN_READ, LOOK_AGAIN_MS) <= 0 {
         if is_over.load(.Acquire) { return .None }
@@ -26,7 +49,15 @@ pub fn Streams.next(streams: Streams, is_over: std.sync.Atomic<bool>) -> Option<
 }
 
 /// Moves everything until the program is over and has said all.
-priv fn carry(streams: Streams, is_over: std.sync.Atomic<bool>) needs { Loader, std.os.Libc, std.sys.Net, std.tasks.Tasks } {
+priv fn carry(streams: Streams, in_terminal: bool, is_over: std.sync.Atomic<bool>, is_done: std.sync.Atomic<bool>) needs { Loader, std.os.Libc, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let .Some(presence) = streams.next(is_over) else { return }
+    defer std.sys.Net.close_quiet(move presence)
+    // The last output can come before the exit status.
+    defer {
+        while !is_over.load(.Acquire) { std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS / 10)) }
+        if is_done.load(.Acquire) { std.sys.Net.send(presence, WELL_ENDED) ?? () }
+    }
+    if in_terminal { return }
     let .Some(input) = streams.next(is_over) else { return }
     defer std.sys.Net.close_quiet(move input)
     let .Some(output) = streams.next(is_over) else { return }

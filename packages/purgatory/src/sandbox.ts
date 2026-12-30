@@ -1,14 +1,25 @@
 import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
 
-import { untilEnded } from "./call.ts";
+import { call, untilEnded } from "./call.ts";
 import { acceptChanges, readChanges } from "./changes.ts";
 import type { AcceptOptions, Changes } from "./changes.ts";
-import { commandsIn, finish, keepUnread, statusOf } from "./commands.ts";
-import type { Command, CommandOptions, SandboxOptions } from "./commands.ts";
+import {
+  accessFor,
+  commandsIn,
+  finish,
+  keepUnread,
+  statusOf,
+} from "./commands.ts";
+import type {
+  Command,
+  CommandOptions,
+  MachineAccess,
+  SandboxOptions,
+} from "./commands.ts";
 import { follow } from "./events.ts";
 import type { EventKind, EventOf, FollowOptions } from "./events.ts";
-import { discardPlace, makePlace, requirePlace } from "./folders.ts";
+import { discardPlace, findPlace, makePlace, requirePlace } from "./folders.ts";
 import type { SandboxPlace } from "./folders.ts";
 
 export interface RunOptions extends CommandOptions {
@@ -56,7 +67,7 @@ export interface Sandbox extends AsyncDisposable, SandboxPlace {
   ) => Promise<void>;
   /** Reads what the commands changed. */
   changes: () => Promise<Changes>;
-  /** Ends the commands that you started here, and deletes the sandbox with its changes. */
+  /** Ends the commands and the virtual machine that you started here, and deletes the sandbox with its changes. */
   discard: () => Promise<void>;
   /**
    * Tells what happened in the sandbox since its beginning, and what happens until it is gone. Leave the loop or abort the
@@ -72,14 +83,34 @@ export interface Sandbox extends AsyncDisposable, SandboxPlace {
     command: Command,
     options?: CommandOptions
   ) => Promise<RunningCommand>;
+  /**
+   * Lets the virtual machine of a sandbox with `vm` stay on until you call `stopMachine`, or until your app ends. Then up to 32
+   * commands can run at once, and what they leave in the background goes on. Everything in the machine shares what it gets here, and a command that asks
+   * for more ends with the exit code 125. `accept` rejects with the code `still_running` while the machine is on.
+   */
+  startMachine: (more?: MachineAccess) => Promise<void>;
+  /** Turns off the virtual machine with everything that runs in it. The files stay. Read the changes again before `accept`. */
+  stopMachine: () => Promise<void>;
 }
 
 const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
   const { id } = place;
   const commands = commandsIn(options, id);
 
+  let isOn = false;
+
+  const stopMachine = async () => {
+    await call(options, ["vm", "stop", id]);
+    isOn = false;
+  };
+
   const discard = async () => {
     await commands.stop();
+
+    if (isOn && (await findPlace(options, id)) !== undefined) {
+      await stopMachine();
+    }
+
     await discardPlace(options, id);
   };
 
@@ -118,6 +149,16 @@ const sandboxAt = (options: SandboxOptions, place: SandboxPlace) => {
         stdin: child.stdin,
       };
     },
+    startMachine: async (more) => {
+      const { args, env } = accessFor({ ...options, env: {} }, more);
+      await call(
+        options,
+        ["vm", "start", id, `--with=${process.pid}`, ...args],
+        env
+      );
+      isOn = true;
+    },
+    stopMachine,
     [Symbol.asyncDispose]: discard,
   };
 
