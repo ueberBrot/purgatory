@@ -64,13 +64,20 @@ For any other key, name its hosts:
 purgatory run --key MY_TOKEN@api.example.com,files.example.com npm test
 ```
 
+Purgatory puts a key into the headers that services usually read it from, such as `Authorization` and `X-Api-Key`. If your service has a header of its own, name it after the key. The key then goes into no other header:
+
+```sh
+purgatory run --key MY_TOKEN:X-Team-Key@api.example.com npm test
+```
+
 Purgatory keeps stored keys in `~/.purgatory/keys`, as files that only your user can read. Commands in the sandbox cannot read them. `purgatory key list` shows the names, and `purgatory key remove NAME` deletes a key. If you set the variable in your shell, Purgatory uses that value first. On macOS, a command can read the variables of your other programs, so a stored key is safer.
 
 A command can still use the key for any request to its hosts. If a key can delete things there, so can the command. Give the key only the permissions that the command needs.
 
 ### If a key does not work
 
-- The program must send the key in a header, such as `Authorization` or `X-Api-Key`. Purgatory does not replace it in a URL or in the body of a request.
+- The program must send the key in a header. Purgatory does not replace it in a URL or in the body of a request.
+- If the service reads the key from an unusual header, name that header, as in `--key MY_TOKEN:X-Team-Key@api.example.com`.
 - To change the header, Purgatory reads the requests to the hosts of the key. For that, it gives the command a certificate of its own in `SSL_CERT_FILE` and similar variables. A program that brings its own list of certificates refuses it.
 - The program must support TLS 1.3. The `python3` of macOS does not.
 - If nothing helps, pass the key itself with `--env MY_TOKEN`. Then the command can read it.

@@ -52,6 +52,9 @@ pub fn Waiter.can_write(w: Waiter, socket: Watched) -> bool {
     w.ready.any() { event => event.token == socket.token() && event.writable }
 }
 
+/// Whether the last wait found that the other end of `socket` is gone.
+pub fn Waiter.has_left(w: Waiter, socket: Watched) -> bool { w.ready.any() { event => event.token == socket.token() && event.hangup } }
+
 pub fn Waiter.close(mut w: Waiter) needs { std.sys.Poll } { std.sys.Poll.close(mut w.poller) ?? () }
 
 /// Whether the task that this runs in is told to stop.

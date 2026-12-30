@@ -56,6 +56,11 @@ export type KnownKeyName =
   | "XAI_API_KEY";
 
 export interface KnownKey {
+  /**
+   * The only header that gets the key, such as `X-Team-Key`. By default, these are the usual ones, such as `Authorization` and
+   * `X-Api-Key`.
+   */
+  header?: string;
   /** The hosts that get the key instead of the usual ones. */
   hosts?: readonly `${string}.${string}`[];
   name: KnownKeyName;
@@ -183,8 +188,11 @@ export const accessFor = (always: Access, only: CommandOptions = {}) => {
     ...each("--auth", always.auth, only.auth),
     ...each(
       "--key",
-      keys.map(({ hosts, name }) =>
-        hosts === undefined ? name : `${name}@${hosts.join(",")}`
+      keys.map(
+        ({ header, hosts, name }) =>
+          name +
+          (header === undefined ? "" : `:${header}`) +
+          (hosts === undefined ? "" : `@${hosts.join(",")}`)
       )
     ),
     ...each("--listen", always.listen, only.listen),
