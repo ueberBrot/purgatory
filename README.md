@@ -46,9 +46,7 @@ Install Purgatory on macOS 15 or later with Apple silicon, or on Linux with [bub
 curl -fsSL https://ueberbrot.github.io/purgatory/install.sh | sh
 ```
 
-Then connect your agent over [MCP](https://modelcontextprotocol.io), the standard way for agents to call tools:
-
-Run the command for your agent, and restart the agent:
+Then connect your agent over [MCP](https://modelcontextprotocol.io), the standard way for agents to call tools. Run the command for your agent, and restart the agent:
 
 ```sh
 purgatory mcp add claude

@@ -50,7 +50,7 @@ git merge feat/login
 
 Purgatory makes the branch. If the branch exists, Purgatory merges into it. Uncommitted changes become one more commit. Your files and your current branch stay as they are.
 
-If you reviewed only the final diff, add `--only-tip`. It refuses earlier new commits and files that have no patch in the diff. For example, Git can start tracking a file whose contents never changed. MCP always uses this option. To review intermediate commits, run `purgatory exec ID git log -p` in the sandbox before accepting the series.
+`purgatory diff` shows only the end result, not what each commit did. For example, one commit can add a file and the next one can delete it. To read every commit, run `purgatory exec ID git log -p`. If you read only the diff, add `--only-tip`. Purgatory then refuses a branch with more than one new commit, or with a file that the diff has no patch for.
 
 The branch does not get files that git ignores. Purgatory lists them, and deletes them with the sandbox. If you need them, copy them first with `purgatory accept ID FILE`.
 

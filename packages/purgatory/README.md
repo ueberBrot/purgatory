@@ -29,9 +29,11 @@ if (exitCode === 0) {
 }
 ```
 
-### MCP
+There are also adapters for TanStack AI (`@ueberbrot/purgatory/tanstack-ai`) and Pi Durable (`@ueberbrot/purgatory/pi-durable`), and [a package for Effect](https://www.npmjs.com/package/@ueberbrot/purgatory-effect). Read [Scripts and TypeScript](https://ueberbrot.github.io/purgatory/docs/programs/#typescript).
 
-Install `@modelcontextprotocol/client@^2.6.0` to use the optional MCP client. It supports typed tools, resources and [live events](https://ueberbrot.github.io/purgatory/docs/coding-agents/#live-updates).
+### MCP client
+
+Your app can also use the tools and events that agents get over MCP. For that, install `@modelcontextprotocol/client@^2.6.0` too. This example prints the exit status of each command that ends in a sandbox:
 
 ```ts
 import { connectPurgatoryMcp } from "@ueberbrot/purgatory/mcp";
@@ -43,8 +45,6 @@ for await (const { data } of exits) {
 }
 ```
 
-A writable connection can run commands and change files. Before `call("accept", { sandbox })`, use `call("diff", { sandbox })` to review the current changes on the same connection. Closing a connection leaves its sandboxes available for review.
-
-There are also adapters for TanStack AI (`@ueberbrot/purgatory/tanstack-ai`) and Pi Durable (`@ueberbrot/purgatory/pi-durable`), and [a package for Effect](https://www.npmjs.com/package/@ueberbrot/purgatory-effect). Read [Scripts and TypeScript](https://ueberbrot.github.io/purgatory/docs/programs/#typescript).
+Without `readOnly`, the client can also run commands and accept changes. Read [MCP client](https://ueberbrot.github.io/purgatory/docs/programs/#mcp-client).
 
 Purgatory is licensed under the ISC License, without warranty. The file `NOTICE` lists third-party code.
