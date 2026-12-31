@@ -1,6 +1,6 @@
 {
   "name": "@ueberbrot/purgatory-effect",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "private": true,
   "description": "Purgatory for Effect: sandboxes as scoped services, typed errors, and tools for language models.",
   "homepage": "https://github.com/ueberBrot/purgatory#readme",
@@ -28,7 +28,7 @@
     }
   },
   "dependencies": {
-    "@ueberbrot/purgatory": "0.0.3"
+    "@ueberbrot/purgatory": "0.0.4"
   },
   "peerDependencies": {
     "effect": "^4.2.0"
