@@ -133,7 +133,7 @@ after_install() {
   if [ -z "$found" ]; then
     say "Your shell does not find it yet. Put this line into ~/.zshrc or ~/.bashrc:"
     say "  export PATH=\"$folder:\$PATH\""
-  elif [ "$found" != "$program" ]; then
+  elif ! [ "$found" -ef "$program" ]; then
     say "Your shell uses another Purgatory first: $found"
   fi
 }

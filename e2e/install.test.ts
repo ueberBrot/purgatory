@@ -221,6 +221,13 @@ test("the script says what else is needed", async ({
 
   expect(unknown.stdout).toContain(`  export PATH="${own}:$PATH"\n`);
 
+  const linked = path.join(path.dirname(bin), "linked");
+  await symlink(own, linked);
+  const same = await install(PATH.replace("=", `=${linked}:`));
+
+  expect(same.stdout).toContain("already installed");
+  expect(same.stdout).not.toContain("Your shell");
+
   await writeFile(path.join(bin, "purgatory"), "", { mode: 0o755 });
   const other = await install(PATH);
 
