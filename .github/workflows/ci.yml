@@ -21,6 +21,9 @@ defaults:
 jobs:
   # With changesets on main, a pull request proposes the next version. Merging it leaves none, and that starts a release.
   # Machines with macOS are rare, so only a release waits for them, and a run that somebody starts by hand.
+  # If only docs or the website changed, the program is the same, and "Check" is enough. The install scripts in
+  # apps/site/public are not docs, because the end-to-end tests run them. Neither is anything that belongs to the tools,
+  # such as the version of Blood, its skill, and AGENTS.md.
   plan:
     name: See what is next
     runs-on: ubuntu-24.04
@@ -29,11 +32,13 @@ jobs:
       next: ${{ steps.plan.outputs.next }}
       version: ${{ steps.plan.outputs.version }}
       has-macos: ${{ steps.plan.outputs.has-macos }}
+      only-docs: ${{ steps.plan.outputs.only-docs }}
       builds: ${{ steps.plan.outputs.builds }}
       tests: ${{ steps.plan.outputs.tests }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      DOCS: ^((README|CONTRIBUTING|CHANGELOG)\.md|\.changeset/[^/]+\.md|packages/[^/]+/README\.md|apps/site/src/.+)$
       BUILDS: |
         [
           { "system": "macos-arm64", "runner": "macos-15" },
@@ -52,6 +57,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request is a merge into main here, and a push to main is one commit. Both differ from HEAD^ by the change.
+          fetch-depth: 2
       - id: plan
         run: |
           version=$(jq -r .version package.json)
@@ -66,11 +73,14 @@ jobs:
           fi
           has_macos=false
           if [ "$next" = release ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then has_macos=true; fi
+          changed=$(git diff --name-only --no-renames HEAD^ HEAD)
+          only_docs=false
+          if [ "$has_macos" = false ] && ! grep -qvE "$DOCS" <<< "$changed"; then only_docs=true; fi
           chosen() { jq -c --argjson has_macos "$has_macos" 'map(select($has_macos or .system != "macos-arm64"))' <<< "$1"; }
           builds=$(chosen "$BUILDS")
           tests=$(chosen "$TESTS")
-          echo "$next for $version, with macOS: $has_macos"
-          printf '%s=%s\n' next "$next" version "$version" has-macos "$has_macos" builds "$builds" tests "$tests" >> "$GITHUB_OUTPUT"
+          echo "$next for $version, with macOS: $has_macos, only docs: $only_docs"
+          printf '%s=%s\n' next "$next" version "$version" has-macos "$has_macos" only-docs "$only_docs" builds "$builds" tests "$tests" >> "$GITHUB_OUTPUT"
 
   check:
     name: Check
@@ -92,6 +102,7 @@ jobs:
 
   build:
     name: Build for ${{ matrix.system }}
+    if: needs.plan.outputs.only-docs != 'true'
     needs: plan
     strategy:
       fail-fast: false
@@ -170,6 +181,7 @@ jobs:
 
   test:
     name: Test ${{ matrix.part }} on ${{ matrix.system }}
+    if: needs.plan.outputs.only-docs != 'true'
     needs: [plan, build]
     strategy:
       fail-fast: false
@@ -228,14 +240,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       # One check, three builds, the packages, and five tests. Without macOS, one check, two builds, and four tests.
-      JOBS: ${{ needs.plan.outputs.has-macos == 'false' && '7' || '10' }}
-      SKIPPED: ${{ needs.plan.outputs.has-macos == 'false' && '1' || '0' }}
+      # With only docs, one check. GitHub lists the builds and the tests as one skipped job each then.
+      JOBS: ${{ needs.plan.outputs.only-docs == 'true' && '1' || needs.plan.outputs.has-macos == 'false' && '7' || '10' }}
+      SKIPPED: ${{ needs.plan.outputs.only-docs == 'true' && '3' || needs.plan.outputs.has-macos == 'false' && '1' || '0' }}
     steps:
       - run: |
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.name | test("^(Check|Build|Pack|Test)")) | "\(.conclusion) \(.name)"' | tee jobs.txt
           test "$(grep -c '^success ' jobs.txt)" = "$JOBS"
-          test "$(grep -c '^skipped Pack for npm$' jobs.txt)" = "$SKIPPED"
+          test "$(grep -c '^skipped ' jobs.txt)" = "$SKIPPED"
           test "$(wc -l < jobs.txt)" -eq "$((JOBS + SKIPPED))"
 
   version:
