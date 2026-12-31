@@ -1,6 +1,6 @@
 Package {
     name: "purgatory"
-    version: "0.0.3"
+    version: "0.0.4"
     entry: "purgatory.main"
     ffi: Ffi { symbols: ["fchflags", "fgetattrlist", "getattrlistbulk", "getdents64", "getenv", "getpid", "getsid", "memset", "proc_listpids", "proc_pidfdinfo", "proc_pidinfo", "sandbox_check"] }
     deps: [
