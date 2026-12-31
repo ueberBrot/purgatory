@@ -1,6 +1,6 @@
 namespace purgatory
 
-const VERSION: str = "0.0.4"
+const VERSION: str = "0.0.5"
 
 pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
     let args = std.os.args()

@@ -1,5 +1,11 @@
 # purgatory
 
+## 0.0.5
+
+### Patch Changes
+
+- [#47](https://github.com/ueberBrot/purgatory/pull/47) [`b479ff3`](https://github.com/ueberBrot/purgatory/commit/b479ff318d333f98c683d8d6345f0251d5940c81) - The install script and `purgatory upgrade` no longer say that your shell uses another Purgatory when it finds the same one through a symbolic link.
+
 ## 0.0.4
 
 ### Patch Changes
